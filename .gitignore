@@ -1,0 +1,13 @@
+# Local runtime, credentials and generated state
+.env
+.env.*
+!.env.example
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+.DS_Store
