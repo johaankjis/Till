@@ -57,8 +57,17 @@ function createTextLine(tag: 'div' | 'strong' | 'span', text: string, className?
 
 async function bootstrap(): Promise<void> {
   const modeBanner = byId<HTMLDivElement>('mode-banner')
+  const connectionBanner = byId<HTMLDivElement>('connection-banner')
   const transportWarning = byId<HTMLDivElement>('transport-warning')
   const exitDialogBanner = byId<HTMLDivElement>('exit-dialog-banner')
+
+  const badgeSdkMode = byId<HTMLDivElement>('badge-sdk-mode')
+  const detailSdkMode = byId<HTMLDivElement>('detail-sdk-mode')
+  const badgePaymentMode = byId<HTMLDivElement>('badge-payment-mode')
+  const detailPaymentMode = byId<HTMLDivElement>('detail-payment-mode')
+  const badgeVoiceMode = byId<HTMLDivElement>('badge-voice-mode')
+  const detailVoiceMode = byId<HTMLDivElement>('detail-voice-mode')
+
   const previewLensCard = byId<HTMLElement>('preview-lens-card')
   const simLensText = byId<HTMLPreElement>('sim-lens-text')
   const simMeta = byId<HTMLDivElement>('sim-meta')
@@ -80,6 +89,7 @@ async function bootstrap(): Promise<void> {
   const pairForm = byId<HTMLFormElement>('pair-form')
   const pairCodeInput = byId<HTMLInputElement>('pair-code-input')
   const btnPair = byId<HTMLButtonElement>('btn-pair')
+  const btnReconnectNow = byId<HTMLButtonElement>('btn-reconnect-now')
   const btnUnpair = byId<HTMLButtonElement>('btn-unpair')
   const btnRefreshSnapshot = byId<HTMLButtonElement>('btn-refresh-snapshot')
   const pairFeedback = byId<HTMLDivElement>('pair-feedback')
@@ -96,6 +106,7 @@ async function bootstrap(): Promise<void> {
   const problemsContainer = byId<HTMLDivElement>('problems-container')
 
   const demoPanel = byId<HTMLElement>('demo-panel')
+  const demoModeNotice = byId<HTMLDivElement>('demo-mode-notice')
   const demoTxForm = byId<HTMLFormElement>('demo-tx-form')
   const demoCodeInput = byId<HTMLInputElement>('demo-code-input')
   const demoAmountInput = byId<HTMLInputElement>('demo-amount-input')
@@ -105,17 +116,24 @@ async function bootstrap(): Promise<void> {
   const btnDemoMessages = byId<HTMLButtonElement>('btn-demo-messages')
   const demoMessagesList = byId<HTMLDivElement>('demo-messages-list')
 
+  function setPairFeedback(tone: 'neutral' | 'ok' | 'warn' | 'err', message: string): void {
+    pairFeedback.className = tone === 'neutral' ? 'feedback' : `feedback ${tone}`
+    pairFeedback.textContent = message
+  }
+
   let config: ReturnType<typeof resolveRuntimeConfig>
   try {
     config = resolveRuntimeConfig(import.meta.env, window.location.search)
   } catch (err) {
     modeBanner.className = 'banner err'
     modeBanner.textContent = err instanceof Error ? err.message : 'Invalid API configuration'
+    connectionBanner.className = 'banner err'
+    connectionBanner.textContent = 'Cannot connect because VITE_API_BASE_URL configuration is invalid.'
     return
   }
 
-  endpointInfo.textContent = `API: ${config.apiBaseUrl} | WS: ${config.wsUrl} | Mode: ${
-    config.previewMode ? 'BROWSER SDK SIMULATION (?preview=1)' : 'Companion / Native Bridge'
+  endpointInfo.textContent = `API: ${config.apiBaseUrl} | WS: ${config.wsUrl} | Frontend Transport: ${
+    config.previewMode ? 'BROWSER SDK SIMULATION (?preview=1)' : 'Even Hub Native Bridge Only'
   }`
 
   if (config.isInsecureRemote) {
@@ -128,6 +146,12 @@ async function bootstrap(): Promise<void> {
   let g2Controller: TillG2Controller | null = null
   let mockTransport: MockNativeTransport | null = null
   let latestDemoMessages: DemoMessageEntry[] = []
+  let sdkTransportKind: 'preview_sim' | 'native_connected' | 'native_unavailable' = config.previewMode
+    ? 'preview_sim'
+    : 'native_unavailable'
+  let sdkTransportDetail = config.previewMode
+    ? 'In-memory mock flutter_inappwebview bridge driving real @evenrealities/even_hub_sdk@0.0.16. NOT desktop simulator (evenhub-simulator) and NOT physical G2 hardware.'
+    : 'Checking for real Even Hub native bridge (window.flutter_inappwebview)...'
 
   const wsClient = new TillWsClient({
     wsUrl: config.wsUrl,
@@ -147,12 +171,17 @@ async function bootstrap(): Promise<void> {
       onVoiceMetrics: msg => flow.handleVoiceMetrics(msg),
       onConfirmDraft: draft => flow.handleConfirmDraft(draft),
       onServerError: err => flow.handleServerError(err),
-      onDisconnected: reason => flow.handleDisconnected(reason),
+      onDisconnected: (reason, meta) => flow.handleDisconnected(reason, meta),
+      onOriginRejected: reason => {
+        flow.handleOriginRejected(reason)
+        setPairFeedback('err', reason)
+      },
       onAuthRejected: reason => {
         clearSession(config.apiBaseUrl)
         activeSession = null
         flow.handleAuthRejected(reason)
-        renderSessionMeta()
+        setPairFeedback('err', `${reason} Enter a fresh 6-digit pairing code to reconnect.`)
+        renderSessionMeta(flow.getState())
       },
     },
   })
@@ -167,17 +196,160 @@ async function bootstrap(): Promise<void> {
     },
   })
 
-  function renderSessionMeta(): void {
+  function renderProvenance(state: TillFlowState): void {
+    // 1. SDK / Display Transport (completely independent of backend payment & voice modes)
+    if (sdkTransportKind === 'preview_sim') {
+      badgeSdkMode.className = 'badge warn'
+      badgeSdkMode.textContent = 'Browser SDK Simulation (?preview=1)'
+    } else if (sdkTransportKind === 'native_connected') {
+      badgeSdkMode.className = 'badge ok'
+      badgeSdkMode.textContent = 'Even Hub Native Bridge (SDK 0.0.16)'
+    } else {
+      badgeSdkMode.className = 'badge err'
+      badgeSdkMode.textContent = 'Native Bridge Unavailable'
+    }
+    detailSdkMode.textContent = sdkTransportDetail
+
+    // 2. Backend Payment Mode (derived from authoritative snapshot)
+    if (state.paymentMode === 'mock') {
+      badgePaymentMode.className = 'badge warn'
+      badgePaymentMode.textContent = 'Mock Payments (simulation=true)'
+      detailPaymentMode.textContent =
+        'Backend reports simulated/mock chain & mock Telegram. No real TON/GRAM transfers occur.'
+    } else if (state.paymentMode === 'testnet-demo') {
+      const net = state.snapshot?.network ? ` / ${state.snapshot.network}` : ''
+      badgePaymentMode.className = 'badge info'
+      badgePaymentMode.textContent = `Testnet Demo (testnet-demo${net})`
+      detailPaymentMode.textContent =
+        'Backend reports non-simulated testnet payment mode (simulation=false). Mock /demo/* routes are disabled.'
+    } else {
+      badgePaymentMode.className = 'badge'
+      badgePaymentMode.textContent = 'Unconnected / Unknown'
+      detailPaymentMode.textContent =
+        'No authoritative backend snapshot yet. Pair & connect to verify mock vs. testnet-demo payment mode.'
+    }
+
+    // 3. Charge Input Mode & Independent Backend Voice Capability
+    const backendVoiceText =
+      state.backendVoiceCapability === 'live_configured'
+        ? 'Backend voice: live STT/LLM configured (snapshot.voice.live_configured=true)'
+        : state.backendVoiceCapability === 'offline_only'
+          ? 'Backend voice: offline/simulated only (snapshot.voice.live_configured=false)'
+          : 'Backend voice: unknown (not connected)'
+
+    if (state.inputMode === 'hardcoded_m2') {
+      badgeVoiceMode.className = 'badge info'
+      badgeVoiceMode.textContent = 'M2 Hardcoded Fallback (Default)'
+      detailVoiceMode.textContent = `Tap sends 0.5 GRAM @alex prepare_charge. ${backendVoiceText}.`
+    } else if (state.inputMode === 'voice_simulation') {
+      badgeVoiceMode.className = 'badge warn'
+      badgeVoiceMode.textContent = 'M3 Voice Simulation (simulation:true)'
+      detailVoiceMode.textContent = `Explicit text/simulated-PCM preview (NOT live mic or vendor STT). ${backendVoiceText}.`
+    } else {
+      badgeVoiceMode.className = 'badge ok'
+      badgeVoiceMode.textContent = 'M3 Native G2 Mic (Gated)'
+      detailVoiceMode.textContent = `Physical G2 microphone path. ${backendVoiceText}.`
+    }
+  }
+
+  function renderConnectionBanner(state: TillFlowState): void {
+    switch (state.connection) {
+      case 'unpaired':
+        connectionBanner.className = 'banner warn'
+        connectionBanner.textContent =
+          'Unpaired: enter a 6-digit pairing code from the backend to establish a session.'
+        break
+      case 'connecting':
+        connectionBanner.className = 'banner info'
+        connectionBanner.textContent = `Connecting WebSocket to ${config.wsUrl}...`
+        break
+      case 'authenticating':
+        connectionBanner.className = 'banner info'
+        connectionBanner.textContent = 'WebSocket open — authenticating origin-scoped session token...'
+        break
+      case 'authenticated': {
+        const watcher = state.snapshot?.watcher
+        if (watcher?.status === 'catching_up') {
+          connectionBanner.className = 'banner warn'
+          connectionBanner.textContent =
+            'Connected & authenticated, but backend watcher is catching up (stale-safe; new charges paused until ready).'
+        } else if (watcher?.status === 'error') {
+          connectionBanner.className = 'banner err'
+          connectionBanner.textContent =
+            'Connected & authenticated, but backend watcher reports an error. Check backend watcher logs before taking charges.'
+        } else {
+          const modeNote =
+            state.paymentMode === 'testnet-demo'
+              ? 'testnet-demo payments'
+              : state.paymentMode === 'mock'
+                ? 'mock simulated payments'
+                : 'payment mode pending'
+          connectionBanner.className = 'banner ok'
+          connectionBanner.textContent = `Connected & authenticated (${modeNote}; watcher ${watcher?.status ?? 'ready'}).`
+        }
+        break
+      }
+      case 'offline': {
+        const retryText =
+          state.reconnectDelayMs !== null
+            ? ` Retry #${state.reconnectAttempt} in ${(state.reconnectDelayMs / 1000).toFixed(1)}s.`
+            : ''
+        const staleNote = state.stale ? ' Displayed snapshot is STALE.' : ''
+        connectionBanner.className = 'banner warn'
+        connectionBanner.textContent = `Offline / Reconnecting: ${
+          state.connectionMessage ?? 'Backend connection lost.'
+        }${retryText}${staleNote}`
+        break
+      }
+      case 'origin_error':
+        connectionBanner.className = 'banner err'
+        connectionBanner.textContent = `Origin Rejected (4403): ${
+          state.connectionMessage ??
+          'Backend rejected this browser origin. Add this frontend origin to ALLOWED_ORIGINS.'
+        }`
+        break
+      case 'auth_error':
+        connectionBanner.className = 'banner err'
+        connectionBanner.textContent = `Session Rejected: ${
+          state.connectionMessage ?? 'Session expired or invalid.'
+        } Enter a new 6-digit pairing code.`
+        break
+    }
+  }
+
+  function renderSessionMeta(state: TillFlowState): void {
     if (activeSession) {
-      sessionStatus.textContent = `Session: paired (origin-scoped) | expires ${activeSession.expires_at}`
+      sessionStatus.textContent = `Session: paired (origin-scoped, token hidden) | expires ${activeSession.expires_at}`
       btnUnpair.disabled = false
     } else {
       sessionStatus.textContent = 'Session: unpaired (no active token for this API origin)'
       btnUnpair.disabled = true
     }
-    const demoEnabled = config.previewMode && activeSession !== null
+
+    const canReconnectNow =
+      activeSession !== null &&
+      (state.connection === 'offline' || state.connection === 'origin_error')
+    setVisible(btnReconnectNow, canReconnectNow)
+
+    const isMockPaymentBackend = state.paymentMode === 'mock'
+    const isTestnetBackend = state.paymentMode === 'testnet-demo'
+    const demoEnabled = config.previewMode && activeSession !== null && isMockPaymentBackend
     btnDemoPay.disabled = !demoEnabled
     btnDemoMessages.disabled = !demoEnabled
+
+    if (isTestnetBackend) {
+      demoModeNotice.textContent =
+        'Disabled in testnet-demo mode (simulation=false): backend mock /demo/transactions and /demo/messages routes are off. Observe real testnet transfers via the watcher.'
+    } else if (!activeSession) {
+      demoModeNotice.textContent =
+        'Pair with a mock backend (simulation=true) to trigger user-initiated POST /demo/transactions and GET /demo/messages calls. Zero automatic payment timers exist.'
+    } else if (!isMockPaymentBackend) {
+      demoModeNotice.textContent =
+        'Waiting for authenticated snapshot confirming mock payment mode (simulation=true) before enabling mock demo buttons.'
+    } else {
+      demoModeNotice.textContent =
+        'Mock payment mode active (simulation=true): calls authenticated POST /demo/transactions and GET /demo/messages only when clicked. No real transfers and no automatic payment timers.'
+    }
   }
 
   function renderDemoMessages(entries: readonly DemoMessageEntry[]): void {
@@ -206,10 +378,22 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function renderUi(state: TillFlowState): void {
-    renderSessionMeta()
+  function formatMetricMs(value: number): string {
+    if (!Number.isFinite(value)) return 'n/a'
+    return Number.isInteger(value) ? `${value}ms` : `${value.toFixed(1)}ms`
+  }
 
-    const simTag = state.snapshot?.simulation ? ' [BACKEND SIMULATION / MOCK]' : ''
+  function renderUi(state: TillFlowState): void {
+    renderProvenance(state)
+    renderConnectionBanner(state)
+    renderSessionMeta(state)
+
+    const paymentModeLabel =
+      state.paymentMode === 'mock'
+        ? 'mock (simulation=true)'
+        : state.paymentMode === 'testnet-demo'
+          ? `testnet-demo (simulation=false${state.snapshot?.network ? `, ${state.snapshot.network}` : ''})`
+          : 'unknown'
     const watcherText = state.snapshot
       ? `${state.snapshot.watcher.status} (checked: ${state.snapshot.watcher.last_checked_at ?? 'never'})`
       : 'n/a'
@@ -218,8 +402,9 @@ async function bootstrap(): Promise<void> {
       : 'no snapshot yet'
 
     stateSummary.textContent = [
-      `Screen: ${state.screen}${state.stale ? ' (STALE)' : ''}${simTag}`,
-      `Input mode: ${state.inputMode}`,
+      `Screen: ${state.screen}${state.stale ? ' (STALE)' : ''}`,
+      `Payment mode: ${paymentModeLabel} | Backend voice: ${state.backendVoiceCapability}`,
+      `Charge input mode: ${state.inputMode}`,
       `Connection: ${state.connection}${state.connectionMessage ? ` — ${state.connectionMessage}` : ''}`,
       `Watcher: ${watcherText}`,
       `Today: ${todayText}`,
@@ -228,7 +413,9 @@ async function bootstrap(): Promise<void> {
 
     nativeVoiceStatus.textContent =
       `Native G2 mic gate: verifiedFormatGate=${state.nativeVoiceGate.verifiedFormatGate}, ` +
-      `liveBackendConfigured=${state.nativeVoiceGate.liveBackendConfigured} ` +
+      `liveBackendConfigured=${state.nativeVoiceGate.liveBackendConfigured}, ` +
+      `backendVoiceLive=${state.backendVoiceCapability === 'live_configured'}, ` +
+      `nativeBridge=${sdkTransportKind === 'native_connected'} ` +
       `(physical G2 PCM cadence unverified; default mock backend refuses native mic)`
 
     if (state.lastVoiceMetrics) {
@@ -237,7 +424,7 @@ async function bootstrap(): Promise<void> {
         ? '[OFFLINE INSTRUMENTATION — NOT vendor STT/LLM latency]'
         : '[LIVE PROVIDER TIMINGS]'
       const pairs = Object.entries(m.metrics)
-        .map(([k, v]) => `${k}=${v}ms`)
+        .map(([k, v]) => `${k}=${formatMetricMs(v)}`)
         .join(', ')
       voiceMetricsBox.textContent = `${label} voice_id=${m.voiceId}: ${pairs || 'no timings'}`
       setVisible(voiceMetricsBox, true)
@@ -245,7 +432,7 @@ async function bootstrap(): Promise<void> {
       setVisible(voiceMetricsBox, false)
     }
 
-    companionLensMirror.textContent = `Lens mirror:\n${state.lensText}`
+    companionLensMirror.textContent = `Lens mirror (ASCII, 3-line target):\n${state.lensText}`
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
     setVisible(
@@ -283,7 +470,7 @@ async function bootstrap(): Promise<void> {
           `Ready for simulated voice preview: Tap sends listen_start (simulation:true, simulation_text="${state.simulationText}"), waits for listening ACK, then next Tap sends listen_stop.`
       } else {
         voiceStatusBox.textContent =
-          'M2 hardcoded fallback active: Tap sends prepare_charge (0.5 GRAM -> @alex). Switch selector above for M3 simulated voice preview.'
+          'M2 hardcoded fallback active (default): Tap sends prepare_charge (0.5 GRAM -> @alex). Switch selector above for M3 simulated voice preview.'
       }
     }
 
@@ -390,6 +577,9 @@ async function bootstrap(): Promise<void> {
 
   // Initialize either explicit `?preview=1` browser SDK simulation OR real native Even bridge.
   if (config.previewMode) {
+    sdkTransportKind = 'preview_sim'
+    sdkTransportDetail =
+      'In-memory mock flutter_inappwebview bridge running real @evenrealities/even_hub_sdk@0.0.16. NOT desktop simulator (evenhub-simulator) and NOT physical G2 hardware.'
     modeBanner.className = 'banner warn'
     modeBanner.textContent = MOCK_TRANSPORT_LABEL
     setVisible(previewLensCard, true)
@@ -423,6 +613,9 @@ async function bootstrap(): Promise<void> {
     // Non-preview mode: wait ONLY for the real Even Hub bridge; NEVER install mock transport.
     const acquisition = await waitForRealEvenBridge()
     if (!acquisition.available || !acquisition.bridge) {
+      sdkTransportKind = 'native_unavailable'
+      sdkTransportDetail =
+        'No Even Hub native bridge detected in this browser. No mock transport was installed; use ?preview=1 for explicit browser SDK simulation.'
       modeBanner.className = 'banner err'
       clearElement(modeBanner)
       modeBanner.appendChild(
@@ -447,9 +640,14 @@ async function bootstrap(): Promise<void> {
       })
       const startResult = await g2Controller.start()
       if (startResult === StartUpPageCreateResult.success) {
+        sdkTransportKind = 'native_connected'
+        sdkTransportDetail =
+          'Connected to real Even Hub Companion WebView bridge (SDK 0.0.16). Native G2 microphone remains gated until hardware format & live voice backend are verified.'
         modeBanner.className = 'banner ok'
         modeBanner.textContent = 'Even Hub Companion WebView connected (SDK 0.0.16).'
       } else {
+        sdkTransportKind = 'native_unavailable'
+        sdkTransportDetail = `Even Hub bridge startup container failed (code ${startResult}). Native glasses display unavailable.`
         modeBanner.className = 'banner err'
         modeBanner.textContent = `Even Hub bridge startup container failed (code ${startResult}). Native glasses display unavailable.`
       }
@@ -460,20 +658,32 @@ async function bootstrap(): Promise<void> {
   pairForm.addEventListener('submit', async ev => {
     ev.preventDefault()
     const code = pairCodeInput.value.trim()
+    // Clear masked input immediately so pairing codes never linger in DOM or screenshots.
+    pairCodeInput.value = ''
     btnPair.disabled = true
-    pairFeedback.textContent = 'Pairing...'
+    setPairFeedback('warn', 'Exchanging 6-digit pairing code with backend...')
     try {
       const session = await pairWithBackend(config.apiBaseUrl, code)
-      pairCodeInput.value = ''
       saveSession(config.apiBaseUrl, session)
       activeSession = session
-      pairFeedback.textContent = `Paired successfully (expires ${session.expires_at}). Connecting WebSocket...`
-      renderSessionMeta()
+      setPairFeedback(
+        'ok',
+        `Paired successfully (origin-scoped session saved, expires ${session.expires_at}). Opening WebSocket...`,
+      )
+      renderSessionMeta(flow.getState())
       wsClient.connect(session)
     } catch (err) {
-      pairFeedback.textContent = err instanceof Error ? err.message : 'Pairing failed'
+      setPairFeedback('err', err instanceof Error ? err.message : 'Pairing failed')
     } finally {
       btnPair.disabled = false
+    }
+  })
+
+  btnReconnectNow.addEventListener('click', () => {
+    if (!activeSession) return
+    setPairFeedback('warn', 'Retrying WebSocket connection now...')
+    if (!wsClient.reconnectNow()) {
+      wsClient.connect(activeSession)
     }
   })
 
@@ -482,8 +692,8 @@ async function bootstrap(): Promise<void> {
     clearSession(config.apiBaseUrl)
     activeSession = null
     flow.setUnpaired('Unpaired locally')
-    pairFeedback.textContent = 'Local session cleared for this API origin.'
-    renderSessionMeta()
+    setPairFeedback('neutral', 'Local session cleared for this API origin.')
+    renderSessionMeta(flow.getState())
   })
 
   btnRefreshSnapshot.addEventListener('click', () => {
@@ -520,7 +730,7 @@ async function bootstrap(): Promise<void> {
 
     for (const voicePresetBtn of document.querySelectorAll<HTMLButtonElement>('.voice-preset')) {
       voicePresetBtn.addEventListener('click', () => {
-        const text = voicePresetBtn.dataset.voiceText
+        const text = voicePresetBtn.dataset.text ?? voicePresetBtn.dataset.voiceText
         if (text) {
           simVoiceTextInput.value = text
           flow.setSimulationText(text)
@@ -576,7 +786,7 @@ async function bootstrap(): Promise<void> {
           ),
         )
       } finally {
-        btnDemoMessages.disabled = activeSession === null
+        renderSessionMeta(flow.getState())
       }
     }
 
@@ -588,6 +798,11 @@ async function bootstrap(): Promise<void> {
       ev.preventDefault()
       if (!activeSession) {
         demoTxResult.textContent = 'Pair with the mock backend first.'
+        return
+      }
+      if (flow.getState().paymentMode !== 'mock') {
+        demoTxResult.textContent =
+          'Mock simulated transfers are disabled because the backend is not in mock payment mode (simulation=true).'
         return
       }
       const code = demoCodeInput.value.trim()
@@ -616,7 +831,7 @@ async function bootstrap(): Promise<void> {
         demoTxResult.textContent =
           err instanceof Error ? err.message : 'Simulated transaction request failed'
       } finally {
-        btnDemoPay.disabled = activeSession === null
+        renderSessionMeta(flow.getState())
       }
     })
 

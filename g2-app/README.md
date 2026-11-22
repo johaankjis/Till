@@ -47,9 +47,11 @@ npm --prefix g2-app run pack
 | `npm --prefix g2-app ci --ignore-scripts` | Passed (locked install) | `locally-executed` |
 | `npm --prefix g2-app run typecheck` | Passed (`tsc --noEmit`) | `locally-executed` |
 | `npm --prefix g2-app run build` | Passed (`dist/` built with Vite 8.3.8) | `locally-executed` |
-| `npm --prefix g2-app test` | Passed (44 unit/mock tests passed; 2 opt-in backend integration tests skipped by default, including all 8 preserved M1 probe tests and 23 M2 regression tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, vendor STT/LLM, real simulator, or G2 hardware) |
+| `npm --prefix g2-app test` | Passed (54 unit/mock tests passed; 2 opt-in backend integration tests skipped by default, including 8 preserved M1 probe tests, 23 M2 regression tests, 13 M3 voice tests, and 10 M4 readiness tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, vendor STT/LLM, real simulator, or G2 hardware) |
+| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | Passed (9 test files / 56 tests passed against local mock backend via `backend/.venv`) | `localhost-integration` (mock chain, mock Telegram, offline simulated voice, mock SDK transport) |
 | `npm --prefix g2-app run pack` | Passed (`evenhub pack app.json dist`, `g2-microphone` declared, `min_app_version 2.2.10`, 0 warnings) | `locally-executed` |
-| `npm --prefix g2-app run simulate` | **Blocked** on headless Linux (`libgdk-3.so.0` and desktop GTK3/WebKit2GTK-4.1/ALSA shared libraries missing) | `blocked` |
+| `npm --prefix g2-app run simulate` | **Blocked** on headless Linux (11 desktop GTK3/WebKit2GTK-4.1/ALSA shared libraries missing; listed below) | `blocked` |
+| Headless browser preview (`preview_open` / Chromium) | **Blocked** on this headless Linux host (20 Chromium/X11/NSS/ATK/ALSA shared libraries missing; no system installation performed) | `blocked` |
 
 ## Clear Distinction: Mock Transport vs. Real Simulator vs. Real Hardware
 
@@ -57,13 +59,86 @@ npm --prefix g2-app run pack
 - **Desktop simulator (`@evenrealities/evenhub-simulator@0.9.5`):** Native Tauri/LVGL desktop app. Requires desktop GUI/audio libraries (macOS, Windows, or Linux with GTK3 + WebKit2GTK-4.1 + ALSA).
 - **Physical Even G2 hardware:** Required to verify real optical glyph legibility, real BLE `textContainerUpgrade` responsiveness, physical temple/ring events, real G2 4-mic PCM format/frame size/cadence (required before unlocking `verifiedFormatGate`), and phone-lock/WebView lifecycle behavior.
 
+## Milestone 4 Readiness: Provenance Separation & Connection Feedback
+
+- **Three independent runtime axes** are explicitly separated in the UI (`index.html` / `src/main.ts`) and lens summaries (`src/flow-state.ts`):
+  1. **SDK / Display Transport:** `Browser SDK Simulation (?preview=1)` vs. `Even Hub Native Bridge (SDK 0.0.16)` vs. `Native Bridge Unavailable`. Browser preview is explicitly distinguished from the native desktop simulator (`evenhub-simulator`) and physical G2 hardware.
+  2. **Backend Payment Mode:** derived from the authoritative WebSocket `snapshot` (`mock` / `simulation:true` vs. `testnet-demo` / `simulation:false` vs. `unknown`). Mock `/demo/*` buttons are automatically disabled with an explanatory notice when connected to a `testnet-demo` backend.
+  3. **Charge Input & Backend Voice Capability:** M2 hardcoded fallback remains the default (`hardcoded_m2`), M3 browser voice simulation (`voice_simulation`) is explicitly labelled `simulation:true`, native G2 microphone gates remain OFF by default, and backend voice capability (`snapshot.voice.live_configured`) is displayed independently of payment simulation provenance.
+- **Pairing & WebSocket feedback (`src/api.ts`, `src/ws-client.ts`, `src/flow-state.ts`):**
+  - `#pair-code-input` is masked (`type="password"`, `inputmode="numeric"`, `autocomplete="one-time-code"`), cleared immediately on submit, and never echoed in UI errors or logs. Session tokens are origin-scoped in `localStorage` and never displayed.
+  - WebSocket origin rejection (`4403`) is distinguished from auth rejection (`4401`) so a backend `ALLOWED_ORIGINS` mismatch preserves the saved session token and gives actionable allowlist guidance instead of forcing a re-pair.
+  - Offline disconnects surface close-code explanations, retry attempt/backoff countdown, a `Reconnect Now` action, and `STALE` snapshot markers.
+- **Verified input mappings (unchanged & preserved):** Tap = prepare / listen / stop / confirm / dismiss; Scroll Up/Down = cycle open orders or problems (wrap) or discard `CONFIRM` draft; Double-Tap = stop active voice, discard unconfirmed draft, then open OS Exit dialog (`shutDownPageContainer(1)`, leaving persisted backend orders intact); Long-Press and Contextual Menu remain intentionally unbound.
+
+## Supported Desktop Simulator Installation Instructions
+
+`@evenrealities/evenhub-simulator@0.9.5` is already pinned in `g2-app/package.json` / `package-lock.json` (`@evenrealities/sim-linux-x64/bin/evenhub-simulator` on Linux x64), so no extra npm packages are needed. However, it is a native Tauri/GTK/WebKit/LVGL desktop binary and cannot run on minimal headless Linux containers without desktop shared libraries.
+
+### Missing Shared Libraries Verified in This Headless Linux x64 Environment
+
+Running `ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simulator | grep "not found"` in this environment confirmed **11 missing shared libraries** (no system installation was performed here):
+
+- `libgdk-3.so.0`
+- `libgdk_pixbuf-2.0.so.0`
+- `libcairo.so.2`
+- `libgobject-2.0.so.0`
+- `libglib-2.0.so.0`
+- `libwebkit2gtk-4.1.so.0`
+- `libgtk-3.so.0`
+- `libsoup-3.0.so.0`
+- `libgio-2.0.so.0`
+- `libjavascriptcoregtk-4.1.so.0`
+- `libasound.so.2`
+
+### Operator Setup on a Supported Desktop Workstation
+
+> **Important:** Run these steps only on a desktop workstation where system package installation is approved (do **not** run inside restricted headless CI/agent sandboxes).
+
+1. **Debian / Ubuntu Linux (x64, desktop or Xvfb):**
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y \
+     libgtk-3-0 \
+     libwebkit2gtk-4.1-0 \
+     libsoup-3.0-0 \
+     libgdk-pixbuf-2.0-0 \
+     libcairo2 \
+     libglib2.0-0 \
+     libasound2
+   ```
+   Verify all libraries resolve (`ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simulator | grep "not found"` returns empty). On a headless Linux workstation with desktop libs installed, wrap launch with `xvfb-run -a`.
+
+2. **macOS (Apple Silicon / Intel):**
+   No extra system libraries are required; macOS ships WebKit and CoreAudio natively. Run `npm --prefix g2-app ci --ignore-scripts` so npm resolves the macOS optional simulator binary package.
+
+3. **Windows (x64):**
+   Ensure Microsoft Edge WebView2 Runtime is installed (included on Windows 11 and modern Windows 10), then run `npm --prefix g2-app ci --ignore-scripts`.
+
+4. **Launching the Simulator Against Local Backend + Frontend:**
+   ```bash
+   # Terminal 1: local mock backend on 127.0.0.1:8000 (allow Vite origin)
+   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173 \
+     backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+
+   # Terminal 2: Vite dev server on 127.0.0.1:5173
+   npm --prefix g2-app run dev
+
+   # Terminal 3: Even Hub Desktop Simulator (loads non-preview "/" with real native bridge)
+   ./g2-app/node_modules/.bin/evenhub-simulator http://localhost:5173 --automation-port 9898
+   ```
+   Verify simulator automation readiness (optional):
+   ```bash
+   curl -s http://127.0.0.1:9898/api/status
+   ```
+   When running inside `evenhub-simulator`, open `http://localhost:5173/` (without `?preview=1`) so the app connects through the simulator's native bridge rather than the browser mock transport.
+
 ---
 
 ## Integrated flow verification and device gates
 
 - **M2 localhost integration (preserved):** `TILL_RUN_INTEGRATION=1 npm --prefix g2-app test` runs [`tests/backend.integration.test.ts`](./tests/backend.integration.test.ts) against the local mock backend (requires `backend/.venv`).
-- **M3 voice localhost integration (separate opt-in):** `TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` runs [`tests/voice.backend.integration.test.ts`](./tests/voice.backend.integration.test.ts) against the integrated M3 backend voice routes using `backend/.venv` (passed in the manager checkout). Chain, Telegram, STT/parser, and native SDK transport remain simulated.
-- **Desktop simulator:** start backend and Vite on loopback, then run `./g2-app/node_modules/.bin/evenhub-simulator http://localhost:5173 --automation-port 9898` on a desktop host with GTK/WebKit/ALSA support.
-- **Physical G2 testing:** requires Even App >=2.2.10, paired G2 hardware, reachable HTTPS/WSS backend origin, manifest network whitelist, and physical G2 PCM cadence measurement before enabling `verifiedFormatGate` + `liveBackendConfigured`. See [M3 contracts](../docs/17-milestone-3-contracts.md), [M2 evidence](../docs/16-milestone-2-results.md), and [historical M1 evidence](../docs/14-integration-validation.md).
+- **M3 voice localhost integration (separate opt-in):** `TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` runs [`tests/voice.backend.integration.test.ts`](./tests/voice.backend.integration.test.ts) against the integrated M3 backend voice routes using `backend/.venv`. Chain, Telegram, STT/parser, and native SDK transport remain simulated.
+- **Physical G2 testing:** requires Even App >=2.2.10, paired G2 hardware, reachable HTTPS/WSS backend origin, manifest network whitelist, and physical G2 PCM cadence measurement before enabling `verifiedFormatGate` + `liveBackendConfigured`. See [M4 contracts](../docs/19-milestone-4-contracts.md), [M3 contracts](../docs/17-milestone-3-contracts.md), [M2 evidence](../docs/16-milestone-2-results.md), and [historical M1 evidence](../docs/14-integration-validation.md).
 
 Manager integration added `snapshot.voice.live_configured` as the explicit backend microphone capability, independent of simulated payment provenance. It defaults false and does not override the local verified-format/native-hook gates. Both localhost integration flags were run together after integration; see [M3 results](../docs/18-milestone-3-results.md).

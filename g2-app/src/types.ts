@@ -108,6 +108,9 @@ export interface TodaySummary {
   total_nano: string
 }
 
+export type PaymentModeKind = 'unknown' | 'mock' | 'testnet-demo'
+export type BackendVoiceCapability = 'unknown' | 'offline_only' | 'live_configured'
+
 export interface SnapshotMessage {
   type: 'snapshot'
   server_time: string
@@ -120,6 +123,8 @@ export interface SnapshotMessage {
   problems: ProblemSnapshot[]
   voice?: { live_configured: boolean }
   simulation?: boolean
+  mode?: 'mock' | 'testnet-demo' | (string & {})
+  network?: string
   seller_name?: string
 }
 

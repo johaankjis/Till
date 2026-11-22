@@ -29,11 +29,24 @@ export class ApiError extends Error {
     super(message)
     this.name = 'ApiError'
     this.status = status
-    this.unauthorized = status === 401 || status === 403
+    this.unauthorized = status === 401
   }
 }
 
-async function readSafeErrorMessage(response: Response, fallback: string): Promise<string> {
+function containsSensitiveInput(text: string, redactValues: readonly string[]): boolean {
+  for (const secret of redactValues) {
+    if (secret && secret.length >= 6 && text.includes(secret)) {
+      return true
+    }
+  }
+  return false
+}
+
+async function readSafeErrorMessage(
+  response: Response,
+  fallback: string,
+  redactValues: readonly string[] = [],
+): Promise<string> {
   try {
     const data = (await response.json()) as { detail?: unknown; message?: unknown; error?: unknown }
     const raw =
@@ -45,7 +58,10 @@ async function readSafeErrorMessage(response: Response, fallback: string): Promi
             ? data.error
             : null
     if (raw && raw.trim().length > 0 && raw.length <= 160) {
-      return raw.trim()
+      const cleaned = raw.trim()
+      if (!containsSensitiveInput(cleaned, redactValues)) {
+        return cleaned
+      }
     }
   } catch {
     // Ignore unparseable body and return safe generic fallback.
@@ -64,7 +80,7 @@ export async function pairWithBackend(
   const origin = normalizeApiBaseUrl(apiBaseUrl)
   const trimmedCode = pairingCode.trim()
   if (!/^\d{6}$/.test(trimmedCode)) {
-    throw new ApiError('Enter a valid 6-digit pairing code', 400)
+    throw new ApiError('Enter a valid 6-digit numeric pairing code', 400)
   }
 
   let response: Response
@@ -78,14 +94,32 @@ export async function pairWithBackend(
       body: JSON.stringify({ pairing_code: trimmedCode }),
     })
   } catch {
-    throw new ApiError('Unable to reach backend for pairing', 0)
+    throw new ApiError(
+      `Unable to reach backend at ${origin} for pairing (check that backend is running and allows this browser origin)`,
+      0,
+    )
   }
 
   if (!response.ok) {
-    const safeMsg =
-      response.status === 429
-        ? 'Too many pairing attempts; wait a minute and retry'
-        : await readSafeErrorMessage(response, 'Pairing failed; verify code and try again')
+    let safeMsg: string
+    if (response.status === 429) {
+      safeMsg = 'Too many pairing attempts; wait a minute before retrying'
+    } else if (response.status === 401) {
+      const serverDetail = await readSafeErrorMessage(
+        response,
+        'Pairing code invalid, expired, or already used',
+        [trimmedCode],
+      )
+      safeMsg = `${serverDetail}. Issue a fresh 6-digit code from the backend CLI and retry.`
+    } else if (response.status >= 500) {
+      safeMsg = `Backend pairing error (HTTP ${response.status}); check backend status and retry`
+    } else {
+      safeMsg = await readSafeErrorMessage(
+        response,
+        `Pairing failed (HTTP ${response.status}); verify code and retry`,
+        [trimmedCode],
+      )
+    }
     throw new ApiError(safeMsg, response.status)
   }
 
@@ -146,17 +180,17 @@ export async function submitDemoTransaction(
       }),
     })
   } catch {
-    throw new ApiError('Unable to reach backend /demo/transactions', 0)
+    throw new ApiError(`Unable to reach backend at ${origin} (/demo/transactions)`, 0)
   }
 
   if (!response.ok) {
     const fallback =
-      response.status === 404
-        ? 'Demo transaction route unavailable (backend not in mock mode)'
+      response.status === 404 || response.status === 403
+        ? 'Mock transaction route unavailable (disabled outside mock payment mode)'
         : response.status === 401
           ? 'Session expired or invalid; re-pair required'
           : `Simulated transaction failed (HTTP ${response.status})`
-    throw new ApiError(await readSafeErrorMessage(response, fallback), response.status)
+    throw new ApiError(await readSafeErrorMessage(response, fallback, [token]), response.status)
   }
 
   try {
@@ -225,17 +259,17 @@ export async function fetchDemoMessages(
       },
     })
   } catch {
-    throw new ApiError('Unable to reach backend /demo/messages', 0)
+    throw new ApiError(`Unable to reach backend at ${origin} (/demo/messages)`, 0)
   }
 
   if (!response.ok) {
     const fallback =
-      response.status === 404
-        ? 'Mock Telegram messages route unavailable (backend not in mock mode)'
+      response.status === 404 || response.status === 403
+        ? 'Mock Telegram messages route unavailable (disabled outside mock payment mode)'
         : response.status === 401
           ? 'Session expired or invalid; re-pair required'
           : `Failed to fetch mock messages (HTTP ${response.status})`
-    throw new ApiError(await readSafeErrorMessage(response, fallback), response.status)
+    throw new ApiError(await readSafeErrorMessage(response, fallback, [token]), response.status)
   }
 
   const raw = (await response.json()) as unknown

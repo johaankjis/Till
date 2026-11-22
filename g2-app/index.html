@@ -22,6 +22,9 @@
         --ok-bg: #12331f;
         --ok-border: #39a864;
         --ok-text: #b7f5cd;
+        --info-bg: #142838;
+        --info-border: #3d84b8;
+        --info-text: #bfe4ff;
       }
       * {
         box-sizing: border-box;
@@ -37,7 +40,7 @@
         overscroll-behavior: none;
       }
       #app {
-        max-width: 780px;
+        max-width: 820px;
         margin: 0 auto;
         padding: 16px;
         display: flex;
@@ -64,6 +67,62 @@
         background: var(--ok-bg);
         border-color: var(--ok-border);
         color: var(--ok-text);
+      }
+      .banner.info {
+        background: var(--info-bg);
+        border-color: var(--info-border);
+        color: var(--info-text);
+      }
+      .provenance-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px;
+      }
+      .provenance-item {
+        background: #191d1f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .provenance-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .badge {
+        display: inline-block;
+        align-self: flex-start;
+        border-radius: 4px;
+        padding: 2px 7px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: #272d30;
+        color: var(--text);
+      }
+      .badge.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .badge.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
+      .badge.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .badge.info {
+        background: var(--info-bg);
+        border-color: var(--info-border);
+        color: var(--info-text);
       }
       .card {
         background: var(--panel);
@@ -161,6 +220,29 @@
         color: var(--muted);
         font-size: 12px;
       }
+      .feedback {
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 12px;
+        border: 1px solid var(--border);
+        background: #191d1f;
+        color: var(--muted);
+      }
+      .feedback.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .feedback.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .feedback.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
       .list {
         display: flex;
         flex-direction: column;
@@ -173,6 +255,9 @@
         padding: 8px 10px;
         font-size: 12px;
       }
+      .pre-wrap {
+        white-space: pre-wrap;
+      }
       .hidden {
         display: none !important;
       }
@@ -184,13 +269,35 @@
   <body>
     <div id="app">
       <div id="mode-banner" class="banner warn">Initializing Till G2 frontend...</div>
+      <div id="connection-banner" class="banner warn">Session unpaired — enter a 6-digit pairing code below to connect.</div>
       <div id="transport-warning" class="banner warn hidden"></div>
       <div id="exit-dialog-banner" class="banner warn hidden"></div>
+
+      <section id="provenance-card" class="card" aria-label="Runtime mode and provenance">
+        <h2>Runtime Provenance (Transport vs. Payment Mode vs. Voice)</h2>
+        <div class="provenance-grid">
+          <div class="provenance-item">
+            <div class="provenance-label">1. SDK / Display Transport</div>
+            <div id="badge-sdk-mode" class="badge warn">Initializing...</div>
+            <div id="detail-sdk-mode" class="muted">Checking Even Hub native bridge vs. ?preview=1 browser SDK simulation.</div>
+          </div>
+          <div class="provenance-item">
+            <div class="provenance-label">2. Backend Payment Mode</div>
+            <div id="badge-payment-mode" class="badge">Unconnected / Unknown</div>
+            <div id="detail-payment-mode" class="muted">Awaiting authoritative WebSocket snapshot (mock vs. testnet-demo).</div>
+          </div>
+          <div class="provenance-item">
+            <div class="provenance-label">3. Charge Input &amp; Voice Mode</div>
+            <div id="badge-voice-mode" class="badge info">M2 Hardcoded Fallback</div>
+            <div id="detail-voice-mode" class="muted">Backend voice capability: unknown. Native G2 mic gated OFF.</div>
+          </div>
+        </div>
+      </section>
 
       <section id="preview-lens-card" class="card hidden">
         <h2>Simulated Lens &amp; SDK Input Controls (?preview=1)</h2>
         <div class="lens-frame">
-          <div class="lens-caption">Mock Native Transport 576x288 Output (Not Physical Hardware / Not LVGL)</div>
+          <div class="lens-caption">Browser Mock Native Transport 576x288 Preview (Not Desktop Simulator / Not Physical G2 / Not LVGL)</div>
           <pre id="sim-lens-text" class="lens-text"></pre>
         </div>
         <div class="row">
@@ -200,6 +307,13 @@
           <button id="btn-double-tap" class="danger" type="button">Double-Tap (OS Exit)</button>
         </div>
         <div id="sim-meta" class="mono muted"></div>
+        <div class="list-item muted">
+          <strong>Verified Input Mappings:</strong>
+          Tap = prepare/listen/stop/confirm/dismiss &bull;
+          Scroll Up/Down = cycle orders or problems (wrap), or discard CONFIRM draft &bull;
+          Double-Tap = stop voice, discard unconfirmed draft, trigger OS Exit dialog (<code>shutDownPageContainer(1)</code>; persisted backend orders stay active) &bull;
+          Long-Press &amp; Contextual Menu = intentionally unbound (hardware input gate open).
+        </div>
       </section>
 
       <section id="voice-preview-panel" class="card hidden">
@@ -208,6 +322,7 @@
           Defaults to M2 hardcoded <code>prepare_charge</code> fallback for regression safety.
           Simulated voice mode sends explicit <code>simulation:true</code> + <code>simulation_text</code>;
           it is NOT real microphone capture, hardware audio cadence, or vendor STT latency.
+          Backend voice capability (<code>snapshot.voice.live_configured</code>) is tracked independently of backend payment mode.
         </div>
         <div class="row">
           <label for="input-mode-select" class="muted">Charge Input Mode:</label>
@@ -243,7 +358,7 @@
             Send one labelled 100ms / 3200-byte simulated s16le PCM frame after server listening ACK (NOT G2 hardware audio)
           </label>
         </div>
-        <div id="voice-status-box" class="list-item mono muted"></div>
+        <div id="voice-status-box" class="list-item mono muted pre-wrap"></div>
       </section>
 
       <section class="card">
@@ -253,25 +368,33 @@
         <form id="pair-form" class="row" autocomplete="off">
           <input
             id="pair-code-input"
-            type="text"
+            type="password"
             inputmode="numeric"
+            autocomplete="one-time-code"
             maxlength="6"
             placeholder="6-digit pairing code"
-            aria-label="6-digit pairing code"
+            aria-label="6-digit pairing code (masked)"
           />
           <button id="btn-pair" class="primary" type="submit">Pair</button>
+          <button id="btn-reconnect-now" class="hidden" type="button">Reconnect Now</button>
           <button id="btn-unpair" type="button">Unpair</button>
           <button id="btn-refresh-snapshot" type="button">Request Snapshot</button>
         </form>
-        <div id="pair-feedback" class="muted"></div>
+        <div class="muted">
+          Pairing codes are masked, cleared immediately on submit, and never logged or echoed in UI errors.
+          Session tokens are stored per API origin only and never displayed.
+        </div>
+        <div id="pair-feedback" class="feedback" role="status" aria-live="polite">
+          Enter a fresh 6-digit pairing code from the backend to start an authenticated session.
+        </div>
       </section>
 
       <section class="card">
         <h2>Authoritative State &amp; Snapshot</h2>
-        <div id="state-summary" class="mono"></div>
+        <div id="state-summary" class="mono pre-wrap"></div>
         <div id="native-voice-status" class="mono muted"></div>
         <div id="voice-metrics-box" class="list-item mono hidden"></div>
-        <div id="companion-lens-mirror" class="list-item mono"></div>
+        <div id="companion-lens-mirror" class="list-item mono pre-wrap"></div>
         <div class="row">
           <button id="btn-discard-draft" class="hidden" type="button">Discard Voice / Draft</button>
           <button id="btn-retry-confirm" class="hidden" type="button">Retry Confirm (Same Draft ID)</button>
@@ -283,10 +406,11 @@
       </section>
 
       <section id="demo-panel" class="card hidden">
-        <h2>Mock Backend Demo Panel (Simulated Only — No Real Transfers)</h2>
-        <div class="muted">
+        <h2>Mock Backend Demo Panel (Mock Payment Mode Only — No Real Transfers)</h2>
+        <div id="demo-mode-notice" class="muted">
           Calls authenticated <code>POST /demo/transactions</code> and <code>GET /demo/messages</code>
-          only when explicitly clicked. No automatic payment timers exist.
+          only when explicitly clicked while connected to a mock-payment backend (<code>simulation:true</code>).
+          No automatic payment timers exist.
         </div>
         <form id="demo-tx-form" class="row" autocomplete="off">
           <input

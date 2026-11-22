@@ -21,6 +21,7 @@ import {
   MAX_TRANSCRIPT_CHARS,
   MAX_VOICE_SECONDS,
   VOICE_SILENCE_STOP_MS,
+  type BackendVoiceCapability,
   type ChargeInputMode,
   type ClientCommandMessage,
   type ConfirmDraftMessage,
@@ -29,6 +30,7 @@ import {
   type ListeningMessage,
   type NativeVoiceGateConfig,
   type OrderSnapshot,
+  type PaymentModeKind,
   type ProblemSnapshot,
   type ProcessingMessage,
   type ResolvedProblem,
@@ -43,7 +45,7 @@ import {
   pcmHasSpeechEnergy,
   splitAlignedPcmFrames,
 } from './voice-audio'
-import type { TimerScheduler } from './ws-client'
+import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
 
 export const DEFAULT_CELEBRATION_DURATION_MS = 4000
 export const DEFAULT_CONFIRM_RETRY_TIMEOUT_MS = 5000
@@ -57,6 +59,33 @@ export type ConnectionState =
   | 'authenticated'
   | 'offline'
   | 'auth_error'
+  | 'origin_error'
+
+/**
+ * Derives backend payment mode strictly from authoritative snapshot provenance,
+ * independent of frontend SDK transport (`?preview=1`) and voice configuration.
+ */
+export function derivePaymentMode(snapshot: SnapshotMessage | null): PaymentModeKind {
+  if (!snapshot) return 'unknown'
+  if (snapshot.mode === 'testnet-demo' || snapshot.simulation === false) {
+    return 'testnet-demo'
+  }
+  if (snapshot.mode === 'mock' || snapshot.simulation === true) {
+    return 'mock'
+  }
+  return 'unknown'
+}
+
+/**
+ * Derives backend live-voice capability independently of payment simulation provenance
+ * (`docs/17-milestone-3-contracts.md`, `docs/19-milestone-4-contracts.md`).
+ */
+export function deriveBackendVoiceCapability(
+  snapshot: SnapshotMessage | null,
+): BackendVoiceCapability {
+  if (!snapshot) return 'unknown'
+  return snapshot.voice?.live_configured === true ? 'live_configured' : 'offline_only'
+}
 
 export interface PaidViewState {
   order: OrderSnapshot
@@ -100,7 +129,11 @@ export interface SendVoiceAudioResult {
 export interface TillFlowState {
   connection: ConnectionState
   connectionMessage: string | null
+  reconnectAttempt: number
+  reconnectDelayMs: number | null
   snapshot: SnapshotMessage | null
+  paymentMode: PaymentModeKind
+  backendVoiceCapability: BackendVoiceCapability
   stale: boolean
   hydratedOnCurrentConnection: boolean
   openOrders: OrderSnapshot[]
@@ -399,19 +432,25 @@ export function formatLensScreen(
     if (state.connection === 'auth_error') {
       return ['Session expired', 'Re-pair in companion app', 'New charges paused'].join('\n')
     }
-    if (state.connection === 'connecting' || state.connection === 'authenticating') {
+    if (state.connection === 'origin_error') {
+      return ['Origin blocked (4403)', 'Check backend allowlist', 'New charges paused'].join('\n')
+    }
+    if (state.connection === 'connecting') {
+      return ['Till | Connecting...', 'Connecting to backend', 'New charges paused'].join('\n')
+    }
+    if (state.connection === 'authenticating') {
       return ['Till | Connecting...', 'Authenticating session', 'New charges paused'].join('\n')
     }
     if (state.connection === 'authenticated' && snapshot?.watcher.status === 'catching_up') {
       const staleSummary = snapshot
-        ? `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano)}`
+        ? `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
         : 'Waiting for watcher'
       return ['Catching up...', 'New charges paused', truncateLine(staleSummary, 28)].join('\n')
     }
     const staleDetail = snapshot
       ? openOrders.length > 0
         ? `Stale: ${openOrders.length} open`
-        : `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano)}`
+        : `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
       : 'No cached state'
     return ['Offline | retrying', 'New charges paused', truncateLine(staleDetail, 28)].join('\n')
   }
@@ -429,7 +468,7 @@ export function formatLensScreen(
       const line2 = voice.transcriptText
         ? truncateLine(`"${voice.transcriptText}"`, 28)
         : 'Processing voice'
-      const line3 = voice.simulation ? 'SIMULATION | Please wait' : 'Please wait'
+      const line3 = voice.simulation ? 'Voice:SIM | Please wait' : 'Voice:LIVE | Please wait'
       return [line1, line2, line3].join('\n')
     }
     const line1 = voice.simulation ? 'Listening (SIM)...' : 'Listening...'
@@ -452,9 +491,22 @@ export function formatLensScreen(
       : state.confirmTimedOut || state.confirmAttempts > 0
         ? 'Tap: retry send'
         : 'Tap: send'
-    const line3 =
-      draft.simulation === true || snapshot?.simulation
-        ? 'SIMULATION | Mock mode'
+    const payTag =
+      state.paymentMode === 'mock'
+        ? 'Pay:MOCK'
+        : state.paymentMode === 'testnet-demo'
+          ? 'Pay:TESTNET'
+          : null
+    const inputTag =
+      draft.simulation === true
+        ? 'Voice:SIM'
+        : draft.simulation === false
+          ? 'Voice:LIVE'
+          : 'M2 default'
+    const line3 = payTag
+      ? truncateLine(`${payTag} | ${inputTag}`, 28)
+      : draft.simulation === true
+        ? 'Voice:SIM | Double-tap: exit'
         : 'Double-tap: exit'
     return [line1, line2, line3].join('\n')
   }
@@ -557,11 +609,7 @@ export function formatLensScreen(
       amountShort ? `${kindLabel} | ${amountShort} GRAM` : `Unmatched: ${kindLabel}`,
       28,
     )
-    const middleLines = selected.displayRef
-      ? selected.displayRef.length <= 28
-        ? [selected.displayRef]
-        : [selected.displayRef]
-      : ['No valid code']
+    const middleLines = selected.displayRef ? [toAsciiSafe(selected.displayRef)] : ['No valid code']
     const line3 = truncateLine(`Tap: hide${moreSuffix}`, 28)
     return [line1, ...middleLines, line3].join('\n')
   }
@@ -583,12 +631,26 @@ export function formatLensScreen(
   }
 
   // IDLE
-  const titleBase = snapshot?.seller_name
-    ? `Till | ${toAsciiSafe(snapshot.seller_name)}`
-    : snapshot?.simulation
-      ? 'Till | Demo (MOCK)'
-      : 'Till'
-  const line1 = truncateLine(titleBase, 28)
+  const modeTag =
+    state.paymentMode === 'mock'
+      ? '[MOCK]'
+      : state.paymentMode === 'testnet-demo'
+        ? '[TESTNET]'
+        : ''
+  let line1: string
+  if (snapshot?.seller_name) {
+    const sellerPrefix = `Till | ${toAsciiSafe(snapshot.seller_name)}`
+    if (modeTag) {
+      const maxPrefix = Math.max(4, 28 - modeTag.length - 1)
+      line1 = `${truncateLine(sellerPrefix, maxPrefix)} ${modeTag}`
+    } else {
+      line1 = truncateLine(sellerPrefix, 28)
+    }
+  } else if (modeTag) {
+    line1 = `Till ${modeTag}`
+  } else {
+    line1 = 'Till'
+  }
   const line2 =
     state.inputMode === 'voice_simulation'
       ? 'Tap to speak (SIM)'
@@ -616,6 +678,8 @@ export class TillFlowStore {
 
   private connection: ConnectionState = 'unpaired'
   private connectionMessage: string | null = null
+  private reconnectAttempt = 0
+  private reconnectDelayMs: number | null = null
   private snapshot: SnapshotMessage | null = null
   private hydratedOnCurrentConnection = false
   private openOrders: OrderSnapshot[] = []
@@ -716,7 +780,11 @@ export class TillFlowStore {
     const baseState: Omit<TillFlowState, 'lensText'> = {
       connection: this.connection,
       connectionMessage: this.connectionMessage,
+      reconnectAttempt: this.reconnectAttempt,
+      reconnectDelayMs: this.reconnectDelayMs,
       snapshot: this.snapshot,
+      paymentMode: derivePaymentMode(this.snapshot),
+      backendVoiceCapability: deriveBackendVoiceCapability(this.snapshot),
       stale,
       hydratedOnCurrentConnection: this.hydratedOnCurrentConnection,
       openOrders: [...this.openOrders],
@@ -847,6 +915,8 @@ export class TillFlowStore {
     this.clearTimers()
     this.connection = 'unpaired'
     this.connectionMessage = message ?? null
+    this.reconnectAttempt = 0
+    this.reconnectDelayMs = null
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
     this.voiceError = null
@@ -879,11 +949,13 @@ export class TillFlowStore {
    * - Enters OFFLINE while keeping last-known snapshot visibly stale.
    * - Preserves `selectedOrderCode` (full code) for post-reconnect hydration.
    */
-  handleDisconnected(reason: string): void {
+  handleDisconnected(reason: string, meta?: WsDisconnectMeta): void {
     this.abortVoiceSession('disconnected', false)
     this.clearTimers()
     this.connection = 'offline'
     this.connectionMessage = reason || 'Offline; retrying'
+    this.reconnectAttempt = meta?.attempt ?? this.reconnectAttempt + 1
+    this.reconnectDelayMs = meta?.retryInMs ?? null
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
     this.voiceError = null
@@ -898,12 +970,36 @@ export class TillFlowStore {
     this.clearTimers()
     this.connection = 'auth_error'
     this.connectionMessage = reason || 'Session expired; re-pair required'
+    this.reconnectAttempt = 0
+    this.reconnectDelayMs = null
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
     this.voiceError = null
     this.lastAcceptedVoiceId = null
     this.paidView = null
     this.lastEventLabel = 'ws:auth_rejected'
+    this.emit()
+  }
+
+  /**
+   * Handles backend WebSocket origin rejection (HTTP/WS 4403 / 4003).
+   * Stops active voice capture and discards transient draft without clearing the saved token,
+   * because fixing ALLOWED_ORIGINS on the backend resolves the block without re-pairing.
+   */
+  handleOriginRejected(reason: string): void {
+    this.abortVoiceSession('origin_rejected', false)
+    this.clearTimers()
+    this.connection = 'origin_error'
+    this.connectionMessage =
+      reason || 'WebSocket origin rejected (4403); verify backend ALLOWED_ORIGINS'
+    this.reconnectAttempt = 0
+    this.reconnectDelayMs = null
+    this.hydratedOnCurrentConnection = false
+    this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
+    this.paidView = null
+    this.lastEventLabel = 'ws:origin_rejected'
     this.emit()
   }
 
@@ -918,6 +1014,8 @@ export class TillFlowStore {
   applySnapshot(snapshot: SnapshotMessage, isFirstOnConnection: boolean): void {
     this.connection = 'authenticated'
     this.connectionMessage = null
+    this.reconnectAttempt = 0
+    this.reconnectDelayMs = null
 
     const serverMs = Date.parse(snapshot.server_time)
     if (Number.isFinite(serverMs)) {
@@ -1265,7 +1363,8 @@ export class TillFlowStore {
 
     // Voice-scoped errors: ignore when stale, otherwise stop capture & surface safe repeat recovery.
     if (error.voice_id !== undefined) {
-      if (!this.voice || this.voice.voiceId !== error.voice_id) {
+      const matchesStarting = this.voice?.phase === 'starting' && this.voice.voiceId === null
+      if (!this.voice || (!matchesStarting && this.voice.voiceId !== error.voice_id)) {
         return
       }
       this.abortVoiceSession('server_voice_error', false)

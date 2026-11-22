@@ -47,14 +47,21 @@ export interface TimerScheduler {
   clearTimeout(handle: ReturnType<typeof setTimeout>): void
 }
 
+export interface WsDisconnectMeta {
+  attempt: number
+  retryInMs: number
+  closeCode?: number
+}
+
 export interface TillWsClientCallbacks {
   onConnecting(): void
   onAuthenticating(): void
   onAuthenticatedSnapshot(snapshot: SnapshotMessage, isFirstOnConnection: boolean): void
   onConfirmDraft(draft: ConfirmDraftMessage): void
   onServerError(error: ServerErrorMessage): void
-  onDisconnected(reason: string): void
+  onDisconnected(reason: string, meta?: WsDisconnectMeta): void
   onAuthRejected(reason: string): void
+  onOriginRejected?(reason: string): void
   onVoiceListening?(message: ListeningMessage): void
   onVoiceTranscript?(message: TranscriptMessage): void
   onVoiceProcessing?(message: ProcessingMessage): void
@@ -71,7 +78,8 @@ export interface TillWsClientOptions {
   reconnectMaxDelayMs?: number
 }
 
-const AUTH_REJECT_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403])
+const AUTH_REJECT_CLOSE_CODES = new Set([1008, 4001, 4401])
+const ORIGIN_REJECT_CLOSE_CODES = new Set([4003, 4403])
 
 function looksLikeAuthFailure(message: string): boolean {
   const lower = message.toLowerCase()
@@ -422,9 +430,51 @@ export class TillWsClient {
       if (this.socket !== ws) return
       this.socket = null
       const closeCode = typeof ev?.code === 'number' ? ev.code : undefined
-      const closeReason = typeof ev?.reason === 'string' ? ev.reason : ''
-      this.handleDisconnect(closeReason || 'Socket closed', closeCode)
+      const closeReason = typeof ev?.reason === 'string' ? ev.reason.trim() : ''
+      const readableReason =
+        closeReason ||
+        (closeCode === 1001
+          ? 'Backend shutting down or restarting'
+          : closeCode === 1006
+            ? 'Connection dropped or backend unreachable (code 1006)'
+            : closeCode === 1009
+              ? 'Message exceeded frame size limit (code 1009)'
+              : closeCode !== undefined
+                ? `Socket closed (code ${closeCode})`
+                : 'Socket closed')
+      this.handleDisconnect(readableReason, closeCode)
     }
+  }
+
+  /**
+   * Immediately attempts reconnection using the active unexpired session (resets backoff).
+   */
+  reconnectNow(): boolean {
+    if (!this.session) return false
+    if (isSessionExpired(this.session, this.now())) {
+      this.stopped = true
+      this.clearReconnectTimer()
+      this.callbacks.onAuthRejected('Session expired; re-pair required')
+      return false
+    }
+    this.stopped = false
+    this.reconnectAttempt = 0
+    this.clearReconnectTimer()
+    if (this.socket) {
+      const active = this.socket
+      this.socket = null
+      active.onopen = null
+      active.onmessage = null
+      active.onerror = null
+      active.onclose = null
+      try {
+        active.close(1000, 'client_reconnect')
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.openSocket()
+    return true
   }
 
   private handleDisconnect(reason: string, closeCode?: number): void {
@@ -433,6 +483,18 @@ export class TillWsClient {
     this.firstSnapshotReceived = false
 
     if (this.stopped) return
+
+    if (closeCode !== undefined && ORIGIN_REJECT_CLOSE_CODES.has(closeCode)) {
+      const msg = `WebSocket origin rejected by backend (code ${closeCode}); verify backend ALLOWED_ORIGINS includes this frontend origin`
+      this.stopped = true
+      this.clearReconnectTimer()
+      if (this.callbacks.onOriginRejected) {
+        this.callbacks.onOriginRejected(msg)
+      } else {
+        this.callbacks.onAuthRejected(msg)
+      }
+      return
+    }
 
     const rejectedByCode = closeCode !== undefined && AUTH_REJECT_CLOSE_CODES.has(closeCode)
     const rejectedBeforeAuth =
@@ -455,17 +517,27 @@ export class TillWsClient {
       return
     }
 
-    this.callbacks.onDisconnected(reason)
-    this.scheduleReconnect()
+    const retryInMs = this.computeReconnectDelayMs()
+    const nextAttempt = this.reconnectAttempt + 1
+    this.callbacks.onDisconnected(reason, {
+      attempt: nextAttempt,
+      retryInMs,
+      closeCode,
+    })
+    this.scheduleReconnect(retryInMs)
   }
 
-  private scheduleReconnect(): void {
-    this.clearReconnectTimer()
-    if (this.stopped) return
-    const delay = Math.min(
+  private computeReconnectDelayMs(): number {
+    return Math.min(
       this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempt),
       this.reconnectMaxDelayMs,
     )
+  }
+
+  private scheduleReconnect(delayMs?: number): void {
+    this.clearReconnectTimer()
+    if (this.stopped) return
+    const delay = delayMs ?? this.computeReconnectDelayMs()
     this.reconnectAttempt += 1
     this.reconnectTimer = this.scheduler.setTimeout(() => {
       this.reconnectTimer = null
