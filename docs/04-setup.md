@@ -20,6 +20,8 @@ backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements
 npm --prefix g2-app ci
 ```
 
+M3 adds no backend dependency or lock changes. Its default offline voice mode needs no key, audio file or device. Follow the root runbook for the preview mode selector, both integration-test flags and the labelled offline latency script. Live voice must be explicitly injected/configured after capture/provider verification; no automatic credential discovery.
+
 Then follow the root runbook's explicit provisioning command and server/preview commands. Run one backend process against persistent SQLite. The application reads documented public environment settings, not `.env` files automatically; no secret file is needed for mock mode. Non-mock application mode and non-testnet network configuration are rejected.
 
 ## Remaining verification tasks before live operation

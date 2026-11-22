@@ -2,7 +2,7 @@
 
 Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. Aim for three short lines, about 28 characters each. Use ASCII fallbacks if necessary.
 
-Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. IDLE prepares a hardcoded 0.5-GRAM draft instead of listening; the LISTENING/menu designs below remain future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
+Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. M3 adds LISTENING, partial transcripts and processing/preview while retaining hardcoded 0.5-GRAM mode by default. Explicit browser voice simulation is implemented; physical capture remains gated. The menu design below remains future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
 
 ## Screens (0.5 GRAM example)
 
@@ -29,14 +29,14 @@ Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display refere
 
 ## Inputs and selection
 
-**Approved input revision:** root double-tap is reserved for `bridge.shutDownPageContainer(1)` (the system exit confirmation); never assign it to payment cancellation, totals or draft discard. The action-menu design below replaces those secondary gestures. Hardware validation is required before implementation. The directly fetched [QA guideline](https://hub.evenrealities.com/docs/ship/app-submission) confirms the root exit requirement (retrieved 2026-11-22; page updated 2026-10-09).
+**Approved input revision:** root double-tap is reserved for `bridge.shutDownPageContainer(1)` (the system exit confirmation); never repurpose it as payment cancellation, totals or a standalone draft-discard gesture; exit cleanup still discards transient drafts. The action-menu design below replaces those secondary gestures. Hardware validation is required before implementation. The directly fetched [QA guideline](https://hub.evenrealities.com/docs/ship/app-submission) confirms the root exit requirement (retrieved 2026-11-22; page updated 2026-10-09).
 
 | Input | IDLE | LISTENING | CONFIRM | WAITING | PROBLEM |
 |---|---|---|---|---|---|
 | Tap | start listening | stop/parse | confirm draft ID | start listening with selected code | dismiss locally |
 | Swipe/scroll | none | none | next name alternative, if enabled | next open order | next problem |
 
-Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting to begin another charge or a voice cancellation with the selected code captured as context. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
+Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting begins another charge in the selected input mode. Voice cancellation with selected-code context remains future scope; M3 parses charges only. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
 
 The table above specifies main-screen tap/scroll actions. Root double-tap always uses the OS exit flow, including when an overlay is visible. Handle protobuf-omitted `CLICK_EVENT = 0` only inside an existing input envelope; audio-only events must never trigger a tap.
 

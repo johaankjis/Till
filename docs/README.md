@@ -16,7 +16,7 @@ External claims in these notes are verification tasks until supported by primary
 
 Milestone 1 adds isolated integration probes. Verified observations and remaining manual/credential gates are tracked in the [integration evidence report](14-integration-validation.md); mock results never establish live service performance.
 
-Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebSocket, SQLite and explicitly simulated chain/Telegram/SDK transport. [Run instructions](../README.md) and [implementation evidence](16-milestone-2-results.md) distinguish this from live service/device verification. Voice parsing and contextual-menu bindings remain deferred.
+Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebSocket, SQLite and explicitly simulated chain/Telegram/SDK transport. [Run instructions](../README.md) and [implementation evidence](16-milestone-2-results.md) distinguish this from live service/device verification. M3 adds the explicitly simulated voice pipeline, vendor adapters tested with mocks/loopback, and gated SDK microphone hooks. Contextual-menu bindings and live provider/device verification remain deferred. See [M3 evidence](18-milestone-3-results.md).
 
 ## Read in this order
 
@@ -38,6 +38,9 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 14 | [Integration evidence](14-integration-validation.md) | Probe provenance, actual tests and unresolved gates |
 | 15 | [Milestone 2 contracts](15-milestone-2-contracts.md) | Worker ownership and shared implementation interfaces |
 | 16 | [Milestone 2 results](16-milestone-2-results.md) | Integrated thin flow, worker provenance, tests and runbook |
+
+| 17 | [Milestone 3 contracts](17-milestone-3-contracts.md) | Audio, transcript, draft interfaces and ownership |
+| 18 | [Milestone 3 results](18-milestone-3-results.md) | Voice integration, latency provenance and remaining gates |
 
 ## References
 

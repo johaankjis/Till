@@ -1,5 +1,5 @@
 {
-  "implementation_commit": "f422505db3bf2f10475f4b2d80747d3cb9ca971d",
+  "implementation_commit": "0780aed3c7b5cb3c838cba6ed68635250e58411a",
   "simulation": true,
   "valid_as_provider_performance": false,
   "transport": "in-process TestClient HTTP/WebSocket",
@@ -7,28 +7,28 @@
   "note": "Scripted transcript and deterministic parser; not Deepgram or Claude latency",
   "stages": {
     "capture_ms": {
-      "p50_ms": 0.845,
-      "p95_ms": 1.033
+      "p50_ms": 0.937,
+      "p95_ms": 1.062
     },
     "client_proposal_ms": {
-      "p50_ms": 2.303,
-      "p95_ms": 2.792
+      "p50_ms": 2.511,
+      "p95_ms": 2.903
     },
     "final_transcript_ms": {
-      "p50_ms": 1.075,
-      "p95_ms": 1.315
+      "p50_ms": 1.189,
+      "p95_ms": 1.3
     },
     "first_transcript_ms": {
-      "p50_ms": 0.581,
-      "p95_ms": 0.717
+      "p50_ms": 0.646,
+      "p95_ms": 0.735
     },
     "parse_ms": {
-      "p50_ms": 0.214,
-      "p95_ms": 0.277
+      "p50_ms": 0.241,
+      "p95_ms": 0.339
     },
     "proposal_ms": {
-      "p50_ms": 1.51,
-      "p95_ms": 1.959
+      "p50_ms": 1.705,
+      "p95_ms": 1.907
     },
     "stt_finalize_ms": {
       "p50_ms": 0.0,
@@ -40,7 +40,7 @@
     },
     "stt_first_final_ms": {
       "p50_ms": 0.001,
-      "p95_ms": 0.001
+      "p95_ms": 0.002
     },
     "stt_first_partial_ms": {
       "p50_ms": 0.001,
