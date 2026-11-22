@@ -116,7 +116,7 @@ def extract(tool_input: Any, customers: Any, *, max_nano: int = MAX_ORDER_NANO) 
     username, intent = tool_input["customer_username"], tool_input["intent"]
     if asset != "GRAM":
         raise VoiceError("Only GRAM charges are supported")
-    if intent not in INTENTS or (amount is not None and type(amount) is not str) \
+    if type(intent) is not str or intent not in INTENTS or (amount is not None and type(amount) is not str) \
             or (username is not None and type(username) is not str):
         raise VoiceError("Could not understand the charge")
     if intent != "charge":
@@ -179,7 +179,18 @@ class OfflineChargeParser:
     def tool_input(self, transcript: Any) -> dict[str, Any]:
         """Return a docs/06 tool input; raises VoiceError on unsupported or ambiguous speech."""
         text = validate_transcript(transcript)
-        tokens = [t.lower() for t in _TOKEN_RE.findall(text)]
+        # Never silently drop unknown currency/sign symbols or reinterpret .5 as 5.
+        if re.search(r"(?<![0-9])\.[0-9]", text):
+            raise VoiceError("Amount must include a whole-number part")
+        matches = list(_TOKEN_RE.finditer(text))
+        cursor = 0
+        for match in matches:
+            if text[cursor:match.start()].strip(" \t\r\n,.!?"):
+                raise VoiceError("Could not understand the charge")
+            cursor = match.end()
+        if text[cursor:].strip(" \t\r\n,.!?"):
+            raise VoiceError("Could not understand the charge")
+        tokens = [match.group().lower() for match in matches]
         if not tokens:
             raise VoiceError("Could not understand the charge")
         if any(t in "$€£¥₿%" or t in _CURRENCY_WORDS for t in tokens):
