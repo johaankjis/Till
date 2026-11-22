@@ -17,7 +17,7 @@ Read [FINDINGS.md](FINDINGS.md) first: it holds every sourced finding, the forma
 | `src/run-live.mjs` | **Blocked by default.** Live run, needs operator-supplied key + real speech sample. Never executed by the probe author |
 | `fixtures/*.manifest.json` | Unknown template, Even doc-claim manifest, simulated candidate manifest |
 | `fixtures/offline-report.mock.json` | Sample MOCK report. Not Deepgram performance |
-| `test/probe.test.mjs` | 22 offline tests |
+| `test/probe.test.mjs` | 25 offline tests after manager review |
 
 ## Run
 
@@ -35,5 +35,6 @@ Node v24.22.2 / npm 11.19.1 were used. `package.json` allows Node >=20 but only 
 - Unknown audio facts stay `null`; unknown manifests cannot be streamed.
 - PCM 16 kHz/s16le/mono is a **candidate** taken from Even's *documentation*, never verified from a device here.
 - No silent resampling; no phone/browser mic presented as G2 audio.
-- Mock timings validate instrumentation only and are labelled as such; only a real-time run against `service=deepgram` can be flagged valid.
+- Extra query parameters cannot override manifest encoding, sample rate or channels. Streaming is restricted to headerless `pcm_s16le` with known cadence and nonempty, aligned samples; other formats have no validated streaming path here.
+- Mock timings validate instrumentation only and are labelled as such; performance eligibility also requires a real-time `service=deepgram` run with submitted audio, a final result and no reported service errors. This flag alone does not prove real speech quality or real G2 capture.
 - No secrets in fixtures or logs (`redact()` + a repo-scan test). The mock uses the literal placeholder `mock-not-a-real-key`.

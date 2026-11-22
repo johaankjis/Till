@@ -24,6 +24,7 @@ export class SessionTimer {
   constructor({ bytesPerSecond, service, paceFactor = 1, now = () => performance.now(), groundTruth = null }) {
     if (!bytesPerSecond) throw new Error('bytesPerSecond unknown: cannot compute audio time (format not verified)');
     if (service !== 'mock-server' && service !== 'deepgram') throw new Error('service must be mock-server|deepgram');
+    if (!Number.isFinite(paceFactor) || paceFactor <= 0) throw new Error('paceFactor must be finite and positive');
     this.bps = bytesPerSecond; this.service = service; this.paceFactor = paceFactor; this.now = now; this.gt = groundTruth;
     this.t0 = null; this.bytesSent = 0;
     this.m = {
@@ -87,10 +88,12 @@ export class SessionTimer {
     const lag = m.interim_lags_ms;
     const sorted = [...lag].sort((a, b) => a - b);
     const pct = (p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : null);
+    const performanceEligible = this.service === 'deepgram' && this.paceFactor === 1
+      && this.bytesSent > 0 && m.first_final !== null && m.errors.length === 0;
     const r = {
       service: this.service,
       // HARD RULE: only a run against the real service may be quoted as Deepgram performance.
-      valid_as_deepgram_performance: this.service === 'deepgram' && this.paceFactor === 1,
+      valid_as_deepgram_performance: performanceEligible,
       pace_factor: this.paceFactor,
       realtime_paced: this.paceFactor === 1,
       audio: { start_wall_ms: m.audio_first_byte_ms, end_wall_ms: m.audio_last_byte_ms, total_s: m.audio_sent_s },
@@ -100,7 +103,7 @@ export class SessionTimer {
       first_final_wall_ms: m.first_final?.wall_ms ?? null,
       first_final_audio_sent_s: m.first_final?.audio_sent_s_at_receipt ?? null,
       first_speech_final_wall_ms: m.first_speech_final?.wall_ms ?? null,
-      transcript_lag_ms: { comparable_across_runs: this.paceFactor === 1 && this.service === 'deepgram', method: 'audio_submitted - (Results.start+Results.duration), interim only', n: lag.length, p50: pct(50), p95: pct(95), max: sorted.at(-1) ?? null },
+      transcript_lag_ms: { comparable_across_runs: performanceEligible && lag.length > 0, method: 'audio_submitted - (Results.start+Results.duration), interim only', n: lag.length, p50: pct(50), p95: pct(95), max: sorted.at(-1) ?? null },
       pacing_drift_ms_max: Math.round(m.pacing_drift_ms_max * 10) / 10,
       finalize: { sent_ms: m.finalize_sent_ms, ack_ms: m.finalize_ack_ms },
       close: { close_stream_sent_ms: m.close_stream_sent_ms, metadata_ms: m.metadata_ms, close_ms: m.close_ms },

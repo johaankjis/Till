@@ -109,8 +109,38 @@ test('SessionTimer arithmetic with an injected clock', () => {
   assert.throws(() => new SessionTimer({ bytesPerSecond: 1, service: 'other' }), /service/);
 });
 test('only a real-time-paced run against service=deepgram can be valid_as_deepgram_performance', () => {
-  const mk = (service, paceFactor) => new SessionTimer({ bytesPerSecond: 32000, service, paceFactor }).report().valid_as_deepgram_performance;
+  const mk = (service, paceFactor) => {
+    const timer = new SessionTimer({ bytesPerSecond: 32000, service, paceFactor });
+    assert.equal(timer.report().valid_as_deepgram_performance, false, 'empty run cannot qualify');
+    timer.onAudioSent(640);
+    timer.onMessage({ type: 'Results', is_final: true, start: 0, duration: 0.02 });
+    const eligible = timer.report().valid_as_deepgram_performance;
+    timer.onMessage({ type: 'Error', variant: 'test', description: 'simulated failure' });
+    assert.equal(timer.report().valid_as_deepgram_performance, false, 'failed run cannot qualify');
+    return eligible;
+  };
   assert.equal(mk('deepgram', 1), true); assert.equal(mk('deepgram', 10), false); assert.equal(mk('mock-server', 1), false);
+});
+
+test('extra query parameters cannot override manifest format, including containerized inputs', () => {
+  for (const manifest of [simulatedCandidateManifest(), makeManifest({ ...simulatedCandidateManifest(), container: 'wav' })]) {
+    for (const [key, value] of Object.entries({ encoding: 'mulaw', sample_rate: '48000', channels: '2' })) {
+      assert.throws(() => deepgramQueryFor(manifest, { extra: { [key]: value } }), /must come from the manifest/);
+    }
+  }
+});
+
+test('float PCM is not guessed to be Deepgram linear32', () => {
+  const manifest = makeManifest({ ...simulatedCandidateManifest(), encoding: 'pcm_f32le', sample_width_bits: 32, frame_bytes: 1280 });
+  assert.throws(() => deepgramQueryFor(manifest), /no verified Deepgram raw-encoding mapping/);
+});
+
+test('streaming rejects unknown cadence, invalid pacing, containers and unaligned PCM before connecting', async () => {
+  const args = { baseWsUrl: 'ws://127.0.0.1:1', service: 'mock-server', token: TOKEN, manifest: simulatedCandidateManifest(), pcm: Buffer.alloc(640) };
+  await assert.rejects(streamClip({ ...args, manifest: { ...args.manifest, frame_duration_ms: null } }), /frame_duration_ms/);
+  await assert.rejects(streamClip({ ...args, manifest: { ...args.manifest, container: 'wav' } }), /raw pcm_s16le only/);
+  await assert.rejects(streamClip({ ...args, pcm: Buffer.alloc(1) }), /sample-aligned/);
+  for (const paceFactor of [0, -1, NaN, Infinity]) await assert.rejects(streamClip({ ...args, paceFactor }), /finite and positive/);
 });
 
 // ---------- mock protocol ----------

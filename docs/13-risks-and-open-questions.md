@@ -4,6 +4,8 @@ No external capability is confirmed merely because it appears in planning notes 
 
 Milestone 1 evidence is tracked in the [integration report](14-integration-validation.md). TON anonymous testnet access, a generic-comment incoming fixture and a two-page continuity window have live evidence; a real Till-coded payment, target-wallet acceptance and durable restart recovery remain unverified. Read each task below at its stated scope rather than treating one probe success as completion of the full integration.
 
+STT protocol/SDK checks now have source and offline/mock evidence, with 25 manager-checked tests. Real Deepgram transcription/latency remains blocked on authorized credentials and a real speech sample. Python venv creation is locally confirmed failing (`ensurepip` missing), so backend dependencies cannot yet be validated. Actual G2 audio provenance/cadence and a production Python streaming client remain open; no fallback model/provider was substituted.
+
 ## Organizer verification (before committing to demo rails)
 
 - [ ] Obtain actual DoraHacks and Luma URLs. Confirm 2026 dates, deadline, track app list, judging weights, prizes, team/submission rules and pre-event preparation rules.

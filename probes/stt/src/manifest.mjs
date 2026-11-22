@@ -72,7 +72,7 @@ export function validateManifest(m) {
     if (!isNullOrPosInt(m[k])) errs.push(`${k} must be a positive integer or null (unknown)`);
   }
   for (const k of ['frame_duration_ms', 'frame_bytes']) {
-    if (!isNullOrPosInt(m[k]) && !(k === 'frame_duration_ms' && m[k] > 0)) errs.push(`${k} must be positive or null (unknown)`);
+    if (!isNullOrPosInt(m[k]) && !(k === 'frame_duration_ms' && typeof m[k] === 'number' && Number.isFinite(m[k]) && m[k] > 0)) errs.push(`${k} must be positive or null (unknown)`);
   }
   if (m.byte_order !== null && !['little', 'big'].includes(m.byte_order)) errs.push('byte_order must be little|big|null');
   const p = m.provenance;
@@ -123,7 +123,6 @@ export function audioSecondsForBytes(m, byteCount) {
 export function deepgramEncodingFor(m) {
   if (m.container && m.container !== 'none') return null; // containerized: omit encoding/sample_rate (docs)
   if (m.encoding === 'pcm_s16le' && m.sample_width_bits === 16 && m.byte_order === 'little') return 'linear16';
-  if (m.encoding === 'pcm_f32le' && m.sample_width_bits === 32 && m.byte_order === 'little') return 'linear32';
   return null;
 }
 
@@ -149,7 +148,10 @@ export function deepgramQueryFor(m, options = {}) {
     q.channels = String(m.channels);
   }
   // containerized audio: Deepgram reads the header; encoding & sample_rate must be omitted.
-  for (const [k, v] of Object.entries(options.extra ?? {})) q[k] = String(v);
+  for (const [k, v] of Object.entries(options.extra ?? {})) {
+    if (['encoding', 'sample_rate', 'channels'].includes(k)) throw new Error(`${k} must come from the manifest, not extra parameters`);
+    q[k] = String(v);
+  }
   return q;
 }
 

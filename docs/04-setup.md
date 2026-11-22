@@ -8,7 +8,7 @@ Original pre-hackathon baseline: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`. Pre
 
 ## Local prerequisites
 
-Preflight found Python 3.11.2 as `python3` (no `python` alias or pip), Node 24.22.2, npm 11.19.1 and Git 2.39.5. `venv` imports but environment creation is untested. Docker, tunnel commands, Even Hub CLI/simulator commands and gitleaks were not found on PATH. Docker is optional and unnecessary for the MVP.
+Preflight found Python 3.11.2 as `python3` (no `python` alias or pip), Node 24.22.2, npm 11.19.1 and Git 2.39.5. Milestone 1 worker and manager checks confirmed `python3 -m venv` fails because `ensurepip` is unavailable; the Python backend remains blocked on a working environment. No system package was installed. Docker, tunnel commands, Even Hub CLI/simulator commands and gitleaks were not found on PATH during preflight; later probe-specific tooling evidence is recorded separately. Docker is optional and unnecessary for the MVP.
 
 Future setup must first supply working Python venv/pip, locally pinned Even Hub tools and one HTTPS/WSS tunnel. Verify exact runtime/SDK compatibility and record versions. Use committed locks, not ad hoc global installs.
 

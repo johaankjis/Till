@@ -36,6 +36,10 @@ export function buildListenUrl(baseWsUrl, manifest, { model, language, extra } =
  * @param {number} [o.keepAliveEveryMs]  send KeepAlive text frames on this cadence while connected (docs: every 3-5 s)
  */
 export async function streamClip({ baseWsUrl, service, token, manifest, pcm, paceFactor = 1, groundTruth = null, extra = {}, keepAliveEveryMs = null, tailWaitMs = 0, model, language }) {
+  if (!Number.isFinite(paceFactor) || paceFactor <= 0) throw new Error('paceFactor must be finite and positive');
+  if (manifest.container !== 'none' || manifest.encoding !== 'pcm_s16le') throw new Error('this probe streams raw pcm_s16le only; other formats require separate validation');
+  if (!Number.isFinite(manifest.frame_duration_ms) || manifest.frame_duration_ms <= 0) throw new Error('frame_duration_ms must be known, finite and positive');
+  if (!pcm.length || pcm.length % (manifest.channels * 2) !== 0) throw new Error('PCM must be nonempty and sample-aligned');
   assertNoSilentResample(manifest, manifest.sample_rate_hz);
   if (!manifest.frame_bytes) throw new Error('frame_bytes unknown in manifest: refusing to invent a chunk size');
   const bps = bytesPerSecond(manifest);

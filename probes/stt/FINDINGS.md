@@ -77,11 +77,13 @@ Clock: monotonic `performance.now()`. `t0` = instant the first audio byte is sen
 | handshake | connect start → `open` |
 | control | Finalize sent/ack, CloseStream sent → Metadata → close |
 
-Rules enforced in code/tests: `valid_as_deepgram_performance` is true **only** when `service='deepgram'` **and** `pace_factor=1`; mock reports carry a `WARNING`; `transcript_lag_ms.comparable_across_runs` is true only for real-service real-time runs; sped-up runs (pace>1) inflate audio-time lag by the pace factor (a 30 ms server delay read as a 600 ms lag at 20×), so they are flagged, not compared.
+Rules enforced in code/tests after manager review: `valid_as_deepgram_performance` requires `service='deepgram'`, `pace_factor=1`, submitted audio, a final result and no reported service errors. It is an eligibility check, not proof of G2 capture or recognition quality. Mock reports carry a `WARNING`; `transcript_lag_ms.comparable_across_runs` also requires an interim measurement. Sped-up runs (pace>1) inflate audio-time lag, so they are flagged, not compared. No actual Deepgram performance has been measured.
 
 ## 6. What was run (all offline)
 
 `npm test` → 22 tests pass, including a mutation check I did by hand (disabling the encoding/sample-rate handshake rule and the no-resample guard made 2 tests fail; restored). `npm run probe:offline -- --pace=1` writes `out/offline-report.json` (ignored); a labelled sample is committed as `fixtures/offline-report.mock.json`.
+
+Manager review reran the original 22 tests and offline probe, then hardened manifest/query override protection, removed an unverified float-PCM mapping, rejected unknown cadence/invalid pacing/unaligned samples before connection, and withheld performance eligibility for empty/failed runs. The updated 25 tests passed on Node 24.22.2/npm 11.19.1. Headerless signed 16-bit little-endian PCM is the only streaming format exercised; container query construction is tested separately, not container streaming. No additional external-service call or credential read was made.
 
 ## 7. Blockers and manual checklist
 

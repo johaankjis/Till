@@ -18,6 +18,8 @@ One FastAPI process owns HTTP, WebSocket, Telegram integration and a background 
 
 No SQLModel, Docker, TON Pay, React checkout, wallet-signing library or automated payer in MVP. Test transfers are signed manually in the customer wallet. Provider account access, SDK package names, model availability, quotas and host storage/WebSocket support are verification tasks.
 
+Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; its Python environment/client remain blocked or untested. See [integration evidence](14-integration-validation.md).
+
 ## Reproducibility
 
 - Python 3.11: create environment with `python3 -m venv`; declare direct dependencies in `backend/pyproject.toml` and install a committed `backend/requirements.lock` with exact direct/transitive versions using pip. Document the lock-generation command/tool version when selected; do not hand-invent versions during contract review.
