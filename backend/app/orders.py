@@ -877,7 +877,11 @@ class OrderEngine:
         mid = _domain(lambda: db.require_int64(message_id, "message_id", positive=True))
         if status not in STATUSES:
             raise DomainError("Invalid status")
-        sent_received = _domain(lambda: db.parse_nano(received_nano, allow_zero=True, field="received_nano"))
+        # An order's exact allocated sum can exceed int64 when the settling transfer
+        # overpays. Each ledger row is int64, but its notification fingerprint is not
+        # stored as a SQLite integer. At most two int64 maxima can contribute before
+        # settlement, so uint64 safely covers this aggregate without float coercion.
+        sent_received = _domain(lambda: db.parse_lt(received_nano, field="received_nano"))
         with self._tx.transaction() as conn:
             if conn.execute("SELECT 1 FROM orders WHERE code = ?", (code,)).fetchone() is None:
                 raise DomainError("Unknown order")
