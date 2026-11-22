@@ -356,6 +356,11 @@ class ClaudeChargeParser:
 
     def request_body(self, transcript: str, customers: list[dict]) -> dict[str, Any]:
         text = validate_transcript(transcript)
+        # Currency rejection is deterministic, even if a model would convert it
+        # into the schema's sole asset. Confirmation is not permission to convert.
+        words = [word.lower() for word in _TOKEN_RE.findall(text)]
+        if any(word in _CURRENCY_WORDS or word in "$€£¥₿%" for word in words):
+            raise VoiceError("Only GRAM charges are supported")
         by_name = normalize_customers(customers)
         data = {"transcript": text, "known_customers": sorted(by_name)}
         return {

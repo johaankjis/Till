@@ -15,3 +15,15 @@ def test_offline_grammar_does_not_drop_unrecognized_amount_symbols(text):
 def test_malformed_model_intent_is_a_safe_voice_error(intent):
     with pytest.raises(VoiceError):
         extract({'amount_decimal': '12', 'asset': 'GRAM', 'customer_username': 'alex', 'intent': intent}, CUSTOMERS)
+
+@pytest.mark.parametrize('text', ['12 dollars to at Alex', '12 USD to at Alex', '12 euro to at Alex'])
+def test_live_parser_rejects_unsupported_currency_before_provider_call(text):
+    from app.charge_parser import ClaudeChargeParser
+    called = []
+    async def transport(*args):
+        called.append(True)
+        raise AssertionError('Unsupported currency must not reach provider')
+    parser = ClaudeChargeParser('fake-test-key', 'explicit-test-model', transport=transport)
+    with pytest.raises(VoiceError):
+        asyncio.run(parser.parse(text, CUSTOMERS))
+    assert not called
