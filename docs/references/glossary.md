@@ -1,31 +1,33 @@
 # Glossary
 
-**TON (The Open Network):** the blockchain closely tied to Telegram.
+**TON / GRAM:** provisional product terminology for the native coin. Verify current naming against primary sources. Till's agreed amount scale is 1 unit = 1,000,000,000 nano; no token/jetton payments in MVP.
 
-**Gram (GRAM):** TON's native coin. It was called Toncoin until June 2026. Older docs and SDKs still say "TON" for the same asset.
+**Gram Wallet / Tonkeeper:** candidate wallet products. Current availability, testnet procedures and organizer eligibility are verification tasks, not established by this repository.
 
-**Gram Wallet:** Telegram's built in, self custodial wallet for Gram. Self custodial means the user holds their own keys, so nobody can freeze or reverse a payment.
+**Testnet:** development network with no real-value payments. Till pins its endpoint/network and immutable receiver. Address presentation flags alone do not prove the selected network.
 
-**Wallet address:** where funds are sent. Testnet and mainnet addresses look different and aren't interchangeable.
+**Wallet address:** receiving account identifier; compare canonical account values, not formatted strings. Till never receives seeds or signing keys.
 
-**Testnet:** a copy of the blockchain with valueless coins, for development. Everything in Till runs here.
+**Nano:** smallest agreed unit. Store integer nano; API values are decimal strings. Never calculate money using binary floating point.
 
-**Faucet:** a service that gives out free testnet coins (for TON: @testgiver_ton_bot, 2 GRAM per hour).
+**Order code:** permanent globally unique full invoice reference, e.g. `TILL-7F3K9Q2M6R8X`. Goes into payment URL and transaction comment. Never reused.
 
-**Nanogram (nano):** the smallest unit. 1 GRAM = 1,000,000,000 nano. Do all math in nano.
+**Display reference:** lens-only suffix, e.g. `…2M6R8X`; extend on visible collisions. Never sufficient for matching or commands.
 
-**Comment / memo:** a short text attached to a TON transfer. Till puts the order code here to match payments to orders.
+**Transaction comment:** decoded text payload carrying exactly one valid full order-code token.
 
-**Transaction hash:** a unique ID for a transaction. It's used to avoid processing the same payment twice and to link to the explorer.
+**Transaction identity / logical time:** account-chain identifiers used for deduplication and recovery. Verify actual API fields and continuity using fixtures.
 
-**Explorer:** a website for looking up transactions and addresses (testnet: testnet.tonviewer.com).
+**Payment ledger:** immutable received-transfer evidence, including accepted allocations and unmatched/late problems. Distinct from the completed-sales total.
 
-**toncenter:** a hosted API for reading TON data without running a node.
+**Checkpoint:** durable account-history boundary. Advance only after a complete validated batch commits; never jump to head after restart.
 
-**TON Connect:** the standard protocol for apps to ask a wallet to sign a transaction.
+**Expiry:** fixed ten-minute order deadline evaluated at backend processing time. A previously timely chain transfer discovered afterward is still flagged late.
 
-**TON Pay:** the TON Foundation's payment SDK, built on TON Connect. It creates payment messages and tracks their status.
+**Daily sales:** count and requested amounts of orders first marked paid within the Dubai calendar day; excludes extras, partial and unmatched funds.
 
-**Tonkeeper:** a popular TON wallet app with a hidden testnet mode (tap the logo 5 times in settings).
+**Custody:** holding funds or private keys. Till has neither; payments go directly from customer to seller.
 
-**Custody:** holding someone else's funds or keys. Till never does this, and the hackathon rules forbid it.
+**Pairing / session:** one-use short code exchanged for a random seller-scoped token. All private operations require an unexpired, unrevoked session.
+
+**TON Connect / TON Pay:** possible stretch checkout tools; external API support and current package interfaces require verification before use.

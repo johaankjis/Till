@@ -1,52 +1,40 @@
-# 3. Tech stack
+# 3. Tech stack and dependency contract
 
-| Layer | Choice | Why |
-|-------|--------|-----|
-| Glasses app | TypeScript + Vite, Even Hub SDK, started from the official minimal template | The required platform: a web app in a WebView talking to G2 over Bluetooth |
-| Glasses testing | `@evenrealities/evenhub-simulator` | No glasses needed |
-| Packaging | `@evenrealities/evenhub-cli` → `.ehpk` | Optional submission artifact |
-| Backend | Python 3.11+, FastAPI, Uvicorn | Familiar, fast to build, native WebSocket support |
-| Realtime to glasses | FastAPI WebSocket | Push lens updates instantly instead of polling from the WebView |
-| Speech to text | Deepgram streaming (primary) or OpenAI Whisper API (fallback) | The SDK gives raw mic audio and you bring your own STT. Streaming keeps latency low |
-| Charge parsing | Claude via Anthropic API, tool use with a strict JSON schema | Turns messy speech ("uh twelve, no, fifteen gram for alex") into a clean charge |
-| Telegram bot | `python-telegram-bot` v21 (async) | Same process as the backend, simple webhook or polling |
-| Chain reads | toncenter testnet API (`https://testnet.toncenter.com`) | Free, documented, returns transaction comments |
-| Payment links | TON transfer links (Tonkeeper universal link + `ton://`) | Work with any TON wallet, need no SDK |
-| Stretch payments | TON Pay SDK (`@ton-pay/api`, `@ton-pay/ui`) | Official TON Foundation SDK, supports `chain: "testnet"` |
-| Database | SQLite via `sqlite3` or SQLModel | Zero setup, fine for a demo |
-| Hosting | Fly.io, Railway or Render (free tier) + HTTPS | The G2 app and the Telegram bot both need a public HTTPS URL |
-| Local tunnel | `cloudflared` or `ngrok` | For Telegram webhooks and testing from a phone during development |
-| Test wallets | Tonkeeper in testnet mode (payer), a second testnet wallet (seller) | See [setup](04-setup.md) |
+One FastAPI process owns HTTP, WebSocket, Telegram integration and a background watcher. Use one persistent SQLite database and one server worker; no distributed queue or multiple Uvicorn workers in MVP.
 
-## Repo layout (suggested)
+| Layer | Approved choice |
+|---|---|
+| Glasses | TypeScript + Vite + Even Hub SDK; validate official minimal/ASR templates |
+| Device testing | Even Hub simulator; verify device parity separately |
+| Backend | Python 3.11, FastAPI, Uvicorn |
+| Storage | Standard-library `sqlite3`, foreign keys enabled, one schema initialization script |
+| Speech | Deepgram streaming; explicitly configured optional Whisper fallback |
+| Parser | Anthropic API tool output followed by deterministic validation |
+| Bot | Async `python-telegram-bot`; pin a tested release rather than assuming v21 |
+| Chain | Read-only toncenter testnet adapter, response/pagination fixture-verified |
+| Checkout | Server-rendered payment page, QR and verified raw wallet links |
+| Public access | One HTTPS/WSS tunnel for local work; one host with persistent disk if needed |
+| Packaging | Optional Even Hub CLI package build |
 
+No SQLModel, Docker, TON Pay, React checkout, wallet-signing library or automated payer in MVP. Test transfers are signed manually in the customer wallet. Provider account access, SDK package names, model availability, quotas and host storage/WebSocket support are verification tasks.
+
+## Reproducibility
+
+- Python 3.11: create environment with `python3 -m venv`; declare direct dependencies in `backend/pyproject.toml` and install a committed `backend/requirements.lock` with exact direct/transitive versions using pip. Document the lock-generation command/tool version when selected; do not hand-invent versions during contract review.
+- JavaScript: commit `g2-app/package.json` and `package-lock.json`; use `npm ci`. Pin SDK, simulator and CLI locally and invoke through npm scripts, with no global installs.
+- Record exact validated Python, Node and npm versions in setup documentation and version files after the first compatibility probe. Current preflight Python 3.11.2 / Node 24.22.2 / npm 11.19.1 are observations, not a tested compatibility matrix.
+- Choose and pin only one configured STT path initially; include optional fallback SDK dependencies only when that path is validated.
+- Commit one canonical `docs/references/env.example`, copied to ignored `backend/.env`. Local database and secrets must be ignored before implementation starts.
+- Fresh-clone verification must use locked dependencies and the documented initialization procedure.
+
+## Planned layout (not yet implemented)
+
+```text
+g2-app/                 # app.json, package.json, package-lock.json, src/
+backend/                # pyproject.toml, requirements.lock, app/, templates/, tests/
+scripts/                # local seller provisioning, schema initialization, pairing/revocation
+docs/references/env.example
+README.md               # judge setup and pre-hackathon disclosure
 ```
-till/
-├── docs/                    ← you are here
-├── g2-app/                  ← Even Hub web app (TypeScript)
-│   ├── app.json             ← Even Hub manifest, whitelist backend URL
-│   ├── src/
-│   │   ├── main.ts          ← SDK init, input handlers
-│   │   ├── screens.ts       ← render functions per lens state
-│   │   ├── audio.ts         ← mic capture → WebSocket
-│   │   └── ws.ts            ← backend connection + reconnect
-│   └── package.json
-├── backend/
-│   ├── app/
-│   │   ├── main.py          ← FastAPI app, routes, WS hub
-│   │   ├── stt.py           ← Deepgram/Whisper wrapper
-│   │   ├── parser.py        ← Claude charge parser
-│   │   ├── orders.py        ← order lifecycle
-│   │   ├── watcher.py       ← toncenter polling + matching
-│   │   ├── bot.py           ← Telegram bot handlers
-│   │   ├── paylink.py       ← builds wallet deep links
-│   │   └── db.py
-│   ├── templates/pay.html   ← /pay/{code} page with QR + buttons
-│   ├── tests/
-│   └── pyproject.toml
-├── scripts/
-│   ├── fake_customer.py     ← sends a testnet payment with a given code
-│   └── seed_seller.py
-├── .env.example
-└── README.md                ← setup for judges (required by submission)
-```
+
+No application directories or dependency manifests are created by this documentation milestone. Full-code and financial contracts are defined in [architecture](02-architecture.md), [payments](05-payment-flow.md) and [API](08-api-reference.md).

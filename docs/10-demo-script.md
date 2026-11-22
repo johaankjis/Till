@@ -1,31 +1,27 @@
 # 10. Demo script
 
-## 10.1 Submission video (max 3:00)
+Use only your own test accounts and small testnet amounts. Proposed video limit and Demo Day details require organizer verification. No real credentials, pairing codes or session tokens in recordings/logs.
 
-Layout for the whole video: **simulator lens view on the left**, **customer's phone (screen recording) on the right**, plus a small **request log panel** along the bottom showing each real API call (toncenter, Telegram, Claude) with timestamps. The log proves the data is real, not AI theater.
+## Proposed three-minute video
 
-| Time | Show | Say |
-|------|------|-----|
-| 0:00 to 0:20 | Photo or clip of a busy street coffee cart | "Telegram just gave a billion people a Gram wallet. But if you sell coffee from a cart, taking a Gram payment means stopping, unlocking your phone and refreshing a wallet while the line grows." |
-| 0:20 to 0:35 | Till title card | "Till turns Even G2 into a card terminal you never look at. You say the price, the customer pays in Telegram, and it lands on your lens." |
-| 0:35 to 1:45 | **Live flow:** tap → "twelve gram to at alex" → CONFIRM → tap → bot message appears on the phone → tap Pay → Tonkeeper testnet confirms → lens flips to **✓ PAID** | Narrate lightly. Let the moment of the lens flipping to PAID breathe for a second |
-| 1:45 to 2:10 | Edge case: customer sends 10 instead of 12 → lens shows `⚠ Short 2 GRAM` → bot asks for the rest → paid | "It catches mistakes too, so the seller never has to check." |
-| 2:10 to 2:35 | Architecture diagram | "Voice goes through Deepgram, Claude turns it into a charge, the bot sends a payment link with a unique order code, and we watch the TON chain and match by that code. We never hold funds. Everything here is testnet." |
-| 2:35 to 3:00 | "Today: 14 sales · 168 GRAM" on the lens | "Next: menus, open tabs for walk up customers and Gram Wallet on mainnet. Till, the terminal for people who sell on the move." |
+| Time | Show and explain |
+|---|---|
+| 0:00–0:25 | Mobile coffee seller: hands occupied; checking a payment interrupts service |
+| 0:25–0:40 | Till on simulator/device; describe the hands-free seller terminal |
+| 0:40–1:40 | Say “half a gram to at alex”; confirm `0.5 GRAM`; bot request opens full-code pay page; customer signs the transfer in a verified testnet wallet; lens shows PAID and `…2M6R8X` |
+| 1:40–2:10 | Separate order: send 0.3 of 0.5 GRAM, see 0.2 remaining, top up with same full code, see PAID |
+| 2:10–2:35 | Architecture: raw audio → STT → validated parser draft → human confirmation; chain watcher independently verifies money; direct customer-to-seller funds |
+| 2:35–3:00 | If both orders paid today, show `2 sales · 1 GRAM`; explain testnet-only, extras excluded, late discovery limitation and future open tabs |
 
-## 10.2 Live Demo Day (Dec 3, Daos Hub, or remote)
+Use a simulator lens view and customer phone recording side by side, with redacted timestamped service evidence. The full first-order code is `TILL-7F3K9Q2M6R8X`; a second order must have a different permanent code. Arrange funding before recording, including fees; current faucet limits remain a verification task.
 
-* Bring printed stickers with the bot QR. Hand one to a judge and charge **them** live: "two gram to you". They pay from their own phone (Tonkeeper testnet prepared beforehand, or your second phone).
-* Backup: a pre recorded run of the full flow, queued and ready to play.
-* Fund the testnet wallets the day before (2 GRAM per hour limit).
+## Honest answers
 
-## 10.3 Likely judge questions
+- Why glasses? The seller can keep working and glance at state without opening a phone.
+- Is payment matching AI? No. Matching uses the receiving account, verified chain transaction and full invoice code; AI only proposes a charge.
+- Does the customer need only Telegram? Planned demo uses Telegram plus a testnet wallet. Gram Wallet support and track acceptance require confirmation.
+- Money safety? Backend holds no wallet private keys and cannot move funds. Testnet only.
+- What if a payment is found after expiry? It is retained as a late problem even if its chain time preceded expiry. No automatic reopen, manual voice allocation or refund.
+- What did we build before kickoff? Original baseline `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d` was documentation only; disclose subsequent architecture documentation separately.
 
-| Question | Answer |
-|----------|--------|
-| Why not a tablet facing the customer? | Mobile sellers have no counter and their hands are full. The glasses are the only screen that needs no hands and no space |
-| Isn't this just Wallet Pay or TON Pay? | Those are the rails, and we build on them. Till is the seller's terminal for in person sales, which those don't cover |
-| Is the payment check real or AI? | Real. The request log shows every toncenter call, and the AI only parses what the seller said |
-| What if the customer has no Telegram? | It's a Gram product, and Gram Wallet ships inside Telegram, so that's the user base we're targeting |
-| Money safety? | Testnet only, no keys on our side, funds go wallet to wallet, never through us |
-| What did you build versus reuse? | See the README section "What existed before Nov 23" |
+Live demo: verify date/location/remote rules first, prepare a funded customer test wallet and a recorded backup. Do not ask a judge to use mainnet funds. Do not claim an untested Gram Wallet mainnet flow works.

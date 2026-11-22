@@ -1,4 +1,6 @@
-# Links
+# Links and verification sources
+
+Candidate references only: URLs, package names and API capabilities have not been validated in this documentation milestone. Record date/version and evidence when used. Official event and minimal/ASR template URLs remain open tasks.
 
 ## Even Realities / Even Hub
 * Developer portal and docs: https://hub.evenrealities.com/docs/get-started/overview
@@ -34,5 +36,7 @@
 * OpenAI Whisper API: https://platform.openai.com/docs/guides/speech-to-text
 
 ## Hackathon
-* DoraHacks page: the hackathon's DoraHacks page (submission and chat)
-* Demo Day RSVP: Luma link on the hackathon page
+* DoraHacks: TODO obtain official event URL; verify year, rules and submission fields
+* Demo Day RSVP: TODO obtain official Luma URL from verified event page
+
+* Official minimal and ASR starter repositories: TODO obtain from verified Even Hub docs.

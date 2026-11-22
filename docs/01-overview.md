@@ -1,68 +1,33 @@
 # 1. Overview
 
-## The problem
+Till is a proposed hands-free seller terminal for the Even G2: say an amount and an onboarded customer's username, confirm the charge, deliver a Telegram request and see the testnet payment result on the lens.
 
-People who sell on the move have no counter and no screen: street food sellers, merch sellers at events, delivery drivers, tour guides, market stall owners, barbers doing house calls. Their hands are full and their eyes are on the customer.
+## User and problem
 
-Telegram just put a self custodial Gram wallet into the app for its billion plus users, so in places like Dubai, Gram is becoming a real way to pay someone in person. But taking a Gram payment today means:
+The demo persona is a mobile coffee seller whose hands are occupied. The customer uses Telegram plus a separate testnet wallet for the planned demo. Whether Gram Wallet offers a suitable testnet flow, and whether Tonkeeper satisfies track eligibility, require verification; do not promise a Telegram-only checkout yet.
 
-1. Pull out your phone and unlock it.
-2. Open the wallet, find your address or a QR code, show it to the customer.
-3. Wait, then refresh the wallet to check whether the money arrived and whether it was the right amount.
+## MVP flow
 
-That's slow, awkward and easy to get wrong when there's a line.
+1. Customer scans the seller's bot sticker and starts the bot, establishing membership.
+2. Seller says “half a gram to at alex”. The backend validates an amount and known customer.
+3. Lens shows `0.5 GRAM → @alex`; seller taps to confirm.
+4. Bot delivers a link carrying the permanent full code, e.g. `TILL-7F3K9Q2M6R8X`.
+5. Customer pays the configured testnet receiver with that code as the comment.
+6. Backend verifies and records the transfer; the lens shows paid, partial payment or a problem. Lens references use a shortened suffix such as `…2M6R8X`; matching always uses full codes.
+7. “Today's total” reports requested amounts of completed sales first settled that Dubai day, excluding extras and unmatched funds.
 
-## The user
+The glasses let the seller keep working without refreshing a phone. Actual background-session reliability and device input support must be measured before making work-shift claims.
 
-**Primary:** a mobile seller who accepts Gram. The demo persona is a coffee cart owner at a Dubai event who serves about 60 customers in a rush hour.
+## Scope
 
-**Secondary:** the customer, who should only ever need Telegram.
+MVP: one locally provisioned demo seller; known customer usernames required; voice drafts and explicit confirmation; Telegram requests; testnet watcher with durable recovery; partial/top-up handling; expiry/cancellation; daily totals; reconnect snapshots and full-code order selection.
 
-## The solution
+Stretch: amount-only open tabs and scan-to-claim assignment, menu pricing, fuzzy alternatives, TON Pay checkout, AED display, manual payment allocation. These require new contracts before implementation.
 
-Till turns the G2 into a card terminal you never have to look at.
+Excluded: mainnet, custody/private wallet keys, refunds, tax receipts and multi-seller administration.
 
-1. **Charge by voice.** The seller says "twelve gram to at alex" or just "twelve gram".
-2. **The customer gets a request in Telegram.** The Till bot sends the customer a payment button with the amount and a unique order code already filled in. One tap opens their wallet.
-3. **Paid shows on the lens.** The backend watches the seller's wallet onchain, matches the payment to the order code and pushes `✓ 12 GRAM · @alex` to the glasses.
-4. **Problems show up too.** Underpaid, expired or a payment with no matching order is flagged on the lens in one line.
-5. **End of shift.** "Today's total" shows sales count and total Gram.
+**Conservative payment rule:** transfers first processed after expiry/cancellation remain unallocated problems, even if chain time was before expiry. Terminal orders never reopen. Outages can require attention outside the app; funds still go directly to the seller.
 
-## Why the glasses are essential (not a gimmick)
+## Positioning to verify
 
-| Test | Till |
-|------|------|
-| Glasses beat the phone | The seller has no counter or screen, and their hands and eyes are busy with the customer |
-| A human has to decide | Only the seller knows what to charge. The AI just parses what they said |
-| It's a session | A work shift is a natural session, so the app stays open the whole time |
-
-## What's new versus what exists
-
-* **The payment rails already exist.** Wallet Pay and the TON Foundation's TON Pay SDK let merchants accept Gram. Till builds on these rather than reinventing them.
-* **The Even Hub catalogue has no wallet or payment app** (checked Nov 21, 2026, about 300 apps).
-* **New in Till:** a screenless, hands free **seller side** for in person Gram payments, driven by voice and confirmed on a private display.
-
-## Scope for the hackathon
-
-**In scope (MVP)**
-* Voice charge: amount plus an optional Telegram username
-* Telegram bot that delivers a payment request
-* Testnet payment watcher with order code matching
-* Lens states: listening, waiting, paid, problem, daily total
-* Ring or temple tap to confirm a charge and cancel it
-
-**Stretch**
-* Open tab mode: no username, the next customer to scan the seller's sticker gets the request
-* TON Pay SDK checkout page instead of a raw payment link
-* Menu aware charges ("two lattes" → price from the seller's menu)
-* AED display next to the GRAM amount
-
-**Out of scope**
-* Mainnet money of any kind
-* Holding, moving or converting anyone's funds (the rules forbid holding user funds)
-* Refunds and tax receipts
-
-## Track and prizes
-
-* **Track:** 02 · Crypto & DeFi, built on Gram Wallet (TON testnet).
-* **Also eligible for:** the Grand Prize, plus Best Telegram integration if the organizers confirm a Crypto track project may use the Telegram Bot API (see [open questions](13-risks-and-open-questions.md)).
+The target is the Heads Up Crypto & DeFi track. Organizer permission for Telegram integration and Tonkeeper testnet equivalence is unresolved. Verify current wallet naming/availability, existing catalogue competitors and event/prize facts against primary sources. No claim about a billion-wallet rollout or an empty payment-app catalogue is established by this repository.

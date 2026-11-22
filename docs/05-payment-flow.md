@@ -1,86 +1,59 @@
-# 5. Payment flow
+# 5. Payment contract
 
-## 5.1 Units
+## Units and network
 
-* 1 GRAM = 1,000,000,000 nanograms (9 decimals). **Store and compare amounts in nano as integers**, never floats.
-* Gram was renamed from Toncoin in June 2026. Many SDKs and docs (TON Pay included) still say `TON`. They mean the same asset.
+Use the product label GRAM provisionally; verify current TON/Gram naming. The MVP unit contract is 1 GRAM = 1,000,000,000 nano. All calculations use integers; all JSON nano fields are decimal strings. Only testnet is supported. Refuse startup with mainnet configuration; compare canonical receiving accounts against the immutable configured seller address. An address flag alone does not establish network safety.
 
-## 5.2 Order codes
+## Permanent order codes and lens references
 
-* Format: `TILL-` + 4 characters from an unambiguous alphabet (`23456789ABCDEFGHJKMNPQRSTUVWXYZ`, no 0/O/1/I/L). Example: `TILL-7F3K`.
-* The code goes into the transaction **comment** (text payload). It's how a payment is matched to an order.
-* Unique per seller among orders that are still open. Regenerate on collision.
+Full code: `TILL-` plus 12 cryptographically random characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`. Example: `TILL-7F3K9Q2M6R8X`. A global database primary key rejects collisions; regenerate and retry. Retain every order, including terminal orders, and never reuse codes. Do not reset a receiving account's database during the MVP: that would destroy its code registry and recovery boundary. A separate disposable deployment uses a fresh random code namespace and a different test receiver; never import/reissue previous codes.
 
-## 5.3 Getting the customer to pay
+Storage, comments, payment QR payloads, payment URLs, API identifiers and Telegram requests always carry the full code. The glasses display `…2M6R8X`, the final six characters prefixed by an ellipsis. This reference is display-only and may collide: navigation and commands always retain the full code. If references for distinct full codes collide within the snapshot's navigation list, extend their suffixes until distinct, up to the full code if necessary; wrap to a second line if required. Repeated views of the same full code share a reference. Never resolve a payment or command from a shortened reference. The separate onboarding sticker QR carries a seller bot-start link, not an invoice.
 
-Telegram inline buttons only accept `http(s)` and `tg://` links, so the bot links to our own page, which then hands off to the wallet.
+## Customer handoff
 
-**Bot message**
-```
-☕ Sam's Coffee is requesting 12 GRAM
-Order TILL-7F3K · expires in 10 min
-[ Pay 12 GRAM ]   →  https://<backend>/pay/TILL-7F3K
-```
+Only customers with seller membership and a current unambiguous username can receive MVP charges. The bot request links to `/pay/{full_code}`. The public page displays seller, full code, requested amount, accepted amount, remaining amount and status. It offers payment buttons only for `pending` or `underpaid` orders before expiry. Recompute remaining nano on every visit; the wallet link carries that remainder and the original full code. A stale link cannot prevent an onchain payment, so the watcher must still classify extras and late transfers.
 
-**`/pay/{code}` page** shows the amount, the seller's name and a QR code, plus buttons built from the order:
+Candidate links to verify on a real testnet phone:
 
-```
-# Universal link (opens Tonkeeper; testnet accounts accept it in testnet mode)
-https://app.tonkeeper.com/transfer/<SELLER_ADDRESS>?amount=<NANO>&text=<CODE>
-
-# Generic TON deep link (any wallet that registers ton://)
-ton://transfer/<SELLER_ADDRESS>?amount=<NANO>&text=<CODE>
+```text
+https://app.tonkeeper.com/transfer/<SELLER_ADDRESS>?amount=500000000&text=TILL-7F3K9Q2M6R8X
+ton://transfer/<SELLER_ADDRESS>?amount=500000000&text=TILL-7F3K9Q2M6R8X
 ```
 
-Verify on day 1 which of these opens correctly from inside Telegram's in app browser on your phone, and which wallets accept testnet this way.
+Example request: `Pay 0.5 GRAM to Sam's Coffee · TILL-7F3K9Q2M6R8X`. Confirm Telegram button restrictions, URL encoding and testnet wallet handoff before relying on these links. No TON Pay dependency in MVP.
 
-**Stretch: TON Pay SDK.** Replace the raw links with a TON Pay checkout on the same page. On the backend, `createTonPayTransfer({ amount, asset: "TON", recipientAddr, commentToSender }, { chain: "testnet" })` returns a TON Connect message and a `reference`. The page's `TonPayButton` sends it, and `getTonPayTransferByReference` reports status. That gives you a nicer checkout and an official integration to mention in the pitch, but it adds a React page and TON Connect manifest. Only do it after the MVP works end to end.
+## Matching and lifecycle
 
-## 5.4 Watching for payments
+| Condition at backend processing time | Result |
+|---|---|
+| Valid active order and cumulative accepted sum below request | Allocate transfer; `underpaid`; request remainder using same code |
+| Sum reaches/exceeds request | Allocate transfer; `paid`; record first `paid_at`; show excess separately |
+| Deadline reached, including an underpaid order | `expired`; new transfer recorded as unallocated `late` |
+| Seller cancelled order | New transfer recorded as unallocated `late` |
+| Order already paid | New transfer recorded as unallocated `after_paid` |
+| No valid single code / unknown code | Unallocated `invalid_comment` / `unknown_code` |
+| Transfer chain time predates order creation | Unallocated `predates_order` |
+| Previously recorded transaction identity | No-op |
 
-The watcher polls each active seller's wallet every 2 to 3 seconds while that seller has open orders.
+Deadline is creation + 600 seconds; top-ups do not extend it. Cancellation targets an explicit full code and is allowed for pending/underpaid orders. Cancellation and expiry retain partial allocations. No refunds, reopening or manual voice allocation.
 
-```
-GET https://testnet.toncenter.com/api/v3/transactions
-    ?account=<SELLER_ADDRESS>&limit=20&sort=desc
-Header: X-API-Key: <TONCENTER_API_KEY>
-```
+**Conservative late-payment limitation:** processing time decides eligibility. Even a transfer confirmed onchain before expiry is flagged as late if first processed after expiry. Indexing delays or backend outages can therefore require attention outside Till; do not claim the lens always reflects timely onchain settlement.
 
-For each transaction not in `seen_txs`:
-1. Take the **incoming** message (`in_msg`) and skip anything that isn't a simple transfer to the seller.
-2. Read the value (nano) and the decoded text comment.
-3. Normalize the comment: trim it, uppercase it, and pull out `TILL-XXXX` even if the wallet added text around it.
-4. Run the matching rules below, then insert the hash into `seen_txs`.
+## Watcher and recovery
 
-Check the exact response field names (`in_msg.value`, `in_msg.message_content.decoded.comment`) against the live API on day 1, and write a small fixture test from a real testnet transaction.
+1. Poll the configured testnet receiving account every 2.5 seconds during an active demo session, even with no open orders. The watcher is an in-process service, independent of glasses connectivity.
+2. Capture a chain head and page backward to the durable previous checkpoint, verifying account-chain continuity. The latest 20 transactions alone are insufficient. Process the complete captured batch oldest first.
+3. Validate successful, non-bounced, positive native-coin incoming transfers to the configured canonical account. Chain metadata must prove acceptance; unresolved/unsupported transactions block checkpoint advancement until resolved or verified safe to skip. Do not allocate outgoing messages, failed transactions or token transfers.
+4. Normalize decoded comment whitespace/case and extract exactly one complete `TILL-` + 12-character token with boundaries. Multiple code tokens, including repeated identical tokens, are invalid. Extra surrounding prose is allowed.
+5. Verify order destination/seller, creation time and current lifecycle eligibility. The code identifies an invoice, not the Telegram identity or wallet owner of the payer.
+6. Atomically insert ledger rows, allocate eligible payments, transition orders and advance the checkpoint only for a completely validated batch. Uniqueness is `(network, receiving_account, tx_hash)`. Roll back on interruption; retries must not double-count.
+7. Broadcast committed snapshots; retry Telegram status edits independently. Network errors and HTTP 429 use bounded backoff without advancing the checkpoint.
 
-## 5.5 Matching rules
+Initial provisioning captures and persists the current account head before enabling charges; historical pre-provisioning transfers are outside the ledger. For an empty account persist a checkpoint row with both hash and logical time null; absence of a row means provisioning is incomplete. Catch-up from this empty boundary must verify history back to the account's beginning. On restart, catch up from the stored boundary; never replace it with the latest head. If history is unavailable or continuity cannot be established, expose a watcher error and stop new charges until recovery. No time-window shortcut or silent skipping.
 
-| Situation | Result | Lens |
-|-----------|--------|------|
-| Code matches a pending order, amount = expected | `paid` | `✓ 12 GRAM · @alex` |
-| Code matches, amount > expected | `paid` (note the overpayment) | `✓ 12 GRAM · @alex (+0.5 extra)` |
-| Code matches, amount < expected | `underpaid`, bot asks the customer for the difference using the same code | `⚠ Short 2 GRAM · @alex` |
-| Second tx with the same code tops it up | add to `paid_nano`, becomes `paid` once the total ≥ expected | `✓ 12 GRAM · @alex` |
-| Code matches an expired or cancelled order | record as unmatched | `⚠ Late payment · TILL-7F3K` |
-| No code or unknown code | record as unmatched | `⚠ 12 GRAM, no order` |
-| Same tx seen twice | ignored via `seen_txs` | none |
+The concrete v3 endpoint, pagination and success fields must be fixture-verified on Day 1. Candidate: `/api/v3/transactions?account=<address>&limit=20&sort=desc` with `X-API-Key`. Verify logical-time/hash continuity; if v3 cannot establish it, use a verified v2 account-history adapter. Do not invent response fields.
 
-## 5.6 Expiry
+## Daily sales and stretch
 
-* Orders expire 10 minutes after creation. The bot edits its message to "Expired".
-* Settle a payment that arrives after expiry by voice: "match last payment to Alex".
-
-## 5.7 Open tab mode (stretch)
-
-For customers the seller doesn't know by username:
-1. The seller says only an amount: "twelve gram".
-2. The order is created with no customer.
-3. The next customer who scans the seller's sticker (`/start s_<seller_id>`) gets that open order.
-4. The lens shows `Waiting · 12 GRAM · scan to pay`.
-
-## 5.8 Money safety (hackathon rules)
-
-* Testnet only. The backend refuses mainnet addresses (check the address flag or keep an allowlist of the seller's testnet address).
-* The backend never holds keys and never moves funds.
-* No financial advice anywhere in the UI or the bot.
+Daily sales count/sum use requested amounts of orders first paid that Dubai day, as defined in [architecture](02-architecture.md). Extras and unmatched funds remain separate. Open tabs, menu pricing, manual allocation and TON Pay checkout are deferred; amount-only speech cannot create an MVP order.

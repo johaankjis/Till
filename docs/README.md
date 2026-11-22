@@ -1,10 +1,18 @@
 # Till docs
 
-Till is a hands free payment terminal for people who sell on the move. The seller says what to charge, the customer pays in Gram from Telegram, and the seller sees "paid" on their Even G2 glasses without touching a phone.
+Till is a hands free payment terminal for people who sell on the move. The seller names an amount and an onboarded customer, confirms a charge, and receives testnet payment status on the lens. The planned customer flow uses Telegram plus a testnet wallet; external integrations remain verification tasks.
 
-Built for the Even Realities × TVM Ventures × Daos Hub **Heads Up** hackathon (Nov 23 to 29, 2026), track **02 · Crypto & DeFi** (Gram Wallet).
+Planned for **Heads Up**, working dates Nov 23–29, 2026, target track **02 · Crypto & DeFi**. Confirm official dates, rules and Gram Wallet/Tonkeeper eligibility before claiming compliance.
 
-> Working name. Rename freely.
+## Approved Milestone 0 and preserved baseline
+
+Original pre-hackathon baseline: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`. That commit contains documentation only. This milestone records approved architecture decisions and subsequent documentation preparation; it does not implement the app. Preserve this SHA and disclose later documentation work separately in the submission.
+
+Authoritative contracts: [schema/state machine](02-architecture.md), [payment correctness/recovery](05-payment-flow.md), [exact parsing](06-voice-pipeline.md), [authentication/snapshots](08-api-reference.md). One process, SQLite, one locally provisioned seller, testnet only, required known username, permanent full codes and a payment ledger. Lens references are display-only shortened suffixes.
+
+**Known limitation:** first processing after expiry is late even if the transfer landed onchain earlier. Such funds remain recorded but unallocated; no automatic reopening or voice reconciliation. Daily totals are completed requested sales in `Asia/Dubai`, excluding extras/unmatched funds.
+
+External claims in these notes are verification tasks until supported by primary-source or integration evidence; see [open tasks](13-risks-and-open-questions.md).
 
 ## Read in this order
 
@@ -34,4 +42,4 @@ Built for the Even Realities × TVM Ventures × Daos Hub **Heads Up** hackathon 
 
 ## One line pitch
 
-**Your glasses are the card terminal.** Say the price, the customer pays in Telegram, you see it land without breaking eye contact.
+**Your glasses are the seller terminal.** Say the price and customer, confirm, and glance at verified testnet payment status.

@@ -1,22 +1,19 @@
 # 11. Judging strategy
 
-| Criterion | Weight | How Till earns it | Evidence in the demo |
-|-----------|--------|-------------------|----------------------|
-| Usefulness on G2 | 30% | A real moment (serving a customer) where hands and eyes are busy and no screen exists | The opening cart scene, plus the live flow without touching the seller's phone |
-| Read and write | 25% | Write is one short phrase and one tap. Read is a single glanceable state | Voice charge → tap → PAID, with no dictation and no menus |
-| Technical execution | 20% | Real chain reads, order code matching, edge cases, reconnects | Request log panel, the underpaid case, tests in the repo |
-| UX for display and voice | 15% | 3 line screens, natural speech with corrections, fuzzy name matching | CONFIRM screen, correction ("twelve, no, fifteen") |
-| Business potential and safety | 10% | Gram Wallet's rollout makes in person Gram real. No custody, testnet only | Closing slide, safety line in the architecture section |
+Working judging weights below come from planning notes and require confirmation against official rules. Evidence must be observed in the implemented demo, not assumed from architecture.
 
-## Pitch versions
+| Proposed criterion | Working weight | Evidence to prepare |
+|---|---|---|
+| Usefulness on G2 | 30% | Seller working while viewing short payment state |
+| Read and write | 25% | Voice amount + known username, explicit tap, glanceable result |
+| Technical execution | 20% | Real testnet fixtures, atomic ledger, duplicate/restart recovery |
+| Display and voice UX | 15% | Actual input/audio behavior, short references, correction path |
+| Business potential and safety | 10% | Specific mobile-seller use case, testnet/no custody, honest limitations |
 
-* **Technical judges:** "Streaming STT plus an LLM parser turns speech into a charge, a Telegram bot delivers a TON payment link carrying a unique order code, and a chain watcher matches the incoming transaction by that code and pushes the result to the glasses over a WebSocket."
-* **Business judges:** "Telegram just made every user a Gram wallet holder. Till makes every street seller a Gram merchant. All it takes is a sticker and a pair of glasses."
+Technical pitch: “Speech proposes an invoice; the seller confirms; Telegram delivers the payment link; a read-only watcher verifies and records the transfer before the lens shows paid.”
 
-## Prize targets
+Business pitch: “A payment status display for sellers whose hands are busy.” Avoid unverified user-count, Gram rollout or catalogue-gap claims.
 
-1. Crypto & DeFi track, 1st place ($1,250 + G2)
-2. Grand Prize ($2,000 + 2 G2)
-3. Best Telegram integration ($1,000), if Telegram use in a Crypto track project is confirmed as allowed
+Target Crypto & DeFi; ask whether Telegram use and Tonkeeper testnet satisfy eligibility. Verify prize amounts, award combinations and integration-award eligibility before claiming them. See [event notes](references/hackathon-summary.md).
 
-A project can win one cash prize. Being eligible for several just gives more chances.
+Demonstrate conservative late handling rather than suggesting payment recognition is infallible. Daily total is completed requested sales, not all wallet inflows. Open tabs and menus are future scope.

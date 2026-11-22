@@ -1,50 +1,42 @@
-# 7. Glasses UI
+# 7. Glasses UI contract
 
-Display: monochrome green, 576 × 288 per eye. Rule from the brief: **one thing on screen and a few words.**
+Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. Aim for three short lines, about 28 characters each. Use ASCII fallbacks if necessary.
 
-## 7.1 Screens
+## Screens (0.5 GRAM example)
 
-```
-IDLE                              LISTENING
-┌──────────────────────────────┐  ┌──────────────────────────────┐
-│ Till · Sam's Coffee          │  │ ● Listening…                 │
-│                              │  │                              │
-│ Tap to charge                │  │ "twelve gram to at al…"      │
-│ Today: 14 sales · 168 GRAM   │  │                              │
-└──────────────────────────────┘  └──────────────────────────────┘
+```text
+IDLE                     LISTENING
+Till · Sam's Coffee      Listening...
+Tap to charge            "half a gram to at al..."
+Today: 1 sale · 0.5 GRAM
 
-CONFIRM                           WAITING
-┌──────────────────────────────┐  ┌──────────────────────────────┐
-│ 12 GRAM → @alex              │  │ Waiting · 12 GRAM            │
-│                              │  │ @alex · TILL-7F3K            │
-│ Tap: send  Swipe: fix        │  │ ◷ 9:41 left                  │
-└──────────────────────────────┘  └──────────────────────────────┘
+CONFIRM                  WAITING
+0.5 GRAM → @alex          Waiting · 0.5 GRAM
+Tap: send                @alex · …2M6R8X
+Swipe: next name         9:41 left · +1 more
 
-PAID                              PROBLEM
-┌──────────────────────────────┐  ┌──────────────────────────────┐
-│ ✓ PAID                       │  │ ⚠ Short 2 GRAM               │
-│ 12 GRAM · @alex              │  │ @alex paid 10 of 12          │
-│                              │  │ Bot asked for the rest       │
-└──────────────────────────────┘  └──────────────────────────────┘
+PAID                     PROBLEM
+PAID · …2M6R8X           Short 0.2 GRAM
+0.5 GRAM · @alex          @alex · …2M6R8X
+                         Requesting remainder
 ```
 
-* Keep text to 3 lines and about 28 characters per line. Test in the simulator at real size.
-* `PAID` stays on screen for 4 seconds, then returns to `IDLE` with the updated total.
-* Several open orders: `WAITING` shows the newest one plus a count ("+2 more"). Scrolling with the ring cycles through them.
+Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display reference on the lens; preserve the full code internally and in every command. Extend suffixes on collisions as specified in [payment flow](05-payment-flow.md); a display reference is never an identifier. Wrap exceptional full-code display rather than truncate ambiguously.
 
-## 7.2 Input mapping
+`PAID` celebration lasts four seconds, then returns to idle with completed-sales totals. Only show it for a newly observed paid transition during this connection; reconnect snapshots restore state without replaying old celebrations. Keep overpayment as a separate short line/problem view when needed; it never inflates sales totals. Terminal partial funds and unallocated late transfers remain problems, with no “match by voice” action.
+
+## Inputs and selection
 
 | Input | IDLE | LISTENING | CONFIRM | WAITING | PROBLEM |
-|-------|------|-----------|---------|---------|---------|
-| Tap (temple or ring) | start listening | stop and parse | send request | none | dismiss |
-| Double tap | today's total | cancel | cancel | cancel order | none |
-| Swipe / scroll | none | none | next name match | next open order | next problem |
+|---|---|---|---|---|---|
+| Tap | start listening | stop/parse | confirm draft ID | start listening with selected code | dismiss locally |
+| Double tap | today's total | discard draft | discard draft | cancel selected full code | return to idle |
+| Swipe/scroll | none | none | next name alternative, if enabled | next open order | next problem |
 
-Confirm the exact event names the SDK emits for the temple touchpad and R1 ring in the minimal template, then map them in `main.ts`.
+Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting to begin another charge or a voice cancellation with the selected code captured as context. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
 
-## 7.3 Design notes
+## Offline and recovery
 
-* Never show a full wallet address. Show the order code and the username.
-* Use symbols the display renders reliably (✓ ⚠ ● ◷). Check each one in the simulator, and fall back to ASCII (`OK`, `!`) if any of them don't render.
-* No audio feedback (the G2 has no speaker). State changes must be readable at a glance.
-* If the backend connection drops, show `Offline · retrying` and keep the last known state.
+Show `Offline · retrying`, then `Catching up` until a healthy watcher snapshot arrives; disable new charges while offline or watcher-unhealthy. Keep last-known data visibly stale. Drop unfinished drafts on disconnect and ask the seller to repeat. A refreshed snapshot is authoritative. An unresolved Telegram delivery error remains visible regardless of the order's date; dismissing it locally does not clear the pending retry. Never promise background alerts while Till is not active; verify phone-lock/session behavior on real hardware.
+
+Show the conservative expiry limitation in onboarding/help: “Payments found after expiry need attention, even if sent earlier.” No wallet addresses, credentials or raw full transaction hashes on the lens.

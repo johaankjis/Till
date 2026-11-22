@@ -1,35 +1,28 @@
 # 12. Submission checklist
 
-Deadline: **Nov 29, 23:59 Dubai time = Nov 29, 14:59 Atlanta time.** Submit on the DoraHacks page.
+Working deadline: Sunday Nov 29, 2026, 23:59 Dubai = 19:59 UTC = 14:59 Atlanta. Confirm official year, deadline and all requirements before submission; current DoraHacks/Luma links are unresolved.
 
-## Required
+## Verify submission requirements
 
-- [ ] **Public GitHub or GitLab repo**
-  - [ ] README with setup steps a judge can follow from scratch
-  - [ ] Section "What existed before Nov 23" (template, open source libraries, setup only)
-  - [ ] Architecture diagram
-  - [ ] `.env.example` and no real secrets anywhere in the git history
-  - [ ] License file
-- [ ] **Demo video**, up to 3 minutes, in the simulator or on G2 ([script](10-demo-script.md))
-- [ ] **Short description:** problem, who it's for, how it works, track (Crypto & DeFi)
-- [ ] **Feature requests:** up to 5 things the APIs were missing ([running list](references/feature-requests.md))
-- [ ] **Track selected:** 02 · Crypto & DeFi
-- [ ] **"How did you hear about this hackathon?"** filled in
+- [ ] Official event URL, track, team-size rules, permitted pre-event work and Telegram/testnet wallet eligibility confirmed
+- [ ] Public repository and license requirements confirmed
+- [ ] Demo length, required description fields, feature-request limit and optional `.ehpk` packaging confirmed
+- [ ] Prize rules, Demo Day details and any “how did you hear” field confirmed
 
-## Optional
+## Prepare the entry
 
-- [ ] Packaged `.ehpk` build
+- [ ] Root README with fresh-clone locked setup, architecture and measured limitations
+- [ ] Original baseline disclosed: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`; documentation-only architecture updates disclosed separately
+- [ ] Canonical example config linked from `docs/references/env.example`; no second divergent example
+- [ ] Dependency locks and exact validated runtime/tool versions
+- [ ] Testnet fixtures/checks for matching, partials, duplicates, expiry/cancellation, >20 transaction recovery and authentication
+- [ ] Persistent database and non-reusable full codes; lens suffixes never used for matching
+- [ ] No credentials, private keys, real customer messages or populated databases in Git/history/video
+- [ ] Secret scan with validated tooling and human review
+- [ ] Demo shows real confirmed request and testnet transfer; small amounts funded in advance
+- [ ] At most five feature requests selected from actual observations, if required
+- [ ] Conservative late-payment limitation and separate Telegram/testnet-wallet customer flow disclosed
 
-## Rules check
+## Description draft
 
-- [ ] Team of 1 to 4, on one team only
-- [ ] Only apps from the Crypto & DeFi track, plus Telegram only if the organizers confirmed it's allowed
-- [ ] Testnet only. No user funds held, no financial advice
-- [ ] No API keys or secrets committed
-- [ ] Respects Telegram's terms and the privacy of the people shown (the demo uses your own test accounts)
-
-## Description draft (edit before submitting)
-
-> **Till: your glasses are the card terminal.**
-> Mobile sellers like coffee carts, event merch stands and delivery drivers have no counter and no free hands. Taking a Gram payment today means unlocking a phone and refreshing a wallet. With Till on Even G2, the seller says "twelve gram to at alex", the customer gets a payment request in Telegram, and "✓ PAID" appears on the seller's lens once the payment lands on the TON chain. Voice goes through Deepgram and Claude, a Telegram bot delivers a payment link with a unique order code, and a chain watcher matches the incoming transaction. Testnet only, no custody: money goes straight from the customer's wallet to the seller's.
-> Track: Crypto & DeFi (Gram Wallet).
+Till is a hands-free seller terminal for Even G2. Say an amount and an onboarded customer's username, confirm on the lens, and send a Telegram payment request. A read-only testnet watcher records payments and updates the glasses. Funds go directly from customer to seller; Till holds no wallet keys. Partial payments and top-ups are tracked, while transfers first found after expiry remain flagged for attention. Planned entry: Crypto & DeFi, subject to organizer confirmation of the testnet-wallet integration.

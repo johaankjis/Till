@@ -1,32 +1,40 @@
-# 13. Risks and open questions
+# 13. Verification tasks and known limitations
 
-## Ask the organizers at kickoff
+No external capability is confirmed merely because it appears in planning notes or a link. Record source URL, date, observed result and fallback when resolving each task. No automatic provider/model substitutions.
 
-1. **Can a Crypto & DeFi project use the Telegram Bot API** to deliver payment requests, since Best Telegram integration is open to all tracks and Gram Wallet lives inside Telegram?
-   *If not:* the customer flow becomes "scan the seller's sticker → `/pay` page → wallet" with no bot. The track entry still stands.
-2. **Does demoing with Tonkeeper testnet count as using Gram Wallet**, if Gram Wallet itself has no testnet mode? It's the same asset on the same chain.
-3. **Can the G2 app stay connected for a whole session** while the phone screen is off or the Even Realities App is in the background? This decides whether a real shift works.
+## Organizer verification (before committing to demo rails)
 
-## Verify yourself on day 1
+- [ ] Obtain actual DoraHacks and Luma URLs. Confirm 2026 dates, deadline, track app list, judging weights, prizes, team/submission rules and pre-event preparation rules.
+- [ ] Confirm Crypto & DeFi projects may use Telegram Bot API.
+- [ ] Confirm Tonkeeper testnet satisfies the intended Gram Wallet integration if Gram Wallet has no suitable testnet mode. If rejected, stop and revise the demo contract; do not switch to mainnet.
 
-| # | Question | How to check | Fallback |
-|---|----------|--------------|----------|
-| 1 | Does Gram Wallet support testnet? | Look in Gram Wallet settings and docs.ton.org | Use Tonkeeper testnet for the demo and explain the swap |
-| 2 | Which payment link opens a wallet from Telegram's in app browser? | Try the universal link and `ton://` on a real phone | Show a QR on the `/pay` page to scan with the wallet |
-| 3 | Does toncenter v3 return the decoded comment for testnet transfers? | Send one by hand and inspect the JSON | Use the v2 `getTransactions` endpoint, or decode the message body yourself |
-| 4 | Mic audio format and latency from the simulator | ASR template plus timing logs | Clip based Whisper instead of streaming |
-| 5 | Which input events the SDK emits for the temple touchpad and the R1 ring | Log every event in the minimal template | Map everything to tap and double tap |
-| 6 | Do ✓ ⚠ ● ◷ render on the lens? | Simulator | ASCII fallbacks |
+## Day 1 integration evidence
 
-## Risks
+| Task | Evidence needed / fallback |
+|---|---|
+| Current TON/Gram terminology and wallet availability | Primary-source naming/units and testnet procedure; avoid rollout/user-count claims |
+| Wallet handoff from Telegram | Real phone opens correct testnet receiver, remainder and full comment; QR fallback requires a usable second scanning device |
+| Faucet | Verify bot, allocation/rate limits and fees; fund small test amounts ahead |
+| Chain reader | Real transfer fixtures for value/comment, success/bounce checks, head/checkpoint continuity and >20 pagination; verified v2 adapter if v3 insufficient |
+| SDK/templates | Official URLs, package names, runtime compatibility, audio format, tap/ring events and glyphs |
+| STT/parser | Actual service access, model IDs, output validation and latency; explicit approval/configuration for any alternate model/provider |
+| WebView/session | HTTPS/WSS auth frames, allowed origins, reconnect, phone lock and foreground/background behavior |
+| Hosting | Persistent SQLite disk, single-process execution and WebSocket support; no reliance on ephemeral/free-tier storage |
+| Dependencies | Exact runtime/package locks and clean install; pip/venv available; no global-tool dependency |
+| Telegram | Verified IDs/membership, request/edit permissions, webhook secret, delivery failures/retries |
 
-| Risk | Likelihood | Impact | Mitigation |
-|------|------------|--------|------------|
-| Username speech recognition is unreliable | High | Medium | Known customers list, fuzzy match, swipe alternatives, open tab mode |
-| Testnet faucet too slow (2 GRAM per hour) | Medium | Medium | Fund both wallets days ahead, use small amounts (0.5 to 2 GRAM) in demos |
-| Judges ask "why not a tablet?" | High | High | Lead with mobile sellers (no counter), not shops. Rehearse the answer |
-| Judges think matching is AI magic | Medium | High | Request log panel in the video, real tx hashes linked to the testnet explorer |
-| toncenter rate limits during the demo | Low | High | API key, poll only while orders are open, back off on 429 |
-| Bot can't message a customer who never started it | Certain | Medium | The sticker QR does `/start s_<id>` first. That's part of the flow by design |
-| WebView loses the WebSocket | Medium | Medium | Auto reconnect, resync state from `/sellers/{id}/today` and open orders |
-| Scope creep into TON Pay or menus | Medium | High | Follow the cut order in the [build plan](09-build-plan.md) |
+## Contracted limitations (not unanswered design questions)
+
+- **Conservative late handling:** processing after expiry is late even when chain time was before expiry. Outages/indexer delay can leave timely funds unallocated. Terminal orders never reopen; no manual allocation/refunds in MVP.
+- One locally provisioned immutable testnet receiver; no public seller administration or signing keys.
+- Known current usernames required. Amount-only/open-tab assignment and username-less customers are stretch.
+- Daily totals count requested amounts first marked paid on the Dubai day. Partial/unmatched funds and extras are excluded; not wallet balance/accounting.
+- Lens references are shortened display suffixes; full codes remain permanent identifiers. Extend suffixes on visible collision.
+- Snapshots expose current-day terminal/payment-problem history; older immutable evidence stays in SQLite. Unresolved Telegram delivery errors remain visible across days.
+- Telegram send/edit can fail or duplicate delivery after a crash; order/draft and ledger deduplication still prevent duplicate sales.
+- App alerts/background operation and latency targets are unproven. Show offline/stale/watcher-error states; do not imply an inactive app can alert the seller.
+- Missing history or unverifiable transaction acceptance blocks checkpoint advancement and new charges; never silently drop a gap.
+
+## Review gates
+
+Before implementation: approved Milestone 0 contracts govern schema, state transitions, authentication and exact nano conversion. Before demo: resolve integration/eligibility tasks with evidence and exercise failure cases. Stretch features require their own contracts and must not consume the correctness budget.

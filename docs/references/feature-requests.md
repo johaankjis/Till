@@ -1,16 +1,14 @@
-# Feature requests (running list)
+# Feature request candidates
 
-The submission asks for up to 5 things the APIs you used were missing. Add to this list whenever something blocks you during the week, then pick the best 5 on day 6.
+The planning notes suggest submitting up to five API feature requests; verify the official requirement. These are hypotheses, not confirmed missing capabilities. Record date, source/API version, actual blocker and workaround before claiming a gap.
 
-## Candidates
+| API | Capability to investigate | Potential benefit |
+|---|---|---|
+| Gram Wallet | Documented testnet payment-request link with amount/comment | Direct wallet handoff |
+| Wallet/chain service | Reliable receiver notification with replay | Less polling and simpler recovery |
+| Telegram | Supported consent-based first-contact/onboarding flow | Less sticker friction; do not assume bots can message arbitrary usernames |
+| Even Hub | Documented persistent session/background behavior | Longer seller sessions |
+| Even Hub | Built-in STT availability | Less audio integration work |
+| toncenter | Comment filtering with complete history/replay guarantees | Simpler invoice lookup without losing transfers |
 
-| API | Missing feature | Why Till needed it |
-|-----|-----------------|--------------------|
-| Gram Wallet | A public deep link or payment request format for Gram Wallet specifically, including testnet | So a bot can open Gram Wallet directly with the amount and comment filled in |
-| Gram Wallet | Merchant payment notifications (webhook) for a receiving address | So you don't need to poll the chain to know a payment landed |
-| Telegram Bot API | Way to send a payment request to a user who hasn't started the bot, with consent | First contact friction at a physical stall |
-| Even Hub SDK | Persistent background session for a plugin during a work shift | A terminal must stay live while the phone is locked |
-| Even Hub SDK | Built in speech to text stream | Every voice app has to build and host its own STT |
-| toncenter | Filter transactions by comment server side | Cheaper and faster matching than fetching and scanning |
-
-_Update during the build: note the date and what you hit._
+Pick only verified gaps encountered during implementation. Do not request relaxed payment validation, access to other users' keys or unsolicited messaging.

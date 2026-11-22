@@ -1,83 +1,50 @@
-# 6. Voice pipeline
+# 6. Voice contract
 
-This is the riskiest part of the build. Test it first.
+G2 raw audio → authenticated backend WebSocket → Deepgram → final transcript → Claude → validated draft → seller tap → order. Audio format, actual events and STT compatibility require Day 1 verification. Push-to-talk starts on tap and stops on another tap or 1.5 seconds of backend-detected silence. Do not silently resample an unknown format.
 
-## 6.1 Flow
+Deepgram streaming is primary; buffered Whisper is an optional fallback only after explicit configuration and dependency validation. Target final transcript <700 ms, parse <1,200 ms, confirm <2.5 seconds after speech; these are unverified targets. Record timings without logging credentials or customer audio by default.
 
-```
-G2 mic ─(raw audio frames)→ G2 app ─(WebSocket, binary)→ backend
-backend → Deepgram streaming → final transcript
-transcript → Claude (tool use, strict schema) → Charge JSON
-Charge JSON → lens CONFIRM screen → tap to confirm → order created
-```
+## Parser contract
 
-## 6.2 Capture
-
-* Start capture when the seller taps (push to talk). It's more reliable than an always on wake word and avoids recording customers.
-* Stop on a second tap or after 1.5 s of silence (voice activity detection on the backend).
-* Check the Even Hub ASR template for the exact audio format (sample rate, encoding) and pass it to Deepgram as is, so you don't resample.
-
-## 6.3 Speech to text
-
-* Deepgram streaming, with keyword boosting for `gram`, the seller's menu items and recent customer usernames.
-* Fallback: send the buffered clip to Whisper when streaming fails.
-* Usernames are the hard part ("at alex underscore k"). Mitigations:
-  1. Match against customers who have started the bot for this seller (a small list).
-  2. Fuzzy match the spoken name against that list, and show the best match on the confirm screen.
-  3. A tap confirms and a swipe cycles through the next best matches.
-
-## 6.4 Parser prompt (Claude)
-
-System prompt:
-
-```
-You turn a street seller's spoken charge into JSON for a payment terminal.
-Currency is GRAM unless the seller names another. Numbers may be spoken as words.
-If the seller corrects themselves ("twelve, no, fifteen"), use the last value.
-If a customer is named, return the closest match from KNOWN_CUSTOMERS or null.
-If the menu is provided and items are named, compute the total from the menu.
-Never invent an amount. If no amount can be determined, set amount to null.
-```
-
-Tool schema:
+The parser returns tool fields:
 
 ```json
 {
-  "name": "create_charge",
-  "input_schema": {
-    "type": "object",
-    "properties": {
-      "amount": { "type": ["number", "null"] },
-      "asset": { "type": "string", "enum": ["GRAM"] },
-      "customer_username": { "type": ["string", "null"] },
-      "note": { "type": ["string", "null"] },
-      "intent": { "type": "string", "enum": ["charge", "cancel", "total_today", "match_last_payment", "unknown"] }
-    },
-    "required": ["amount", "asset", "customer_username", "intent"]
-  }
+  "amount_decimal":"0.5",
+  "asset":"GRAM",
+  "customer_username":"alex",
+  "intent":"charge"
 }
 ```
 
-Context passed with every call: `KNOWN_CUSTOMERS` (usernames that started the bot for this seller) and `MENU` (optional, stretch).
+Strict schema: object, no extra properties, all four fields required. `amount_decimal` and `customer_username` are strings or null; asset is only `GRAM`; intent is `charge`, `cancel`, `total_today`, or `unknown`. Do not include menu computation or manual payment matching in MVP.
 
-## 6.5 Voice commands
+Tool `create_charge` input schema:
 
-| Say | Intent |
-|-----|--------|
-| "twelve gram to at alex" | charge |
-| "two lattes for alex" (with a menu) | charge |
-| "twelve gram" | charge (open tab, stretch) |
-| "cancel" | cancel the current pending order |
-| "today's total" | total_today |
-| "match last payment to alex" | match_last_payment |
+```json
+{
+  "type":"object",
+  "additionalProperties":false,
+  "properties":{
+    "amount_decimal":{"type":["string","null"]},
+    "asset":{"type":"string","enum":["GRAM"]},
+    "customer_username":{"type":["string","null"]},
+    "intent":{"type":"string","enum":["charge","cancel","total_today","unknown"]}
+  },
+  "required":["amount_decimal","asset","customer_username","intent"]
+}
+```
 
-## 6.6 Latency budget
+Prompt requirements: use the last explicit correction; never invent an amount or customer; return ordinary decimal text with no exponent or separators; reject unsupported currencies; resolve names only against this seller's known customers. A null/ambiguous customer cannot create a draft. Fuzzy alternatives are optional, always seller-scoped and subject to explicit confirmation.
 
-| Step | Target |
-|------|--------|
-| End of speech → final transcript | under 700 ms |
-| Claude parse | under 1,200 ms |
-| Confirm screen on the lens | under 2.5 s after the seller stops talking |
-| Customer pays → lens shows paid | under 8 s (dominated by block time and polling) |
+## Exact amount validation
 
-Log every stage with timestamps from day 1 so you know where time goes.
+Accept only decimal text fully matching `[0-9]+(?:\.[0-9]{1,9})?`, with positive value. Reject signs, whitespace, exponents, commas, NaN, infinity, zero, negative values, excess precision and excessively long input (maximum 32 characters). Split at the decimal point, pad fraction to nine digits, and construct `whole * 1_000_000_000 + fraction` with integers. Never round, truncate or pass through binary float. Example: `"0.125"` → `"125000000"` nano.
+
+Check signed SQLite integer bounds and `MAX_ORDER_NANO` (initially `20000000000`, 20 GRAM) before confirmation and again at order creation. Return validation errors for seller correction. JSON API amounts use decimal-string nano; display formatting is separate and exact.
+
+## Customer and intent rules
+
+Every MVP charge requires an unambiguous current username for a customer who joined this seller through the bot. Telegram ID is authoritative; username is not a stable identity. Revalidate membership and selected username at confirmation. Amount-only speech prompts for a customer; username-less users and scan-to-claim open tabs are stretch scope.
+
+`cancel` applies only to the full-code selected pending/underpaid order; without selection ask the seller to select one. `total_today` returns Dubai completed-sales totals. Disconnect discards unconfirmed drafts; repeated confirmation of a committed draft is idempotent. No `match_last_payment` command, menu prices or other assets in MVP.

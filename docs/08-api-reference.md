@@ -1,54 +1,85 @@
-# 8. API reference
+# 8. API contract
 
-## 8.1 HTTP
+All nano JSON values are decimal strings. All timestamps are UTC RFC 3339. Examples use a 0.5 GRAM order. These are approved contracts; endpoints have not been implemented.
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/sellers` | Create a seller `{display_name, wallet_address}` → `{id, pairing_code}` |
-| `POST` | `/pair` | G2 app exchanges `{pairing_code}` for a session token |
-| `GET` | `/sellers/{id}/sticker.png` | QR code for `https://t.me/<bot>?start=s_<id>` to print |
-| `GET` | `/pay/{code}` | Customer payment page (amount, QR, wallet buttons) |
-| `GET` | `/orders/{code}` | Order status (used by the pay page to show "Paid ✓") |
-| `GET` | `/sellers/{id}/today` | `{count, total_nano}` |
-| `POST` | `/telegram/webhook` | Telegram bot updates |
-| `GET` | `/health` | Liveness check for the demo |
+## Authentication
 
-Sign in: Google sign in doesn't work inside the G2 WebView, so the G2 app pairs with a **6 digit pairing code** shown on a small seller setup page.
+One demo seller is provisioned by a local administrative command; no public seller-creation or setup page. The command issues a one-use six-digit pairing code valid for five minutes, displays it locally and stores only its hash. Only one outstanding code is enabled for this MVP. Five failed attempts invalidate it; global rate limit: five attempts per minute, including unknown codes. Successful consumption is atomic.
 
-## 8.2 WebSocket `/ws?token=…`
+`POST /pair` at `2026-11-23T08:00:00Z` with `{"pairing_code":"123456"}` exchanges a valid code for `{"session_token":"<opaque token>","expires_at":"2026-11-24T08:00:00Z"}`. Tokens contain 256 random bits, are stored hashed, expire 24 hours after issue and can be revoked by local administration. Failed pairing returns a generic error without identifying sellers. Tokens and codes must be redacted from logs.
 
-Binary frames from the client are mic audio. Text frames are JSON.
+Private HTTP endpoints use `Authorization: Bearer <token>` and derive seller identity from the token. Never accept caller-supplied seller identity as authorization. Check expiry/revocation on commands and close expired/revoked WebSockets. Public endpoints expose no usernames, chat IDs, membership or session data. HTTPS/WSS is required outside localhost; enforce configured CORS and WebSocket origin allowlists. Validate Telegram's webhook secret header; do not log credentials.
 
-**Client → server**
-```json
-{"type": "listen_start"}
-{"type": "listen_stop"}
-{"type": "confirm"}
-{"type": "cancel"}
-{"type": "next_match"}
-{"type": "request_total"}
+## HTTP
+
+| Method | Path | Access and result |
+|---|---|---|
+| POST | `/pair` | Public, rate-limited token exchange |
+| GET | `/seller/sticker.png` | Authenticated seller's onboarding QR |
+| GET | `/seller/today` | Authenticated `{business_date, timezone, count, total_nano}` |
+| GET | `/pay/{code}` | Public page for full code; current remainder and terminal state |
+| GET | `/orders/{code}` | Public minimal status: `{code, seller_name, status, amount_nano, received_nano, remaining_nano, extra_nano, expires_at}` |
+| POST | `/telegram/webhook` | Telegram secret-header authentication |
+| GET | `/health` | Public liveness, no credentials or customer data |
+
+Public order lookup uses full codes only. `remaining_nano = max(amount_nano - received_nano, 0)`; terminal orders never offer a Pay button even if remainder is positive. `extra_nano = max(received_nano - amount_nano, 0)` covers allocated overpayment only. Unallocated later transfers appear as separate seller problems.
+
+## WebSocket `/ws`
+
+First frame within five seconds must be `{"type":"authenticate","token":"<session token>"}`. No query-string tokens. Reject commands/binary audio until authenticated; authentication failure closes the connection. Register the connection and read/broadcast snapshots in the same serialized application flow so initial hydration cannot race committed updates.
+
+Client messages:
+
+```jsonl
+{"type":"listen_start"}
+{"type":"listen_stop"}
+{"type":"confirm","draft_id":"draft-example"}
+{"type":"cancel","code":"TILL-7F3K9Q2M6R8X"}
+{"type":"discard_draft"}
+{"type":"next_match","draft_id":"draft-example"}
+{"type":"request_snapshot"}
+{"type":"request_total"}
 ```
 
-**Server → client**
-```json
-{"type": "transcript_partial", "text": "twelve gram to at al"}
-{"type": "confirm", "amount": 12, "asset": "GRAM", "customer": "alex", "alternatives": ["alexk", "alina"]}
-{"type": "waiting", "code": "TILL-7F3K", "amount": 12, "customer": "alex", "expires_at": "2026-12-03T14:21:00Z", "open_count": 1}
-{"type": "paid", "code": "TILL-7F3K", "amount": 12, "customer": "alex", "extra": 0}
-{"type": "problem", "kind": "underpaid", "code": "TILL-7F3K", "short_by": 2}
-{"type": "problem", "kind": "unmatched", "amount": 12}
-{"type": "total", "count": 14, "amount": 168}
-{"type": "error", "message": "Didn't catch an amount"}
+`listen_start` accepts optional `selected_order_code` (full code), capturing the client's current selection as voice-command context; omit it from idle. A parsed cancel intent uses only that captured, authorized selection. Binary audio is accepted only between listen start/stop. Unknown, stale or foreign draft/order IDs are rejected, except an already committed confirmation for this seller returns current state without creating or sending a second order. Confirmation consumes the current validated draft once. Drafts are transient and discarded on disconnect; durable order `draft_id` protects already committed confirmations. Navigation is local and never changes payment allocation. `request_total` returns a snapshot whose `today` field drives the total screen.
+
+Server transient messages:
+
+```jsonl
+{"type":"transcript_partial","text":"half a gram to at alex"}
+{"type":"confirm","draft_id":"draft-example","amount_nano":"500000000","asset":"GRAM","customer":"alex","alternatives":[]}
+{"type":"error","message":"Name a customer linked to this seller"}
 ```
 
-## 8.3 Telegram bot
+After authentication, after each committed seller-visible change and on explicit request, send a full snapshot:
 
-| Trigger | Behavior |
-|---------|----------|
-| `/start s_<seller_id>` | Save the customer, link them to the seller, reply "You're set. Sam's Coffee can now send you payment requests." In open tab mode, also deliver the pending open order |
-| `/start` | Generic welcome and how it works |
-| `/help` | Three line explanation |
-| order created | Send the request message with a **Pay** button to `/pay/{code}` |
-| order paid | Edit the message to "Paid ✓ · TILL-7F3K" and send a receipt line |
-| order expired | Edit the message to "Expired" |
-| underpaid | "You sent 10 of 12 GRAM. [Pay remaining 2 GRAM]" |
+```json
+{
+  "type":"snapshot",
+  "server_time":"2026-11-23T08:01:00Z",
+  "business_date":"2026-11-23",
+  "timezone":"Asia/Dubai",
+  "watcher":{"status":"healthy","last_checked_at":"2026-11-23T08:00:59Z"},
+  "today":{"count":0,"total_nano":"0"},
+  "open_orders":[{
+    "code":"TILL-7F3K9Q2M6R8X","display_ref":"…2M6R8X",
+    "customer":"alex","status":"underpaid",
+    "amount_nano":"500000000","received_nano":"300000000",
+    "remaining_nano":"200000000","extra_nano":"0",
+    "created_at":"2026-11-23T08:00:00Z",
+    "expires_at":"2026-11-23T08:10:00Z","paid_at":null
+  }],
+  "recent_terminal_orders":[],
+  "problems":[]
+}
+```
+
+`open_orders`: all pending/underpaid orders, newest first with full-code ascending tie-break. `recent_terminal_orders`: all terminal orders transitioned on the current Dubai business day; same order fields plus `cancelled_at` and derived `terminal_at`. `problems`: unallocated payments observed that business day, with `payment_id`, `kind` (ledger classification), full `referenced_code` if available, collision-safe `display_ref` (null without a valid code), `amount_nano`, `observed_at`; also expired/cancelled orders with accepted partial funds (`kind: partial_closed`), keyed by full code. Include unresolved `telegram_error` order problems (`kind: delivery_error`, code and redacted message) regardless of creation date. Older payment problems remain in the ledger; the MVP lens is not a full reconciliation interface. No event replay or separate open-order endpoint.
+
+Watcher states are `healthy`, `catching_up`, `error`; reject new listens/confirmations unless healthy. Report offline/catching-up explicitly. Already-created orders retain normal expiry semantics during outages. A fresh snapshot restores current state, not historical celebration animations. Client selection uses full code, is preserved when present, otherwise falls back to the newest open order. Display reference suffixes extend on collision across the entire snapshot navigation list. Daily total uses `paid_at`, never received wallet balance.
+
+## Telegram
+
+`/start s_<seller_id>` idempotently upserts customer and membership using Telegram's numeric user ID; refresh username/chat ID from verified bot updates. `/start` without a seller gives instructions. `/help` explains testnet-only payment. Confirm API messaging permissions during integration.
+
+Send a request after confirmed order creation; persist chat/message IDs. On partial payment edit the request with current remainder; on paid/expired/cancelled state remove the Pay button and update status. Retry persisted `telegram_sync_pending` work, including after restart; clear it and `telegram_error` only after successful synchronization if status and accepted amount still equal the sent state. Otherwise leave pending and synchronize again. Initial send errors are visible seller problems; an order exists independently of delivery success. Before a retry, read current order state, never deliberately send an outdated Pay request for a terminal order. State may change while Telegram is in flight; the page always rechecks current eligibility. Exactly-once Telegram delivery across a crash is not promised: a retry can duplicate a message, but both links identify the same order and cannot create another sale. Avoid a separate receipt message in MVP.
