@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -352,16 +353,11 @@ def _read_token_file(path_text: str) -> tuple[str | None, str | None]:
     provided. Never echoes file contents into the reason; the token is
     returned to the caller and never placed in a report, log or exception.
     """
+    from .live import secret_file
     try:
-        text = Path(path_text).read_text(encoding="utf-8")
-    except OSError:
-        return None, "telegram token file could not be read"
-    token = text.strip()
-    if not token:
-        return None, "telegram token file is empty"
-    if any(character.isspace() for character in token):
-        return None, "telegram token file must contain exactly one token"
-    return token, None
+        return secret_file(path_text, "Telegram bot token"), None
+    except ValueError:
+        return None, "telegram token file could not be read safely; require a private regular file containing exactly one token (chmod 600)"
 
 
 def _cli_telegram_account(args) -> dict:
@@ -468,6 +464,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if not math.isfinite(args.timeout) or not 0.1 <= args.timeout <= 30:
+        print(json.dumps({"status": "failed", "reason": "timeout must be finite and between 0.1 and 30 seconds"}))
+        return EXIT_FAILED
     checks = list(args.checks) if args.checks else list(ALL_CHECKS)
     results = [_CLI_DISPATCH[name](args) for name in checks]
     report = {

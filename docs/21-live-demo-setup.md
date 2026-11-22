@@ -94,7 +94,7 @@ Set frontend public `VITE_API_BASE_URL` to the reachable allowed backend before 
 
 ## 7. Enable live speech only after separate verification
 
-Use [adapter check procedures](20-live-adapter-checks.md) for an authorized Deepgram test and inspect M3 parser prerequisites. Obtain approval for paid calls before reading provider secrets or sending audio/transcripts. Verify explicit Anthropic Messages API model access/strict nullable schema/header compatibility; T3 coding-model availability does not establish API access. Consent and retention/MIP terms must be reviewed. Keep `mip_opt_out=true` and verify actual finalization acknowledgement/latency.
+Use the separately gated `python -m app.speech_check --authorize-paid-api --consented-audio --deepgram-key-file ... --sample ... --manifest ...` procedure in [adapter checks](20-live-adapter-checks.md) for an authorized Deepgram test and inspect M3 parser prerequisites. Obtain approval for paid calls before reading provider secrets or sending audio/transcripts. Verify explicit Anthropic Messages API model access/strict nullable schema/header compatibility; T3 coding-model availability does not establish API access. Consent and retention/MIP terms must be reviewed. Keep `mip_opt_out=true` and verify actual finalization acknowledgement/latency.
 
 Only after measuring physical audio and approving both providers, extend `serve` with:
 

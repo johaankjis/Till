@@ -59,7 +59,7 @@ def secret_file(path, label):
 
 def capture_checkpoint(client, receiver):
     """Capture only a verified account head; an empty response is an explicit empty boundary."""
-    from .watcher import _row_identity, _row_predecessor
+    from .watcher import row_identity, inspect_history_window
     from .payments import canonical_address
     rows = client.fetch_page(receiver, limit=1)
     if not isinstance(rows, list) or len(rows) > 1:
@@ -70,8 +70,9 @@ def capture_checkpoint(client, receiver):
         row = rows[0]
         if canonical_address(row.get('account')) != receiver:
             raise ValueError()
-        tx_hash, tx_lt = _row_identity(row)
-        _row_predecessor(row)
+        if inspect_history_window(rows, receiver):
+            raise ValueError()
+        tx_hash, tx_lt = row_identity(row)
     except (ValueError, TypeError, AttributeError):
         raise ValueError("Testnet head identity is invalid; no checkpoint was provisioned") from None
     return Checkpoint(tx_hash, tx_lt)
@@ -140,6 +141,8 @@ def main(argv=None):
             print('Testnet receiver and captured history boundary provisioned. Keep this database permanently; run pair next.')
             return 0
         from .telegram import TelegramHTTPTransport
+        if not args.telegram_token_file or not args.webhook_secret_file:
+            raise ValueError('Provide both Telegram bot token and webhook secret file arguments')
         token = secret_file(args.telegram_token_file, 'Telegram bot token')
         hook = secret_file(args.webhook_secret_file, 'Telegram webhook secret')
         if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', hook):

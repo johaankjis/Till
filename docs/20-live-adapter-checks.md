@@ -50,8 +50,9 @@ The JSON report carries `authorization` (which flags were granted), and one entr
 
 ### 1. Telegram read-only account check
 
+First store the operator-supplied token in a private regular file outside the repository, mode `600`, as described in the [consolidated setup](21-live-demo-setup.md). Neither entrypoint accepts symlinks or shared-readable secret files. Never print the token or pass its value as a command argument.
+
 ```bash
-printf '%s' "$BOT_TOKEN" > /secure/path/till-telegram-token   # operator supplies the token
 python -m app.live_checks --check telegram-account \
   --authorize-network --telegram-token-file /secure/path/till-telegram-token
 ```
@@ -93,7 +94,21 @@ python -m app.live_checks --check deepgram [--stt-model nova-3 ...]
 
 Never contacts Deepgram and never reads a key. `failed` means the planned configuration is invalid (unsupported model, bad language/endpoint/KeepAlive cadence). With valid configuration the result is still `blocked`: live STT verification requires explicit paid-API approval, consented speech, an injected authorized key and account/quota review — none of which this command performs or grants.
 
-### 5. Watcher restart (manager-composed live operation)
+### 5. Separately approved Python speech check (manager addition)
+
+The `live_checks --check deepgram` command above remains static/blocked. After obtaining separate paid-API approval, consented real speech and reviewing account/MIP terms, the manager-added runner exercises the actual Python streaming/finalization path:
+
+```sh
+python -m app.speech_check --authorize-paid-api --consented-audio \
+  --deepgram-key-file /absolute/private/path/deepgram.key \
+  --sample /absolute/path/consented.pcm --manifest /absolute/path/audio.manifest.json
+```
+
+No files/keys/services are accessed before both flags. The key file follows the same private-file rules as startup. PCM must be raw s16le/16000-Hz/mono/16-bit, <=30 seconds, even byte length, with no conversion. The manifest uses the STT probe scalar fields: `encoding: "pcm_s16le"`, `container: "none"`, `sample_rate_hz: 16000`, `channels: 1`, `sample_width_bits: 16`, `byte_order: "little"`, `conversion: {"applied":false,"steps":[]}` and `provenance` with `kind` and nonempty `evidence` identifying that exact capture. Supported real source labels are `browser-mic`, `even-simulator`, `g2-device-glasses-mic` and `g2-device-phone-mic`. A browser/phone sample can check the provider but never verifies the glasses format. Simulated/doc-claim/unknown source input is rejected. No resampling is performed.
+
+Playback is explicitly rebuffered into 20-ms frames at real-time pace; it makes no claim about original G2 cadence. Success requires a nonempty final transcript and the adapter's strict finalization acknowledgement, then closes the stream. Reports contain event counts, source, stage milliseconds and scope; no speech text, keys or audio are printed. A failed/missing acknowledgement is a blocker, not grounds to weaken the policy without review. This runner has only offline-double tests so far; **it has not been run against Deepgram**. It creates no draft/order, does not check Claude, and performs no fallback. Repeat only within the approved call budget before computing live p50/p95.
+
+### 6. Watcher restart (manager-composed live operation)
 
 The live application composes `Watcher` over the durable engine; this worker verified the restart semantics offline with the real SQLite engine (findings below). Operator procedure when restarting the testnet-demo service: keep the same database file, never re-provision the checkpoint, and start the service; the watcher continues from the stored boundary. If history cannot be established, the watcher reports `error` and blocks new charges until recovery — restarts never skip or reset.
 
@@ -103,9 +118,9 @@ Labels follow the M1 evidence convention: source-inspected, offline/mock-tested,
 
 ### Telegram
 
-- **Source-inspected / live context (M1 probe, unchanged):** Bot API base URL and token-in-URL shape; token never appears in exceptions (transport raises only static messages and never chains the original exception).
+- **Documented interface / mock-tested (no live Telegram evidence):** Bot API base URL and token-in-URL shape; token never appears in exceptions (transport raises only static messages and never chains the original exception).
 - **Offline/mock-tested (existing + new):** 30 existing adapter tests (send/edit/redaction/no-env-discovery/retry state) all pass; new `get_me` coverage verifies the documented `getMe` request shape (URL, empty JSON body, bounded timeout), token-free failure messages, malformed-response rejection, and that the mock transport performs no send during the read-only check.
-- **Not established (gates):** authorized token/account; real send/edit acceptance for any chat; webhook secret validation and route composition (manager-owned); retry/crash duplication semantics (docs/16 gate: exactly-once delivery is not claimed).
+- **Not established (gates):** authorized token/account; real send/edit acceptance for any chat; actual webhook delivery (manager composition now has secret-header/private-chat checks tested locally); retry/crash duplication semantics (docs/16 gate: exactly-once delivery is not claimed).
 
 ### TON testnet
 
@@ -145,10 +160,12 @@ Environment: existing locked venv reused read-only (`/home/node/projects/Till/ba
 
 ## Unresolved finalization gates
 
-1. **Telegram:** authorized bot token/account; real send/edit acceptance for the operator chat; webhook secret validation and route composition (manager scope); retry/late-edit behaviour on the live service.
+1. **Telegram:** authorized bot token/account; real send/edit acceptance for the operator chat; actual webhook delivery (secret-header/private-chat routing is now locally tested); retry/late-edit behaviour on the live service.
 2. **TON:** operator-provided Till-owned public testnet receiver; anonymous testnet availability at check time (401/403 policy decision); genuine Till-coded receipt fixture; live pagination/restart and checkpoint recovery on the configured receiver; service limits. Never fund the synthetic receiver.
 3. **Deepgram:** explicit paid-API approval; authorized key; consented speech with exact manifest; account/model/quota verification; **actual `from_finalize` acknowledgement behavior** (the finalization gate); close/error codes; live p50/p95; MIP/retention policy decision (`mip_opt_out=true` is a request, not proof).
 4. **Watcher live restart** on the real receiver account (offline restart is verified; live restart remains gated behind 1–2).
 5. **Config-engine integration:** the manager composes `AppConfig`/readiness reporting (Claude M4 scope) into these check inputs; this module deliberately depends on no unstated config-engine API.
 
 Manager note: `docs/README.md` may index this document during integration (shared-doc ownership stays with the manager).
+
+Manager integration also rejects nonfinite/>30-second HTTP timeouts, refuses Telegram redirects/inherited proxies, shares private credential-file validation between entrypoints, and converts malformed read-only identity findings into safe failures. Existing transport tests retain their assertions with the new private opener intercepted. These changes have local/mock tests only.

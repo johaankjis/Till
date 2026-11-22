@@ -100,7 +100,7 @@ class TestTelegramHTTPTransport:
         return telegram.TelegramHTTPTransport(TOKEN, **kwargs)
 
     def patched_urlopen(self):
-        return patch("app.telegram.urllib.request.urlopen")
+        return patch("app.telegram._telegram_urlopen")
 
     def test_send_message_hits_documented_api_with_bounded_timeout(self):
         transport = self.make_transport()

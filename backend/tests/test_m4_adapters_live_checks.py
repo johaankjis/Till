@@ -121,6 +121,7 @@ class TestCLIAuthorizationGating:
         guard_everything(monkeypatch)
         token = tmp_path / "token.txt"
         token.write_text(TOKEN)
+        token.chmod(0o600)
         code, report, _ = run_cli(monkeypatch, capsys, [
             "--check", "ton-account", "--receiver", RECEIVER,
             "--telegram-token-file", str(token),
@@ -132,6 +133,7 @@ class TestCLIAuthorizationGating:
         guard_everything(monkeypatch)
         token = tmp_path / "token.txt"
         token.write_text(TOKEN)
+        token.chmod(0o600)
         code, report, _ = run_cli(monkeypatch, capsys, [
             "--check", "telegram-account", "--telegram-token-file", str(token),
         ])
@@ -142,6 +144,7 @@ class TestCLIAuthorizationGating:
         guard_everything(monkeypatch)
         token = tmp_path / "token.txt"
         token.write_text(TOKEN)
+        token.chmod(0o600)
         code, report, _ = run_cli(monkeypatch, capsys, [
             "--check", "telegram-send", "--authorize-network",
             "--telegram-token-file", str(token), "--chat-id", "1001",
@@ -153,6 +156,7 @@ class TestCLIAuthorizationGating:
         guard_everything(monkeypatch)
         token = tmp_path / "token.txt"
         token.write_text(TOKEN)
+        token.chmod(0o600)
         code, report, _ = run_cli(monkeypatch, capsys, [
             "--check", "telegram-send", "--authorize-network", "--authorize-send",
             "--telegram-token-file", str(token),
@@ -182,6 +186,7 @@ class TestCLIAuthorizationGating:
         monkeypatch.setattr(telegram, "TelegramHTTPTransport", GuardTelegramTransport)
         token = tmp_path / "token.txt"
         token.write_text("first-line-secret\nsecond-line-secret")
+        token.chmod(0o600)
         code, report, out = run_cli(monkeypatch, capsys, [
             "--check", "telegram-account", "--authorize-network",
             "--telegram-token-file", str(token),
@@ -193,6 +198,7 @@ class TestCLIAuthorizationGating:
     def test_authorized_telegram_account_composes_injected_transport(self, monkeypatch, capsys, tmp_path):
         token = tmp_path / "token.txt"
         token.write_text("123456:CLI-SECRET-TOKEN")
+        token.chmod(0o600)
 
         class FakeTransportCLI:
             def __init__(self, token, *, timeout=10.0):
@@ -649,7 +655,7 @@ class TestDeepgramFinalizationReview:
 
 class TestTelegramTransportGetMe:
     def patched_urlopen(self):
-        return patch("app.telegram.urllib.request.urlopen")
+        return patch("app.telegram._telegram_urlopen")
 
     def test_http_get_me_hits_documented_api_and_returns_identity(self):
         transport = telegram.TelegramHTTPTransport(TOKEN)

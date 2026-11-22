@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 import urllib.error
@@ -140,6 +141,17 @@ class MockTelegramTransport:
             self.events.append(event)
 
 
+class _RejectRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise TelegramError("Telegram redirect refused")
+
+
+def _telegram_urlopen(request, *, timeout):
+    # Do not inherit proxies or follow a token-bearing request to another host.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirect())
+    return opener.open(request, timeout=timeout)
+
+
 class TelegramHTTPTransport:
     """Real Bot API transport for future authorized use only.
 
@@ -155,7 +167,7 @@ class TelegramHTTPTransport:
                  max_response_bytes: int = 1_000_000) -> None:
         if not isinstance(token, str) or not token:
             raise DomainError("telegram token must be a non-empty string")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be a positive number")
         self._token = token
         self._timeout = float(timeout)
@@ -185,7 +197,7 @@ class TelegramHTTPTransport:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            with _telegram_urlopen(request, timeout=self._timeout) as response:
                 body = response.read(self._max_response + 1)
         except Exception:
             # Never chain the original exception: its args can carry the

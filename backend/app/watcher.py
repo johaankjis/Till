@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
+import math
 import re
 import time
 from urllib.parse import urlencode, urlsplit
@@ -118,7 +119,10 @@ def row_identity(row: dict) -> tuple[str, str]:
     malformed identity fields. Diagnostic use only (authorized live checks);
     it performs no I/O.
     """
-    return _row_identity(row)
+    try:
+        return _row_identity(row)
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("malformed transaction identity") from None
 
 
 def _verify_row(row: object, address: str) -> None:
@@ -198,7 +202,7 @@ class ToncenterClient:
 
     def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
                  api_key: str | None = None) -> None:
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be a positive number")
         if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) \
                 or max_response_bytes <= 0:
