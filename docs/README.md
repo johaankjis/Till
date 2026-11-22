@@ -42,11 +42,16 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 17 | [Milestone 3 contracts](17-milestone-3-contracts.md) | Audio, transcript, draft interfaces and ownership |
 | 18 | [Milestone 3 results](18-milestone-3-results.md) | Voice integration, latency provenance and remaining gates |
 
+| 19 | [Milestone 4 contracts](19-milestone-4-contracts.md) | Isolation, configuration and worker ownership |
+| 20 | [Live adapter checks](20-live-adapter-checks.md) | Explicit authorization gates and precise integration checks |
+| 21 | [Live demo setup](21-live-demo-setup.md) | Consolidated operator setup and remaining gates |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place
 * [references/hackathon-summary.md](references/hackathon-summary.md): the rules, dates and judging weights that matter
 * [references/feature-requests.md](references/feature-requests.md): running list for the required "missing API features" field
+* [references/testnet-public.example.json](references/testnet-public.example.json): public testnet configuration template, no secrets
 * [references/env.example](references/env.example): environment variables the backend expects
 * [references/glossary.md](references/glossary.md): crypto and TON terms in plain English
 

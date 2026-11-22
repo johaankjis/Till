@@ -1,6 +1,6 @@
 # Till
 
-Even G2 seller terminal with an **explicit offline voice-to-charge simulation** and the preserved M2 hardcoded fallback. Tap → scripted transcript → deterministic charge proposal → seller confirmation → durable order → mock Telegram request → fabricated testnet transaction → WebSocket payment state. Native microphone, Deepgram and Claude API integration have source/mock evidence and remain behind live-verification gates. No signing, custody, mainnet or production menu bindings.
+Even G2 seller terminal with an **explicit offline voice-to-charge simulation** and the preserved M2 hardcoded fallback. Tap → scripted transcript → deterministic charge proposal → seller confirmation → durable order → mock Telegram request → fabricated testnet transaction → WebSocket payment state. Native microphone, Deepgram and Claude API integration have source/mock evidence and remain behind live-verification gates. No signing, custody, mainnet or production menu bindings. Milestone 4 adds an explicitly gated testnet payment entrypoint, separate receiver/database validation and readiness diagnostics; live acceptance remains pending operator checks.
 
 ## Local setup
 
@@ -39,7 +39,13 @@ Open `http://127.0.0.1:5173/?preview=1`. This is explicitly **SDK simulation**, 
 4. Use the preview's explicitly simulated payment controls to enqueue a matching transaction. The backend watcher verifies and allocates that fabricated chain record before broadcasting the updated snapshot.
 5. Observe partial/top-up or PAID state and the mock request/receipt log. Reconnect restores the authoritative order state.
 
-All payment links in default mock mode use a synthetic, unowned testnet receiver. **Do not send funds to it.** No real Telegram token, chain key or wallet is needed. Live application mode is currently disabled; the adapters require separate service/device verification before enabling real traffic. Root double-tap follows native OS exit mode 1; exiting does not cancel persisted orders. Context-menu/long-press bindings remain deferred until hardware validation.
+All payment links in default mock mode use a synthetic, unowned testnet receiver. **Do not send funds to it.** No real Telegram token, chain key or wallet is needed. Live application mode requires the separate approved M4 startup procedure and service/device verification; it never activates from a payment-mode environment setting alone. Root double-tap follows native OS exit mode 1; exiting does not cancel persisted orders. Context-menu/long-press bindings remain deferred until hardware validation.
+
+## Prepare a live testnet demonstration (Milestone 4)
+
+Follow the [consolidated operator checklist](docs/21-live-demo-setup.md). It covers receiver ownership, a separate immutable database/checkpoint, HTTPS/WSS and origins, private credential files, Telegram webhook onboarding, explicit live/paid-call authorizations and manual wallet/device gates. Start with `python -m app.live diagnose --config /absolute/path/testnet-public.json` from `backend/`; diagnosis reads only that public configuration and makes no external check. The [public JSON template](docs/references/testnet-public.example.json) must be filled deliberately and contains no credential values.
+
+The default run instructions above remain offline. Testnet-demo disables simulated transaction/message endpoints and never uses the synthetic receiver or mock sidecars. SDK simulation, speech simulation and payment provenance are independent: confirming simulated speech against a live-payment backend creates a real testnet request. Real integration acceptance is recorded separately from tests. No live check, tunnel, wallet action or installation was performed by the setup entrypoint merely being added.
 
 ## Voice simulation (Milestone 3)
 

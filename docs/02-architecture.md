@@ -2,6 +2,8 @@
 
 Approved Milestone 0 design. Milestone 2 now implements the hardcoded thin path described in [results](16-milestone-2-results.md): one FastAPI process, standard-library SQLite and one locally provisioned mock demo seller. Multi-seller administration is outside the MVP, and every private operation remains seller-scoped. The full-MVP diagram below includes future STT/parser nodes; Milestone 2 replaces them with a hardcoded draft. M3 adds explicit offline STT/parser orchestration and constructor-injected vendor adapters while preserving that fallback; live provider/device verification remains gated.
 
+M4 adds validated public configuration, safe readiness diagnostics and an explicit testnet-demo entrypoint with separate immutable receiver/database/checkpoint, real HTTP transports and authenticated private Telegram onboarding. These paths have mock/localhost validation; live acceptance remains an operator gate in the [setup checklist](21-live-demo-setup.md). Default payment/speech simulation is preserved.
+
 ## Components and sequence
 
 ```mermaid

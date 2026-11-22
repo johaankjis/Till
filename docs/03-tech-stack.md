@@ -2,7 +2,7 @@
 
 One FastAPI process owns HTTP, WebSocket, Telegram integration and a background watcher. Use one persistent SQLite database and one server worker; no distributed queue or multiple Uvicorn workers in MVP.
 
-Milestone 2 implements this process using the hash-locked Python environment and [runbook](../README.md). Speech/AI entries below describe the final MVP plan, not active Milestone 2 integrations. Payment composition only enables mock testnet mode. M3 adds offline voice and explicit injected Deepgram/Claude transports; defaults read no service credentials.
+Milestone 2 implements this process using the hash-locked Python environment and [runbook](../README.md). Speech/AI entries below describe the final MVP plan, not active Milestone 2 integrations. M2 payment composition only enables mock testnet mode. M4 adds explicit testnet-demo composition via the [operator entrypoint](21-live-demo-setup.md), with offline speech preserved by default. M3 adds offline voice and explicit injected Deepgram/Claude transports; defaults read no service credentials.
 
 | Layer | Approved choice |
 |---|---|

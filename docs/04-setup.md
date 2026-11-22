@@ -22,7 +22,7 @@ npm --prefix g2-app ci
 
 M3 adds no backend dependency or lock changes. Its default offline voice mode needs no key, audio file or device. Follow the root runbook for the preview mode selector, both integration-test flags and the labelled offline latency script. Live voice must be explicitly injected/configured after capture/provider verification; no automatic credential discovery.
 
-Then follow the root runbook's explicit provisioning command and server/preview commands. Run one backend process against persistent SQLite. The application reads documented public environment settings, not `.env` files automatically; no secret file is needed for mock mode. Non-mock application mode and non-testnet network configuration are rejected.
+Then follow the root runbook's explicit provisioning command and server/preview commands. Run one backend process against persistent SQLite. The application reads documented public environment settings, not `.env` files automatically; no secret file is needed for mock mode. The default ASGI entrypoint rejects non-mock configuration without explicit live transports/authorization; every composition rejects non-testnet networks. M4 adds a separate [operator procedure](21-live-demo-setup.md) for testnet-demo, with a separate receiver/database and independent paid-speech gates.
 
 ## Remaining verification tasks before live operation
 
