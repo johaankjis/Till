@@ -116,6 +116,7 @@ function makeOrder(overrides: Partial<OrderSnapshot> = {}): OrderSnapshot {
 
 function makeSnapshot(overrides: Partial<SnapshotMessage> = {}): SnapshotMessage {
   return {
+    voice: { live_configured: overrides.simulation === false },
     type: 'snapshot',
     server_time: '2026-11-22T12:00:00Z',
     business_date: '2026-11-22',
@@ -835,4 +836,15 @@ describe('TillFlowStore M3 voice state machine', () => {
     expect(flow.getState().screen).toBe('PROBLEM')
     expect(flow.getState().lensText).toContain('mock mode')
   })
+})
+
+it('keeps live voice capability separate from simulated payment provenance', () => {
+  const flow = new TillFlowStore({ sendCommand: () => true })
+  flow.attachNativeAudioHooks({ startCapture: vi.fn(), stopCapture: vi.fn() })
+  flow.setNativeVoiceGate({ verifiedFormatGate: true, liveBackendConfigured: true })
+  flow.applySnapshot(makeSnapshot({ simulation: true, voice: { live_configured: true } }), true)
+  expect(flow.canStartNativeVoice().allowed).toBe(true)
+  flow.applySnapshot(makeSnapshot({ simulation: false, voice: { live_configured: false } }), false)
+  expect(flow.canStartNativeVoice().allowed).toBe(false)
+  flow.dispose()
 })

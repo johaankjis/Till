@@ -118,6 +118,7 @@ export interface SnapshotMessage {
   open_orders: OrderSnapshot[]
   recent_terminal_orders: OrderSnapshot[]
   problems: ProblemSnapshot[]
+  voice?: { live_configured: boolean }
   simulation?: boolean
   seller_name?: string
 }

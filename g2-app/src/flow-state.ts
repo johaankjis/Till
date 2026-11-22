@@ -767,7 +767,7 @@ export class TillFlowStore {
    * Fail-closed native G2 microphone gate check (docs/17-milestone-3-contracts.md):
    * - Physical G2 PCM format/cadence must be explicitly verified (`verifiedFormatGate === true`).
    * - Live backend must be explicitly configured (`liveBackendConfigured === true`).
-   * - Backend snapshot must NOT report mock/simulation mode (`snapshot.simulation !== true`).
+   * - Backend must explicitly advertise voice.live_configured; payment simulation is independent.
    * - Real native audio hooks must be attached and connection/watcher must be healthy.
    */
   canStartNativeVoice(): { allowed: boolean; reason: string } {
@@ -789,7 +789,7 @@ export class TillFlowStore {
         reason: 'Voice blocked: backend offline',
       }
     }
-    if (this.snapshot?.simulation !== false) {
+    if (this.snapshot?.voice?.live_configured !== true) {
       return {
         allowed: false,
         reason: 'Mock backend refuses mic',

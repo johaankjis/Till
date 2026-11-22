@@ -6,7 +6,7 @@
  * - Default runtime (no `?preview=1`): waits for the real Even Hub native bridge only. If unavailable,
  *   reports unavailability honestly without installing any mock transport or claiming hardware.
  *   Native microphone capture remains gated OFF by default until physical G2 PCM cadence is verified
- *   and a non-mock live voice backend is configured.
+ *   and an explicitly configured live voice backend is configured.
  * - Explicit `?preview=1`: installs the clearly labelled mock native transport so the real
  *   `@evenrealities/even_hub_sdk@0.0.16` runs in a desktop browser with simulated tap/scroll/exit
  *   controls, explicit voice simulation selector/text/optional labelled simulated PCM frames,

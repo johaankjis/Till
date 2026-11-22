@@ -80,6 +80,7 @@ let bridge: Awaited<ReturnType<typeof sdk.waitForEvenAppBridge>>
 
 function makeSnapshot(overrides: Partial<SnapshotMessage> = {}): SnapshotMessage {
   return {
+    voice: { live_configured: overrides.simulation === false },
     type: 'snapshot',
     server_time: '2026-11-23T08:00:10Z',
     business_date: '2026-11-23',

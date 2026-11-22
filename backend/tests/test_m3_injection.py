@@ -52,3 +52,21 @@ def test_explicit_live_wiring_and_isolated_offline_mode(tmp_path, simulation):
 
 def test_live_voice_gate_requires_explicit_dependencies():
     with pytest.raises(ValueError): create_app(verified_live_voice=True)
+
+
+def test_voice_capability_does_not_relabel_mock_payments(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.auth import Auth
+    database = str(tmp_path / 'capability.db')
+    with OrderEngine(database) as engine:
+        provision_mock(engine)
+        code = Auth(engine).issue_pairing_code()
+    app = create_app(database_path=database, voice_parser=LiveParserDouble(),
+                     voice_stt_factory=lambda _: LiveSTTDouble(), verified_live_voice=True)
+    with TestClient(app) as client:
+        token = client.post('/pair', json={'pairing_code': code}).json()['session_token']
+        with client.websocket_connect('/ws') as ws:
+            ws.send_json({'type': 'authenticate', 'token': token})
+            state = ws.receive_json()
+            assert state['simulation'] is True  # fabricated chain and Telegram
+            assert state['voice']['live_configured'] is True

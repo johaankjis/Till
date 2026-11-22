@@ -50,6 +50,7 @@ class Runtime:
         self.clients = {}  # socket -> (seller, token); never logs tokens
         self.operation_lock = asyncio.Lock()
         self.poll_error = False
+        self.verified_live_voice = False
 
     @property
     def watcher_status(self):
@@ -59,6 +60,7 @@ class Runtime:
         data = self.engine.snapshot(seller)
         data["watcher"] = {"status": self.watcher_status, "last_checked_at": self.watcher.last_checked_at}
         data["simulation"] = True
+        data["voice"] = {"live_configured": self.verified_live_voice}
         return data
 
     async def broadcast(self):
@@ -104,6 +106,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     @asynccontextmanager
     async def lifespan(app):
         rt = Runtime(database, base_url, clock)
+        rt.verified_live_voice = verified_live_voice
         app.state.runtime = rt
         async with rt.operation_lock:
             await rt.cycle()
