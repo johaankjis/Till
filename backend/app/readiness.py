@@ -24,7 +24,7 @@ from .contracts import DomainError
 __all__ = ["readiness_report", "check_database_alignment", "WATCHER_STATUSES", "EVIDENCE_SCOPE"]
 
 WATCHER_STATUSES = ("uninitialized", "catching_up", "healthy", "error")
-EVIDENCE_SCOPE = ("Configuration and local state only. No external service was contacted; "
+EVIDENCE_SCOPE = ("Configuration and local state only. This diagnostic performs no external check; "
                   "configured providers are not live-verified.")
 
 _WATCHER_ACTIONS = {
