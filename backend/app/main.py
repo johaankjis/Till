@@ -217,6 +217,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         await socket.accept()
         rt = app.state.runtime
         draft = None
+        voice = None
         try:
             first = await asyncio.wait_for(socket.receive_json(), timeout=5)
             if not isinstance(first, dict) or first.get("type") != "authenticate":
@@ -225,12 +226,23 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             seller = rt.auth.authenticate(token)
             if seller != 1:
                 raise DomainError("Session invalid for this demo")
+            from .voice_connection import VoiceConnection
+
+            async def voice_send(frame):
+                rt.auth.authenticate(token)
+                await asyncio.wait_for(socket.send_json(frame), timeout=2)
+
+            voice = VoiceConnection(rt.engine, seller, voice_send)
             async with rt.operation_lock:
                 rt.clients[socket] = (seller, token)
                 await socket.send_json(rt.snapshot(seller))
             while True:
-                raw = await socket.receive_text()
-                if len(raw) > 8192:
+                message = await socket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                raw = message.get("text")
+                pcm = message.get("bytes")
+                if raw is not None and len(raw) > 8192:
                     await socket.close(code=1009)
                     break
                 try:
@@ -238,13 +250,30 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 except DomainError:
                     await socket.close(code=4401)
                     break
+                if pcm is not None:
+                    try:
+                        await voice.feed(pcm)
+                    except Exception:
+                        await voice.error("Audio interrupted; repeat the charge")
+                    continue
                 try:
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise DomainError("Expected JSON object")
                     async with rt.operation_lock:
                         kind = data.get("type")
-                        if kind == "prepare_charge":
+                        if kind == "listen_start":
+                            draft = None
+                            if rt.watcher_status != "healthy":
+                                raise DomainError("Watcher unavailable; charge disabled")
+                            try:
+                                await voice.start(data)
+                            except Exception:
+                                await voice.error("Voice unavailable or invalid audio; use offline voice simulation")
+                        elif kind == "listen_stop":
+                            await voice.stop()
+                        elif kind == "prepare_charge":
+                            await voice.discard()
                             if rt.watcher_status != "healthy":
                                 raise DomainError("Watcher unavailable; charge disabled")
                             if draft is None:
@@ -258,23 +287,28 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                             with rt.engine.transaction() as conn:
                                 row = conn.execute("SELECT code FROM orders WHERE draft_id=? AND seller_id=?", (did, seller)).fetchone()
                             if row is None:
-                                if draft is None or did != draft:
-                                    raise DomainError("Unknown or discarded draft")
                                 if rt.watcher_status != "healthy":
                                     raise DomainError("Watcher unavailable; charge disabled")
-                                rt.engine.create_order(seller, 1001, "alex", 500_000_000, did)
+                                if draft is not None and did == draft:
+                                    rt.engine.create_order(seller, 1001, "alex", 500_000_000, did)
+                                else:
+                                    proposal = voice.proposal(did)
+                                    rt.engine.create_order(seller, proposal["customer_id"],
+                                                           proposal["customer_username"], proposal["amount_nano"], did)
                             draft = None
+                            await voice.discard()
                             await rt.cycle()
                         elif kind == "cancel":
                             rt.engine.cancel_order(seller, data.get("code"))
                             await rt.cycle()
                         elif kind == "discard_draft":
                             draft = None
+                            await voice.discard()
                             await socket.send_json(rt.snapshot(seller))
                         elif kind in ("request_snapshot", "request_total"):
                             await socket.send_json(rt.snapshot(seller))
                         else:
-                            raise DomainError("Unsupported command; voice and menus are not enabled")
+                            raise DomainError("Unsupported command")
                 except (ValueError, DomainError) as exc:
                     await socket.send_json({"type": "error", "message": str(exc) if isinstance(exc, DomainError) else "Invalid JSON"})
         except (DomainError, ValueError, asyncio.TimeoutError):
@@ -283,6 +317,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
+            if voice is not None:
+                await voice.close()
             rt.clients.pop(socket, None)
 
     return app

@@ -1,0 +1,181 @@
+"""Per-WebSocket bounded push-to-talk routing; parser never creates an order."""
+import asyncio
+import contextlib
+import secrets
+import struct
+import time
+
+from .voice_contracts import (AudioFormat, VoiceError, MAX_AUDIO_BYTES,
+                              MAX_AUDIO_FRAME_BYTES, MAX_TRANSCRIPT_CHARS,
+                              MAX_ORDER_NANO, MAX_VOICE_SECONDS)
+
+
+class VoiceConnection:
+    def __init__(self, engine, seller, send, *, parser=None, stt_factory=None):
+        from .charge_parser import OfflineChargeParser
+        from .stt import OfflineSTTAdapter
+        from .voice import VoiceSession
+        self.engine, self.seller, self.send = engine, seller, send
+        self.parser = parser if parser is not None else OfflineChargeParser()
+        self.stt_factory = stt_factory if stt_factory is not None else lambda text: OfflineSTTAdapter(text)
+        self.voice = VoiceSession(self.parser, self.customers)
+        self.session = None
+        self.task = None
+        self.timer = None
+        self.voice_id = None
+        self.generation = 0
+        self.recording = False
+        self.byte_count = 0
+        self.silence_bytes = 0
+        self.heard_speech = False
+        self.started = None
+        self.metrics = {}
+        self.closed = False
+
+    def customers(self):
+        with self.engine.transaction() as conn:
+            return [dict(row) for row in conn.execute(
+                'SELECT c.telegram_id AS customer_id, c.username FROM customers c '
+                'JOIN seller_customers sc ON sc.customer_id=c.telegram_id '
+                'WHERE sc.seller_id=? AND c.username IS NOT NULL ORDER BY c.telegram_id', (self.seller,))]
+
+    async def discard(self):
+        self.generation += 1
+        self.recording = False
+        for task in (self.timer, self.task):
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self.task = self.timer = None
+        session, self.session = self.session, None
+        if session is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(session.close(), 2)
+        self.voice.discard()
+        self.voice_id = None
+
+    async def close(self):
+        self.closed = True
+        await self.discard()
+
+    async def error(self, message='Voice interrupted; repeat the charge'):
+        vid = self.voice_id
+        await self.discard()
+        if not self.closed:
+            await self.send({'type': 'error', 'stage': 'voice', 'voice_id': vid, 'message': message})
+
+    async def start(self, data):
+        await self.discard()
+        # The enabled application is simulation-only. Real providers require explicit
+        # future configuration and measured device evidence, never implicit env access.
+        if data.get('simulation') is not True:
+            raise VoiceError('Live voice is not configured; select offline voice simulation')
+        text = data.get('simulation_text', 'Twelve gram to at Alex')
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TRANSCRIPT_CHARS:
+            raise VoiceError('Supply a simulated utterance of 1 to 500 characters')
+        fmt_data = data.get('audio_format', {})
+        if not isinstance(fmt_data, dict) or set(fmt_data) - {'encoding', 'sample_rate', 'channels', 'sample_width_bits'}:
+            raise VoiceError('Unknown audio format')
+        try:
+            fmt = AudioFormat(**fmt_data).validate()
+        except TypeError:
+            raise VoiceError('Unknown audio format') from None
+        self.voice_id = secrets.token_urlsafe(12)
+        self.voice.start(self.voice_id)
+        generation = self.generation
+        self.started = time.perf_counter()
+        self.metrics = {}
+        self.byte_count = self.silence_bytes = 0
+        self.heard_speech = False
+
+        async def on_event(event):
+            if generation != self.generation or self.closed:
+                return
+            elapsed = (time.perf_counter() - self.started) * 1000
+            self.metrics.setdefault('first_transcript_ms', elapsed)
+            if event.final:
+                self.metrics['final_transcript_ms'] = elapsed
+            await self.send(self.voice.accept(event))
+
+        self.session = await asyncio.wait_for(self.stt_factory(text).start(fmt, on_event), 5)
+        self.recording = True
+        await self.send({'type': 'listening', 'voice_id': self.voice_id, 'simulation': True})
+
+        async def deadline():
+            await asyncio.sleep(MAX_VOICE_SECONDS)
+            if generation == self.generation and self.recording:
+                # A hard capture limit ends listening; final recognition still requires
+                # an explicit, valid proposal and a separate confirmation tap.
+                await self.stop()
+        self.timer = asyncio.create_task(deadline())
+
+    async def feed(self, pcm):
+        if not self.recording or self.session is None:
+            raise VoiceError('Audio is only accepted while listening')
+        if type(pcm) is not bytes or not pcm or len(pcm) % 2 or len(pcm) > MAX_AUDIO_FRAME_BYTES:
+            raise VoiceError('Invalid PCM frame')
+        self.byte_count += len(pcm)
+        if self.byte_count > MAX_AUDIO_BYTES:
+            raise VoiceError('Voice capture limit reached; repeat a shorter charge')
+        await asyncio.wait_for(self.session.feed(pcm), 3)
+        # PCM s16le, mono: 32000 bytes/sec. Silence timer measures audio duration,
+        # separate from provider endpointing. Do not accumulate silence before speech.
+        speech = any(abs(sample[0]) > 300 for sample in struct.iter_unpack('<h', pcm))
+        if speech:
+            self.heard_speech = True
+            self.silence_bytes = 0
+        elif self.heard_speech:
+            self.silence_bytes += len(pcm)
+        if self.silence_bytes >= 48000:
+            await self.stop()
+
+    async def stop(self):
+        if not self.recording:
+            if self.task is not None or self.voice.draft is not None:
+                return  # duplicate stops must not reparse or replace a proposal
+            raise VoiceError('No voice session is listening')
+        self.recording = False
+        if self.timer is not None and self.timer is not asyncio.current_task():
+            self.timer.cancel()
+        self.timer = None
+        generation = self.generation
+        session = self.session
+        vid = self.voice_id
+        self.metrics['capture_ms'] = (time.perf_counter() - self.started) * 1000
+        await self.send({'type': 'processing', 'voice_id': vid})
+
+        async def finish():
+            try:
+                await asyncio.wait_for(session.finish(), 8)
+                parse_start = time.perf_counter()
+                frame = await asyncio.wait_for(self.voice.finish(), 8)
+                if generation != self.generation or self.closed:
+                    return
+                self.metrics['parse_ms'] = (time.perf_counter() - parse_start) * 1000
+                self.metrics['proposal_ms'] = (time.perf_counter() - self.started) * 1000
+                for key, value in getattr(session, 'metrics', {}).items():
+                    if isinstance(key, str) and type(value) in (int, float) and value >= 0:
+                        self.metrics['stt_' + key] = value
+                await self.send(frame)
+                await self.send({'type': 'voice_metrics', 'voice_id': vid, 'simulation': True, 'metrics': dict(self.metrics)})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if generation == self.generation and not self.closed:
+                    await self.error('Could not resolve a charge; repeat amount, GRAM and registered username')
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(session.close(), 2)
+                if self.session is session:
+                    self.session = None
+        self.task = asyncio.create_task(finish())
+
+    def proposal(self, draft_id):
+        draft = self.voice.draft
+        if draft is None or draft.get('draft_id') != draft_id:
+            raise VoiceError('Unknown or discarded voice draft')
+        amount = draft.get('amount_nano')
+        if type(amount) is not int or not 0 < amount <= MAX_ORDER_NANO:
+            raise VoiceError('Invalid voice amount')
+        return dict(draft)
