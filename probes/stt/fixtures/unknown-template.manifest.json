@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "encoding": null,
+  "container": null,
+  "sample_rate_hz": null,
+  "channels": null,
+  "sample_width_bits": null,
+  "byte_order": null,
+  "frame_duration_ms": null,
+  "frame_bytes": null,
+  "frame_size_observed": null,
+  "conversion": {
+    "applied": false,
+    "steps": []
+  },
+  "status": "unknown",
+  "provenance": {
+    "kind": "simulated",
+    "source": null,
+    "created_utc": null,
+    "evidence": null,
+    "verified_by": null,
+    "notes": null
+  }
+}

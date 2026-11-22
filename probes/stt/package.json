@@ -1,0 +1,19 @@
+{
+  "name": "till-stt-probe",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nonproduction Deepgram streaming-protocol probe (Milestone 1, Assignment B). Not part of the Till app.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "probe:offline": "node src/run-offline.mjs",
+    "probe:live": "node src/run-live.mjs"
+  },
+  "dependencies": {
+    "@deepgram/sdk": "5.20.0",
+    "ws": "8.23.0"
+  }
+}

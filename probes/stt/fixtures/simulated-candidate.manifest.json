@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "encoding": "pcm_s16le",
+  "container": "none",
+  "sample_rate_hz": 16000,
+  "channels": 1,
+  "sample_width_bits": 16,
+  "byte_order": "little",
+  "frame_duration_ms": 20,
+  "frame_bytes": 640,
+  "frame_size_observed": null,
+  "conversion": {
+    "applied": false,
+    "steps": []
+  },
+  "status": "candidate",
+  "provenance": {
+    "kind": "simulated",
+    "source": "probes/stt/src/synth-audio.mjs (synthetic tones; not speech)",
+    "created_utc": "2026-11-22",
+    "evidence": "Format chosen to match the DOCUMENTED Even Hub claim (see docClaimManifest); frame size is OUR choice (Deepgram recommends 20-100 ms buffers), not an observed G2 frame size.",
+    "verified_by": null,
+    "notes": "Candidate only. Says nothing about what the G2 actually delivers. Assignment A determines the actual G2 format."
+  }
+}

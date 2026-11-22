@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "encoding": "pcm_s16le",
+  "container": "none",
+  "sample_rate_hz": 16000,
+  "channels": 1,
+  "sample_width_bits": 16,
+  "byte_order": "little",
+  "frame_duration_ms": null,
+  "frame_bytes": null,
+  "frame_size_observed": null,
+  "conversion": {
+    "applied": false,
+    "steps": []
+  },
+  "status": "candidate",
+  "provenance": {
+    "kind": "doc-claim",
+    "source": "https://hub.evenrealities.com/docs/build/device-apis (Audio section; page \"Last updated: 2026-08-29\"); also https://hub.evenrealities.com/docs/get-started/overview (\"single stream, 16 kHz PCM\")",
+    "created_utc": "2026-11-22",
+    "evidence": "docs text: \"audio.audioPcm: Uint8Array - PCM 16 kHz, signed 16-bit little-endian, mono\"; \"Format on both sources\" (glasses and phone). Chunk size/cadence not stated.",
+    "verified_by": null,
+    "notes": "Documentation claim only; not observed on device or simulator."
+  }
+}

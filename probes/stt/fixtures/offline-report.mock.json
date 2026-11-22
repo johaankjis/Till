@@ -1,0 +1,143 @@
+{
+  "LABEL": "MOCK/OFFLINE RUN — NOT DEEPGRAM PERFORMANCE",
+  "generated_utc": "2026-11-22T06:34:24.276Z",
+  "node": "v24.22.2",
+  "manifest": {
+    "manifest_version": 1,
+    "encoding": "pcm_s16le",
+    "container": "none",
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "sample_width_bits": 16,
+    "byte_order": "little",
+    "frame_duration_ms": 20,
+    "frame_bytes": 640,
+    "frame_size_observed": null,
+    "conversion": {
+      "applied": false,
+      "steps": []
+    },
+    "status": "candidate",
+    "provenance": {
+      "kind": "simulated",
+      "source": "probes/stt/src/synth-audio.mjs (synthetic tones; not speech)",
+      "created_utc": null,
+      "evidence": "Format chosen to match the DOCUMENTED Even Hub claim (see docClaimManifest); frame size is OUR choice (Deepgram recommends 20-100 ms buffers), not an observed G2 frame size.",
+      "verified_by": null,
+      "notes": "Candidate only. Says nothing about what the G2 actually delivers. Assignment A determines the actual G2 format."
+    }
+  },
+  "ground_truth": {
+    "speech_start_ms": 500,
+    "speech_end_ms": 1700,
+    "total_ms": 3200
+  },
+  "raw_client": {
+    "report": {
+      "service": "mock-server",
+      "valid_as_deepgram_performance": false,
+      "pace_factor": 1,
+      "realtime_paced": true,
+      "audio": {
+        "start_wall_ms": 0,
+        "end_wall_ms": 3179.381659,
+        "total_s": 3.2
+      },
+      "handshake_ms": 13.176636000000002,
+      "first_interim_wall_ms": 574.4234160000001,
+      "first_interim_audio_sent_s": 0.58,
+      "first_final_wall_ms": 1930.817275,
+      "first_final_audio_sent_s": 1.94,
+      "first_speech_final_wall_ms": 1930.817275,
+      "transcript_lag_ms": {
+        "comparable_across_runs": false,
+        "method": "audio_submitted - (Results.start+Results.duration), interim only",
+        "n": 5,
+        "p50": 20,
+        "p95": 20,
+        "max": 20
+      },
+      "pacing_drift_ms_max": 0,
+      "finalize": {
+        "sent_ms": null,
+        "ack_ms": null
+      },
+      "close": {
+        "close_stream_sent_ms": 3179.618023,
+        "metadata_ms": 3211.49976,
+        "close_ms": 3254.128298
+      },
+      "errors": [],
+      "relative_to_ground_truth": {
+        "speech_start_s": 0.5,
+        "speech_end_s": 1.7,
+        "first_interim_audio_s_after_speech_start": 0.08,
+        "first_final_audio_s_after_speech_end": 0.24,
+        "first_final_wall_ms_after_speech_end": 231,
+        "note": "ground truth exists only for simulated clips; wall-based value requires pace_factor=1"
+      },
+      "WARNING": "MOCK SERVER TIMINGS VALIDATE INSTRUMENTATION ONLY. They are not Deepgram performance and must not be quoted as such."
+    },
+    "close": {
+      "code": 1000,
+      "reason": "CloseStream"
+    },
+    "sent": {
+      "frames": 160,
+      "bytes": 102400,
+      "audio_s": 3.2
+    },
+    "url_params": {
+      "model": "nova-3",
+      "language": "en-US",
+      "encoding": "linear16",
+      "sample_rate": "16000",
+      "channels": "1",
+      "interim_results": "true",
+      "vad_events": "true",
+      "utterance_end_ms": "1000",
+      "endpointing": "300"
+    },
+    "event_order": [
+      "SpeechStarted",
+      "Results",
+      "Results",
+      "Results",
+      "Results",
+      "Results",
+      "Results",
+      "UtteranceEnd",
+      "Metadata"
+    ]
+  },
+  "sdk_wire_check": {
+    "sdk": "@deepgram/sdk@5.20.0",
+    "types": [
+      "Results:interim",
+      "Results:interim",
+      "Results:interim",
+      "Results:interim",
+      "Results:interim",
+      "Results:final",
+      "Results:final:from_finalize",
+      "Metadata"
+    ],
+    "errors": [],
+    "close": 1000,
+    "server_saw": {
+      "path": "/v1/listen",
+      "query": {
+        "model": "nova-3",
+        "language": "en-US",
+        "encoding": "linear16",
+        "sample_rate": "16000",
+        "channels": "1",
+        "interim_results": "true",
+        "endpointing": "300"
+      },
+      "auth_scheme": "Token",
+      "has_auth": true,
+      "protocols": null
+    }
+  }
+}
