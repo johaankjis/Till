@@ -1,6 +1,6 @@
 # 4. Setup readiness and future procedure
 
-Documentation-only milestone: commands below describe future implementation setup and cannot run against the current docs-only tree. Do not infer that tooling, accounts, credentials or packages have been installed/verified.
+Commands below describe future production setup and require manifests not supplied by Milestone 0. Milestone 1 probe directories have their own run instructions and [evidence report](14-integration-validation.md); they do not implement this backend setup. Do not infer that accounts, credentials or production dependencies have been verified from a probe build.
 
 ## Baseline and event gate
 

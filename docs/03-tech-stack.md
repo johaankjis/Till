@@ -37,4 +37,4 @@ docs/references/env.example
 README.md               # judge setup and pre-hackathon disclosure
 ```
 
-No application directories or dependency manifests are created by this documentation milestone. Full-code and financial contracts are defined in [architecture](02-architecture.md), [payments](05-payment-flow.md) and [API](08-api-reference.md).
+Milestone 0 created no application directories or dependency manifests. Milestone 1 introduces isolated probes only; their evidence and implementation boundaries are tracked in the [integration report](14-integration-validation.md). Full-code and financial contracts are defined in [architecture](02-architecture.md), [payments](05-payment-flow.md) and [API](08-api-reference.md).

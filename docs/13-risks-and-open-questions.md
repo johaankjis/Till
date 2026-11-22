@@ -2,6 +2,8 @@
 
 No external capability is confirmed merely because it appears in planning notes or a link. Record source URL, date, observed result and fallback when resolving each task. No automatic provider/model substitutions.
 
+Milestone 1 evidence is tracked in the [integration report](14-integration-validation.md). TON anonymous testnet access, a generic-comment incoming fixture and a two-page continuity window have live evidence; a real Till-coded payment, target-wallet acceptance and durable restart recovery remain unverified. Read each task below at its stated scope rather than treating one probe success as completion of the full integration.
+
 ## Organizer verification (before committing to demo rails)
 
 - [ ] Obtain actual DoraHacks and Luma URLs. Confirm 2026 dates, deadline, track app list, judging weights, prizes, team/submission rules and pre-event preparation rules.

@@ -14,6 +14,8 @@ Authoritative contracts: [schema/state machine](02-architecture.md), [payment co
 
 External claims in these notes are verification tasks until supported by primary-source or integration evidence; see [open tasks](13-risks-and-open-questions.md).
 
+Milestone 1 adds isolated integration probes. Verified observations and remaining manual/credential gates are tracked in the [integration evidence report](14-integration-validation.md); mock results never establish live service performance.
+
 ## Read in this order
 
 | # | Doc | What it covers |
@@ -31,6 +33,7 @@ External claims in these notes are verification tasks until supported by primary
 | 11 | [Judging strategy](11-judging-strategy.md) | How each judging criterion is earned |
 | 12 | [Submission checklist](12-submission-checklist.md) | Everything DoraHacks needs |
 | 13 | [Risks and open questions](13-risks-and-open-questions.md) | What could break and what to verify first |
+| 14 | [Integration evidence](14-integration-validation.md) | Probe provenance, actual tests and unresolved gates |
 
 ## References
 

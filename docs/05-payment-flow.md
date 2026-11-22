@@ -52,7 +52,9 @@ Deadline is creation + 600 seconds; top-ups do not extend it. Cancellation targe
 
 Initial provisioning captures and persists the current account head before enabling charges; historical pre-provisioning transfers are outside the ledger. For an empty account persist a checkpoint row with both hash and logical time null; absence of a row means provisioning is incomplete. Catch-up from this empty boundary must verify history back to the account's beginning. On restart, catch up from the stored boundary; never replace it with the latest head. If history is unavailable or continuity cannot be established, expose a watcher error and stop new charges until recovery. No time-window shortcut or silent skipping.
 
-The concrete v3 endpoint, pagination and success fields must be fixture-verified on Day 1. Candidate: `/api/v3/transactions?account=<address>&limit=20&sort=desc` with `X-API-Key`. Verify logical-time/hash continuity; if v3 cannot establish it, use a verified v2 account-history adapter. Do not invent response fields.
+The concrete v3 endpoint, pagination and success fields require fixture evidence. The probe uses `/api/v3/transactions?account=<address>&limit=20&sort=desc` anonymously; `X-API-Key` is an optional future authenticated path requiring authorized credentials. Verify logical-time/hash continuity; if v3 cannot establish it, use a verified v2 account-history adapter. Do not invent response fields.
+
+Milestone 1 [inspection evidence](../probes/ton/README.md) verified anonymous v3 access, incoming `message_content.decoded.comment`, and a two-page predecessor hash/LT window. Inclusive `end_lt` can target the prior tail's predecessor. A real generic-comment fixture and synthetic Till-code fixture are distinct. These observations do not yet validate production checkpoint recovery or the configured seller wallet's complete acceptance policy; retain the fail-closed contract above.
 
 ## Daily sales and stretch
 
