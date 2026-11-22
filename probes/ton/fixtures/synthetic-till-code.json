@@ -1,0 +1,55 @@
+{
+  "provenance": {
+    "source_url": "https://testnet.toncenter.com/api/v3/doc.json",
+    "retrieval_date": "2026-11-22",
+    "status": "offline/mock-tested",
+    "version": "Swagger 1.2.6",
+    "evidence_method": "constructed Till-code example based on observed v3 field shape",
+    "scope": "synthetic only; fabricated identifiers, chain time, value and comment"
+  },
+  "account": "0:1111111111111111111111111111111111111111111111111111111111111111",
+  "observed_at": "2026-11-22T06:29:39.201251Z",
+  "transaction": {
+    "account": "0:1111111111111111111111111111111111111111111111111111111111111111",
+    "hash": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+    "lt": "9007199254740993",
+    "now": 0,
+    "prev_trans_hash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "prev_trans_lt": "0",
+    "description": {
+      "type": "ord",
+      "aborted": false,
+      "destroyed": false,
+      "credit_ph": {
+        "credit": "500000000"
+      },
+      "compute_ph": {
+        "skipped": false,
+        "success": true
+      },
+      "action": {
+        "success": true,
+        "valid": true,
+        "no_funds": false
+      }
+    },
+    "in_msg": {
+      "source": "0:2222222222222222222222222222222222222222222222222222222222222222",
+      "destination": "0:1111111111111111111111111111111111111111111111111111111111111111",
+      "value": "500000000",
+      "value_extra_currencies": {},
+      "bounce": false,
+      "bounced": false,
+      "opcode": "0x00000000",
+      "message_content": {
+        "decoded": {
+          "@type": "text_comment",
+          "comment": "TILL-7F3K9Q2M6R8X",
+          "type": "text_comment"
+        }
+      }
+    },
+    "finality": "finalized",
+    "emulated": false
+  }
+}
