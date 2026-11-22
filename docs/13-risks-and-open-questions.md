@@ -10,6 +10,8 @@ Even SDK/template inspection and eight mock-transport tests now have evidence; t
 
 Milestone 2 implements the thin flow with a real local backend/client WebSocket and mock chain/Telegram/SDK transport. Current dev tools are upgraded and revalidated; earlier advisory counts refer to the old lock. See [implementation results](16-milestone-2-results.md) for actual coverage and manual gates. Simulation success does not resolve target-wallet compute/action/settlement support or eligibility questions.
 
+M4 adds explicit live testnet configuration/composition, private credential-file/authorization gates, safe readiness reports and recovery/adapter checks. [M4 results](22-milestone-4-results.md) distinguish combined mock/localhost evidence from pending service/device checks. Browser automation is also blocked here by missing Chromium libraries; no screenshots or visual pass are claimed.
+
 ## Organizer verification (before committing to demo rails)
 
 - [ ] Obtain actual DoraHacks and Luma URLs. Confirm 2026 dates, deadline, track app list, judging weights, prizes, team/submission rules and pre-event preparation rules.

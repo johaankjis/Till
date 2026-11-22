@@ -45,6 +45,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 19 | [Milestone 4 contracts](19-milestone-4-contracts.md) | Isolation, configuration and worker ownership |
 | 20 | [Live adapter checks](20-live-adapter-checks.md) | Explicit authorization gates and precise integration checks |
 | 21 | [Live demo setup](21-live-demo-setup.md) | Consolidated operator setup and remaining gates |
+| 22 | [Milestone 4 results](22-milestone-4-results.md) | Worker provenance, combined tests and blocked visual/live gates |
 
 ## References
 

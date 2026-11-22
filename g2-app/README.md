@@ -107,19 +107,23 @@ Running `ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simula
      libglib2.0-0 \
      libasound2
    ```
+   Package names vary by distribution/release (including t64 variants); verify them before approving installation.
    Verify all libraries resolve (`ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simulator | grep "not found"` returns empty). On a headless Linux workstation with desktop libs installed, wrap launch with `xvfb-run -a`.
 
 2. **macOS (Apple Silicon / Intel):**
-   No extra system libraries are required; macOS ships WebKit and CoreAudio natively. Run `npm --prefix g2-app ci --ignore-scripts` so npm resolves the macOS optional simulator binary package.
+   Verify the pinned simulator package supports your macOS release/architecture. WebKit and CoreAudio are supplied by macOS; this platform was not executed here. Run `npm --prefix g2-app ci --ignore-scripts` so npm resolves the macOS optional simulator binary package.
 
 3. **Windows (x64):**
-   Ensure Microsoft Edge WebView2 Runtime is installed (included on Windows 11 and modern Windows 10), then run `npm --prefix g2-app ci --ignore-scripts`.
+   Verify Microsoft Edge WebView2 Runtime is installed and the pinned package supports your Windows release (not tested here), then run `npm --prefix g2-app ci --ignore-scripts`.
 
 4. **Launching the Simulator Against Local Backend + Frontend:**
    ```bash
-   # Terminal 1: local mock backend on 127.0.0.1:8000 (allow Vite origin)
+   # Terminal 1: run from backend/, matching the root runbook database location
+   cd backend
+   .venv/bin/python -m app.cli provision
+   # Enter the privately displayed pairing code in the companion; do not record it
    ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173 \
-     backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+     .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
    # Terminal 2: Vite dev server on 127.0.0.1:5173
    npm --prefix g2-app run dev
@@ -142,3 +146,5 @@ Running `ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simula
 - **Physical G2 testing:** requires Even App >=2.2.10, paired G2 hardware, reachable HTTPS/WSS backend origin, manifest network whitelist, and physical G2 PCM cadence measurement before enabling `verifiedFormatGate` + `liveBackendConfigured`. See [M4 contracts](../docs/19-milestone-4-contracts.md), [M3 contracts](../docs/17-milestone-3-contracts.md), [M2 evidence](../docs/16-milestone-2-results.md), and [historical M1 evidence](../docs/14-integration-validation.md).
 
 Manager integration added `snapshot.voice.live_configured` as the explicit backend microphone capability, independent of simulated payment provenance. It defaults false and does not override the local verified-format/native-hook gates. Both localhost integration flags were run together after integration; see [M3 results](../docs/18-milestone-3-results.md).
+
+M4 manager integration: use [the consolidated setup](../docs/21-live-demo-setup.md) for testnet-demo, independently of SDK preview. [M4 results](../docs/22-milestone-4-results.md) record 56 combined frontend tests and the blocked browser/simulator gates; no visual/device pass is claimed.
