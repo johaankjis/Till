@@ -11,10 +11,9 @@ Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-re
   engine decides whether the state still matches before clearing the pending
   flag. Delivery failures go to ``fail_notification`` with a redacted message
   and stay pending for retry.
-* Engine serialization consumed (engine-owned, reported as an assumption):
-  ``pending_notifications`` dicts must include the customer's current chat id
-  under ``"chat_id"`` so a first send is possible while
-  ``telegram_chat_id``/``telegram_message_id`` are still unset.
+* Engine serialization provides ``telegram_chat_id`` at order creation for
+  the first send as well as later edits. ``chat_id`` is accepted only as a
+  compatibility fallback for standalone adapter test doubles.
 * ``handle_update`` performs the idempotent ``/start s_<seller_id>`` membership
   upsert from the update's numeric IDs only, and only when the payload seller
   id matches the adapter's ``seller_id`` (single-seller MVP; a foreign sticker
@@ -160,8 +159,8 @@ class TelegramHTTPTransport:
     async def edit_message(self, chat_id: int, message_id: int, text: str,
                            reply_markup: dict | None = None) -> dict:
         payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
-        if reply_markup is not None:
-            payload["reply_markup"] = reply_markup
+        # Explicitly clear the original Pay keyboard on terminal receipts.
+        payload["reply_markup"] = reply_markup if reply_markup is not None else {"inline_keyboard": []}
         return await asyncio.to_thread(self._call, "editMessageText", payload)
 
     def _call(self, method: str, payload: dict) -> dict:
@@ -223,13 +222,18 @@ class BotAdapter:
         status = str(order.get("status") or "")
         try:
             amount = payments.parse_nano(order.get("amount_nano"))
-            received = payments.parse_nano(order.get("received_nano"), allow_zero=True)
+            received_text = order.get("received_nano")
+            if not isinstance(received_text, str) or not re.fullmatch(r"[0-9]{1,20}", received_text) or int(received_text) > 2**64 - 1:
+                raise DomainError("received total is invalid")
+            received = int(received_text)
         except DomainError:
             engine.fail_notification(code, "order amount data is invalid")
             return
         remaining = max(amount - received, 0)
         message_id = order.get("telegram_message_id")
-        chat_id = order.get("telegram_chat_id") if message_id is not None else order.get("chat_id")
+        chat_id = order.get("telegram_chat_id")
+        if chat_id is None:
+            chat_id = order.get("chat_id")
         if not _numeric_id(chat_id):
             engine.fail_notification(code, "order has no telegram chat identity")
             return

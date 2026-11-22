@@ -1,6 +1,6 @@
 # 2. Architecture contract
 
-Approved Milestone 0 design; application implementation is pending. One FastAPI process, standard-library SQLite and one locally provisioned demo seller. Multi-seller administration is outside the MVP, but every private operation remains seller-scoped.
+Approved Milestone 0 design. Milestone 2 now implements the hardcoded thin path described in [results](16-milestone-2-results.md): one FastAPI process, standard-library SQLite and one locally provisioned mock demo seller. Multi-seller administration is outside the MVP, and every private operation remains seller-scoped. The full-MVP diagram below includes future STT/parser nodes; Milestone 2 replaces them with an ephemeral server-created hardcoded draft and performs no audio capture/parsing.
 
 ## Components and sequence
 
@@ -27,7 +27,7 @@ flowchart LR
 
 ## SQLite schema contract
 
-This is the approved schema contract; no application migration has been implemented. Enable foreign keys. Store UTC timestamps in a single canonical format. Store nano as signed 64-bit integers; check bounds before insertion and use exact integer accumulation in application logic.
+This is the approved minimal schema contract. [Runtime schema](../backend/app/schema.sql) version 1 implements it with additional integrity checks, indexes and immutability triggers. Foreign keys are enabled. UTC timestamps are stored to whole-second precision. Individual nano values use signed 64-bit integers; aggregate received/sales totals use exact Python integers and JSON decimal strings so overpayment does not overflow SQLite SUM.
 
 ```sql
 CREATE TABLE sellers (

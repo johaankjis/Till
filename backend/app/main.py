@@ -32,15 +32,20 @@ def public_order(engine, code):
 
 class Runtime:
     def __init__(self, database, public_base_url, clock=None):
-        from .telegram import BotAdapter, MockTelegramTransport
-        from .watcher import MockChainClient, Watcher
+        from .telegram import BotAdapter
+        from .watcher import Watcher
+        from .mock_state import PersistentMockChain, PersistentMockTelegram
         self.engine = OrderEngine(database, clock=clock)
-        require_mock_seller(self.engine)
-        self.auth = Auth(self.engine)
-        self.chain = MockChainClient()
-        self.watcher = Watcher(self.engine, self.chain)
-        self.transport = MockTelegramTransport()
-        self.bot = BotAdapter(self.transport, public_base_url)
+        try:
+            require_mock_seller(self.engine)
+            self.auth = Auth(self.engine)
+            self.chain = PersistentMockChain(str(database) + ".mock-chain.json", self.engine.get_seller(1)["wallet_address"])
+            self.watcher = Watcher(self.engine, self.chain, clock=self.engine.now)
+            self.transport = PersistentMockTelegram(str(database) + ".mock-telegram.json")
+            self.bot = BotAdapter(self.transport, public_base_url)
+        except Exception:
+            self.engine.close()
+            raise
         self.public_base_url = public_base_url
         self.clients = {}  # socket -> (seller, token); never logs tokens
         self.operation_lock = asyncio.Lock()
@@ -90,7 +95,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         raise ValueError("Only mock testnet mode is enabled; live integrations require separate verification")
     database = database_path or os.environ.get("DATABASE_PATH", "./till.db")
     base_url = public_base_url or os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
-    origins = tuple(allowed_origins or DEFAULT_ORIGINS)
+    origins = tuple(allowed_origins or [value.strip() for value in os.environ.get("ALLOWED_ORIGINS", ",".join(DEFAULT_ORIGINS)).split(",") if value.strip()])
 
     @asynccontextmanager
     async def lifespan(app):
@@ -181,7 +186,9 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     @app.get("/demo/messages")
     async def messages(request: Request):
         seller_for(request)
-        return {"simulation": True, "messages": app.state.runtime.transport.messages,
+        rows = app.state.runtime.transport.messages
+        messages = [dict(row, chat_id=row.get("chat", {}).get("id")) for row in rows.values()]
+        return {"simulation": True, "messages": messages,
                 "events": app.state.runtime.transport.events}
 
     @app.post("/demo/transactions")
@@ -197,7 +204,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             if order is None:
                 raise HTTPException(404, "Unknown order")
             rt.chain.append_payment(rt.engine.get_seller(seller)["wallet_address"], int(amount), order["code"],
-                                    chain_time=rt.engine.now().isoformat())
+                                    chain_time=int(rt.engine.now().timestamp()))
             await rt.cycle()
             return {"simulation": True, "order": public_order(rt.engine, order["code"])}
 

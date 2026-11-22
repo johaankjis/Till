@@ -2,6 +2,8 @@
 
 One FastAPI process owns HTTP, WebSocket, Telegram integration and a background watcher. Use one persistent SQLite database and one server worker; no distributed queue or multiple Uvicorn workers in MVP.
 
+Milestone 2 implements this process using the hash-locked Python environment and [runbook](../README.md). Speech/AI entries below describe the final MVP plan, not active Milestone 2 integrations. The current app only enables mock testnet mode, imports no STT/parser client and does not read service credentials.
+
 | Layer | Approved choice |
 |---|---|
 | Glasses | TypeScript + Vite + Even Hub SDK; validate official minimal/ASR templates |
@@ -10,7 +12,7 @@ One FastAPI process owns HTTP, WebSocket, Telegram integration and a background 
 | Storage | Standard-library `sqlite3`, foreign keys enabled, one schema initialization script |
 | Speech | Deepgram streaming; explicitly configured optional Whisper fallback |
 | Parser | Anthropic API tool output followed by deterministic validation |
-| Bot | Async `python-telegram-bot`; pin a tested release rather than assuming v21 |
+| Bot | Async adapter with injected mock transport; bounded standard-library HTTPS transport available for future authorized testing |
 | Chain | Read-only toncenter testnet adapter, response/pagination fixture-verified |
 | Checkout | Server-rendered payment page, QR and verified raw wallet links |
 | Public access | One HTTPS/WSS tunnel for local work; one host with persistent disk if needed |
@@ -18,25 +20,27 @@ One FastAPI process owns HTTP, WebSocket, Telegram integration and a background 
 
 No SQLModel, Docker, TON Pay, React checkout, wallet-signing library or automated payer in MVP. Test transfers are signed manually in the customer wallet. Provider account access, SDK package names, model availability, quotas and host storage/WebSocket support are verification tasks.
 
-Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; its Python environment/client remain blocked or untested. See [integration evidence](14-integration-validation.md).
+Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; its Python STT client remains untested (the M2 backend environment is now working). See [integration evidence](14-integration-validation.md).
 
 Even probe pins SDK 0.0.16, CLI 0.2.0 and simulator 0.9.5 from the official scope. Typecheck/build/pack and eight SDK mock-transport tests pass; native simulator startup is blocked by desktop library dependencies. Toolchain dev-dependency advisories require reassessment before production. A successful `.ehpk` build is not a portal/device acceptance test.
 
+Milestone 2 frontend upgrades Vite to 8.3.8 and Vitest to 5.1.1, retaining the SDK/CLI/simulator versions and original probe tests. Node 24.22.2/npm 11.19.1 are tested; Vitest now requires Node `^22.12.0 || ^24.0.0 || >=26.0.0`. The combined harness also pins Node 24 type declarations. Earlier Vite 5 advisory observations remain historical evidence, not the current lockfile state.
+
 ## Reproducibility
 
-- Python 3.11: create environment with `python3 -m venv`; declare direct dependencies in `backend/pyproject.toml` and install a committed `backend/requirements.lock` with exact direct/transitive versions using pip. Document the lock-generation command/tool version when selected; do not hand-invent versions during contract review.
+- Python 3.11: use the uv-seeded local environment in the runbook; direct dependencies are in `backend/pyproject.toml`, exact transitive versions and hashes in `backend/requirements.lock`. Generate with uv 0.13.7 using `uv pip compile backend/pyproject.toml --python backend/.venv/bin/python --generate-hashes -o backend/requirements.lock`; install with pip `--require-hashes`.
 - JavaScript: commit `g2-app/package.json` and `package-lock.json`; use `npm ci`. Pin SDK, simulator and CLI locally and invoke through npm scripts, with no global installs.
-- Record exact validated Python, Node and npm versions in setup documentation and version files after the first compatibility probe. Current preflight Python 3.11.2 / Node 24.22.2 / npm 11.19.1 are observations, not a tested compatibility matrix.
+- Record exact validated Python, Node and npm versions in setup documentation and version files after the first compatibility probe. Python 3.11.2 / Node 24.22.2 / npm 11.19.1 passed the M2 local checks; other combinations remain unverified.
 - Choose and pin only one configured STT path initially; include optional fallback SDK dependencies only when that path is validated.
-- Commit one canonical `docs/references/env.example`, copied to ignored `backend/.env`. Local database and secrets must be ignored before implementation starts.
+- `docs/references/env.example` lists active public environment settings. M2 does not auto-load `.env`; no service credentials are required. Local database, mock sidecars and secrets are ignored.
 - Fresh-clone verification must use locked dependencies and the documented initialization procedure.
 
-## Planned layout (not yet implemented)
+## Implemented M2 layout
 
 ```text
 g2-app/                 # app.json, package.json, package-lock.json, src/
-backend/                # pyproject.toml, requirements.lock, app/, templates/, tests/
-scripts/                # local seller provisioning, schema initialization, pairing/revocation
+backend/                # pyproject.toml, requirements.lock, app/, tests/
+                        # administration: python -m app.cli; HTML renderer in app/payment_page.py
 docs/references/env.example
 README.md               # judge setup and pre-hackathon disclosure
 ```

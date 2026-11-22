@@ -162,3 +162,75 @@ def test_auth_origin_and_mock_endpoint_boundaries(demo):
             ws.receive_json()
     with pytest.raises(ValueError):
         create_app(mode="mainnet")
+
+
+def test_restart_recovers_mock_history_checkpoint_and_existing_message(tmp_path):
+    clock = ManualClock(datetime(2026, 11, 23, 8, tzinfo=timezone.utc))
+    database = tmp_path / "restart.db"
+    with OrderEngine(database, clock=clock) as engine:
+        provision_mock(engine)
+        code = Auth(engine).issue_pairing_code()
+    with TestClient(create_app(database_path=str(database), clock=clock, poll_interval=3600)) as client:
+        token = client.post("/pair", json={"pairing_code": code}).json()["session_token"]
+        with client.websocket_connect("/ws") as ws:
+            authenticate(ws, token)
+            order = confirm(ws, prepare(ws))
+            assert client.post("/demo/transactions", headers=headers(token), json={"code": order["code"], "amount_nano": "200000000"}).status_code == 200
+            before = client.get("/demo/messages", headers=headers(token)).json()["messages"]
+            assert len(before) == 1
+            message_id = before[0]["message_id"]
+    with TestClient(create_app(database_path=str(database), clock=clock, poll_interval=3600)) as client:
+        with client.websocket_connect("/ws") as ws:
+            state = authenticate(ws, token)
+            assert state["watcher"]["status"] == "healthy"
+            assert state["open_orders"][0]["received_nano"] == "200000000"
+            response = client.post("/demo/transactions", headers=headers(token), json={"code": order["code"], "amount_nano": "300000000"})
+            assert response.status_code == 200 and response.json()["order"]["status"] == "paid"
+            messages = client.get("/demo/messages", headers=headers(token)).json()["messages"]
+            assert len(messages) == 1 and messages[0]["message_id"] == message_id
+            assert "PAID" in messages[0]["text"]
+            rt = client.app.state.runtime
+            assert len(rt.engine.list_payments(1)) == 2
+            checkpoint = rt.engine.get_checkpoint(1)
+            assert checkpoint.tx_lt == rt.chain.history(rt.engine.get_seller(1)["wallet_address"])[-1]["lt"]
+
+
+def test_missing_mock_history_does_not_reset_checkpoint(tmp_path):
+    database = tmp_path / "lost-chain.db"
+    with OrderEngine(database) as engine:
+        provision_mock(engine)
+        code = Auth(engine).issue_pairing_code()
+    with TestClient(create_app(database_path=str(database), poll_interval=3600)) as client:
+        token = client.post("/pair", json={"pairing_code": code}).json()["session_token"]
+        with client.websocket_connect("/ws") as ws:
+            authenticate(ws, token)
+            order = confirm(ws, prepare(ws))
+            client.post("/demo/transactions", headers=headers(token), json={"code": order["code"], "amount_nano": "500000000"})
+            boundary = client.app.state.runtime.engine.get_checkpoint(1)
+    (tmp_path / "lost-chain.db.mock-chain.json").unlink()
+    with TestClient(create_app(database_path=str(database), poll_interval=3600)) as client:
+        with client.websocket_connect("/ws") as ws:
+            snapshot = authenticate(ws, token)
+            assert snapshot["watcher"]["status"] == "error"
+            assert snapshot["recent_terminal_orders"][0]["status"] == "paid"
+            assert client.app.state.runtime.engine.get_checkpoint(1) == boundary
+            ws.send_json({"type": "prepare_charge"})
+            assert ws.receive_json()["type"] == "error"
+
+
+def test_large_received_aggregate_is_rendered_and_acknowledged_exactly(demo):
+    client, rt, token, _ = demo
+    with client.websocket_connect("/ws") as ws:
+        authenticate(ws, token)
+        order = confirm(ws, prepare(ws))
+        for amount in ["1", str(2**63 - 1)]:
+            response = client.post("/demo/transactions", headers=headers(token), json={"code": order["code"], "amount_nano": amount})
+            assert response.status_code == 200
+        result = response.json()["order"]
+        assert result["received_nano"] == str(2**63)
+        assert result["extra_nano"] == str(2**63 - 500_000_000)
+        assert result["status"] == "paid"
+        stored = rt.engine.get_order(order["code"])
+        assert not stored["telegram_sync_pending"] and stored["telegram_error"] is None
+        page = client.get("/pay/" + order["code"])
+        assert page.status_code == 200 and "ton://transfer/" not in page.text

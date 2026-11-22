@@ -43,7 +43,7 @@ npm --prefix g2-app run pack
 | `npm --prefix g2-app ci --ignore-scripts` | Passed (0 vulnerabilities in `npm audit --ignore-scripts`) | `locally-executed` (local lockfile install) |
 | `npm --prefix g2-app run typecheck` | Passed (`tsc --noEmit`) | `locally-executed` |
 | `npm --prefix g2-app run build` | Passed (`dist/` built with Vite 8.3.8) | `locally-executed` |
-| `npm --prefix g2-app test` | Passed (31/31 Vitest tests across 4 files, including all 8 preserved M1 probe tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, real simulator, or G2 hardware) |
+| `npm --prefix g2-app test` | Passed (31 unit/mock tests; one opt-in backend integration test skipped by default, including all 8 preserved M1 probe tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, real simulator, or G2 hardware) |
 | `npm --prefix g2-app run pack` | Passed (`evenhub pack app.json dist`, `min_app_version 2.2.10`, 0 warnings) | `locally-executed` |
 | `npm --prefix g2-app run simulate` | **Blocked** on headless Linux (`libgdk-3.so.0` and 10 other GTK3/WebKit2GTK-4.1/ALSA shared libraries missing) | `blocked` |
 
@@ -55,63 +55,18 @@ npm --prefix g2-app run pack
 
 ---
 
-## Desktop Simulator Verification Procedure (For Manager / Desktop Host)
+## Integrated flow verification and device gates
 
-### Prerequisites
-- macOS, Windows, or Linux desktop host with GTK3, WebKit2GTK 4.1, and ALSA installed (plus a display server or `xvfb-run` on Linux).
-- Node 24.22.2/npm 11.19.1 is the tested pair. Other runtimes must satisfy all pinned package engines, including CLI `^20.17.0 || ^22.13.0 || >=23.5.0`; they are not validated by this run.
+Follow the [root runbook](../README.md) to provision the backend and run the browser preview. `TILL_RUN_INTEGRATION=1 npm --prefix g2-app test` adds a real localhost HTTP/WebSocket integration test; the default suite runs 31 tests and skips that one. Chain, Telegram and native SDK transport remain simulated.
 
-### Steps
-1. Install locked dependencies:
-   ```bash
-   npm --prefix g2-app ci
-   ```
-2. Terminal 1 — start Vite dev server (binds `0.0.0.0:5173`):
-   ```bash
-   npm --prefix g2-app run dev
-   ```
-3. Terminal 2 — launch the locally pinned simulator (optionally with `--automation-port 9898` for scripted input & framebuffer capture):
-   ```bash
-   ./g2-app/node_modules/.bin/evenhub-simulator http://localhost:5173 --automation-port 9898
-   ```
-4. Verify display and touch inputs (manually or via the simulator HTTP API on `http://127.0.0.1:9898`):
-   - `GET /api/ping` returns `pong`.
-   - `GET /api/screenshot/glasses` shows the `576×288` initial probe text (`Taps: 0 | Scrolls: 0 | Page 1/3`).
-   - `POST /api/input` with `{"action":"click"}` increments `Taps: 1`.
-   - `POST /api/input` with `{"action":"down"}` advances to Page 2 (`Glyph probe`) — inspect the PNG screenshot to confirm whether `·` and `…` render cleanly or show LVGL placeholder glyphs.
-   - `POST /api/input` with `{"action":"double_click"}` invokes `shutDownPageContainer(1)` (verify via `GET /api/console`).
-   - Audio input listing check (simulator host mic only — **never** treat as G2 hardware mic proof):
-     ```bash
-     ./g2-app/node_modules/.bin/evenhub-simulator --list-audio-input-devices
-     ```
+For a desktop simulator, start the backend and Vite on their default loopback addresses, then run:
 
----
+```sh
+./g2-app/node_modules/.bin/evenhub-simulator http://localhost:5173 --automation-port 9898
+```
 
-## Physical G2 Hardware Sideloading Procedure (Manual Device Step)
+Pair using the CLI-issued code and validate IDLE → CONFIRM → WAITING. Use the authenticated demo API to simulate payment and verify PAID, navigation and reconnect. Validate single-tap, scroll and native double-tap exit. The current entry point is the M2 charge client; old M1 `Taps`/`Glyph probe` screens are preserved as source/tests in `src/probe.ts`, not selected by the application entry point. Simulator execution remains blocked on this container's missing desktop libraries.
 
-### Prerequisites
-- Even Realities G2 glasses paired to a smartphone running **Even App `>= 2.2.10`** (required by SDK `0.0.16`).
-- Developer mode enabled in the Even companion app.
-- Phone and development machine on the same LAN (or reachable via an HTTPS/WSS tunnel).
+Physical G2 testing needs Even App >=2.2.10, a paired device, a reachable backend HTTPS/WSS origin, an explicit frontend LAN binding (`npm --prefix g2-app run dev -- --host 0.0.0.0`) and the appropriate nonempty manifest network whitelist. The current manifest is for the local probe/preview; successful packaging does not validate companion network access. Never use the phone's loopback as the development host. Generate a local sideload QR only after configuring those public origins. No login, upload, Beta install or physical device action was performed.
 
-### Steps
-1. Start the Vite dev server on your LAN host:
-   ```bash
-   npm --prefix g2-app run dev
-   ```
-2. Generate a sideload QR code using the locally pinned CLI (no global install):
-   ```bash
-   ./g2-app/node_modules/.bin/evenhub qr --url http://<YOUR_LAN_IP>:5173
-   ```
-3. Scan the QR code inside the Even Hub companion app on the phone paired to the G2 glasses.
-4. On the glasses:
-   - Confirm initial 576×288 text render and check companion WebView status mirror.
-   - Single-tap temple → verify `Taps` increments.
-   - Scroll up/down → verify page cycling and visually inspect Page 2 glyphs (`·`, `…`, `->`).
-   - Double-tap temple → verify exit flow (note: the OS exit-confirmation dialog for `shutDownPageContainer(1)` only renders on real Beta/portal installs, not always in dev QR mode per official docs).
-5. **Hardware audio frame measurement (follow-up before Milestone 2 voice integration):**
-   - Only when ready to test live G2 mic capture on physical hardware: temporarily add `{ "name": "g2-microphone", "desc": "Probe G2 microphone frame size." }` to `app.json`, call `bridge.audioControl(true, AudioInputSource.Glasses)` after startup page creation, observe `audio.framesReceived`, `minByteLength`, `maxByteLength`, `lastSource`, `lastDirection`, and `lastSpeakerRole` in the companion mirror, and record the measured values in `audio-handoff-manifest.json`.
-6. **Beta / Portal packaging (requires Even Realities developer account — manual login):**
-   - Run `./g2-app/node_modules/.bin/evenhub login` interactively on a developer workstation, pack with `npm --prefix g2-app run pack`, and review portal creation/upload/Beta steps only after a real `24×24` compliant icon and final `package_id` are chosen. Login, upload and promotion are outside Milestone 1 and require separate authorization; no such action has been performed.
-
-The current companion mirror shows frame count and last byte length only. Min/max/source/direction/speaker-role fields exist in controller state but are not rendered, and cadence timestamps are not collected. A separately authorized mic-enabled follow-up must expose/capture those statistics before claiming a verified hardware manifest; these instructions do not claim that the current scaffold already measures them.
+Verify optical text readability, BLE pacing, pairing/reconnect and phone-lock lifecycle on device. Root double-tap must invoke OS exit without cancelling persisted orders. Context-menu/long-press bindings stay deferred. Hardware microphone capture, cadence measurement and STT are separate future work; M2 has no microphone permission or voice pipeline. Portal package identity, compliant icon and Beta/native exit-dialog validation remain manual gates. See [M2 evidence](../docs/16-milestone-2-results.md) and [historical M1 evidence](../docs/14-integration-validation.md).

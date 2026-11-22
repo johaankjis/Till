@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from html import escape
 import io
 import json
+import re
 from urllib.parse import urlsplit
 
 from app import payments
@@ -110,7 +111,10 @@ def render_payment_page(order: dict, seller: dict, public_base_url: str,
     if status not in _STATUSES:
         raise DomainError("order status is unknown")
     amount = payments.parse_nano(order.get("amount_nano"))
-    received = payments.parse_nano(order.get("received_nano"), allow_zero=True)
+    received_text = order.get("received_nano")
+    if not isinstance(received_text, str) or not re.fullmatch(r"[0-9]{1,20}", received_text) or int(received_text) > 2**64 - 1:
+        raise DomainError("received total is invalid")
+    received = int(received_text)
     expires_at = _parse_rfc3339(order.get("expires_at"), "expires_at")
 
     seller_name = seller.get("display_name")
@@ -203,6 +207,7 @@ def render_payment_page(order: dict, seller: dict, public_base_url: str,
 (function () {{
   "use strict";
   var endpoint = {_js_string(base + "/orders/" + code)};
+  var initialRemaining = {_js_string(str(remaining))};
   var pay = document.getElementById("pay");
   function gram(value) {{
     value = String(value || "0");
@@ -227,6 +232,9 @@ def render_payment_page(order: dict, seller: dict, public_base_url: str,
         set("extra", gram(data.extra_nano) + " GRAM");
         if (status === "paid" || status === "expired" || status === "cancelled") {{
           if (pay) {{ pay.remove(); pay = null; }}
+        }} else if (pay && String(data.remaining_nano) !== initialRemaining) {{
+          // Refresh server-rendered links/QR as well as displayed amounts.
+          window.location.reload();
         }}
       }})
       .catch(function () {{ /* keep the page usable when polling fails */ }});

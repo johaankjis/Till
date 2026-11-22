@@ -158,12 +158,12 @@ def payment_links(address: str, amount_nano: int, code: str) -> dict:
     }
 
 
-def _chain_uint(value: object, *, allow_zero: bool = False) -> int:
+def _chain_uint(value: object, *, allow_zero: bool = False, maximum: int = NANO_MAX) -> int:
     """Strictly parse a decimal-string field from chain data (no bools/floats)."""
     if not isinstance(value, str) or not _DECIMAL.fullmatch(value):
         raise _RecordError("expected a decimal string")
     number = int(value)
-    if number > NANO_MAX:
+    if number > maximum:
         raise _RecordError("value exceeds the 64-bit bound")
     if number == 0 and not allow_zero:
         raise _RecordError("value must be positive")
@@ -241,7 +241,7 @@ def _normalize_record(
         raise _RecordError("record reports a different account")
 
     tx_hash = _hash_hex(tx.get("hash"))
-    tx_lt = str(_chain_uint(tx.get("lt"), allow_zero=True))
+    tx_lt = str(_chain_uint(tx.get("lt"), allow_zero=True, maximum=2**64 - 1))
 
     description = tx.get("description")
     if not isinstance(description, dict):
@@ -314,11 +314,15 @@ def _normalize_record(
     if isinstance(now, bool) or not isinstance(now, int):
         raise _RecordError("chain time missing or malformed")
 
+    try:
+        chain_time = _rfc3339(now)
+    except (ValueError, OverflowError, OSError):
+        raise _RecordError("chain time is outside the supported timestamp range") from None
     observation = PaymentObservation(
         receiving_account=canonical,
         tx_hash=tx_hash,
         tx_lt=tx_lt,
-        chain_time=_rfc3339(now),
+        chain_time=chain_time,
         amount_nano=amount,
         comment=comment,
         network="testnet",

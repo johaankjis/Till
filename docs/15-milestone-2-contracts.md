@@ -10,7 +10,7 @@ Milestone 2 starts from clean `6202ede12a48e6452f7b3b81b810e9b85e4a8ab4`, on int
 - Antigravity `antigravity / gemini-4-neon`: `g2-app/` frontend and its tests. Preserve existing probe APIs/tests; no production voice/menu bindings. Explicit browser preview uses a mock SDK transport, not a device claim.
 - Codex manager: all other files, contracts, Python environment/locks, auth/session/pairing, FastAPI HTTP/WebSocket composition, mock demo endpoints, integration tests, shared docs and local integration commits. No delegated Codex worker, Fable, additional workers, push, deployment, signing or mainnet.
 
-Workers use T3-created isolated worktrees. Only the manager changes shared interfaces. Python prerequisite is project-local `uv venv --seed` with installed `/usr/bin/python3` and no managed interpreter/system packages. `uv` resolves the missing-ensurepip problem without changing system Python. Lock dependencies with `uv pip compile backend/pyproject.toml -o backend/requirements.lock`; install into the isolated interpreter. Never commit its venv or credentials.
+Workers use T3-created isolated worktrees. Only the manager changes shared interfaces. Python prerequisite is project-local `uv venv --seed` with installed `/usr/bin/python3` and no managed interpreter/system packages. `uv` resolves the missing-ensurepip problem without changing system Python. Lock dependencies with `uv pip compile backend/pyproject.toml --python backend/.venv/bin/python --generate-hashes -o backend/requirements.lock`; install into the isolated interpreter. Never commit its venv or credentials.
 
 ## Engine contract (synchronous, thread-safe)
 
@@ -66,3 +66,12 @@ Retain `/ws` first-frame authentication (`authenticate` token within five second
 - Manager mock provision uses canonical `0:` + 64 `1` digits as a synthetic unowned receiver, known customer ID/chat ID 1001, seller ID 1, and explicit empty checkpoint. Payment details may be rendered for verification but must say SIMULATION / do not send funds. Never represent a public stranger's wallet as Till-owned.
 
 Manager implements local CLI provision/pairing (hash-only DB storage, generated code displayed only by explicit local command), FastAPI composition, single-process polling/notification/broadcast and combined WebSocket/adapter/engine tests. No existing secrets are read. Live Telegram/wallet/device behavior remains unverified at final handback.
+
+## Integrated runtime clarifications
+
+- First-send Telegram identity comes from the engine's `telegram_chat_id`; `chat_id` is only a test-double compatibility fallback. Terminal edits explicitly clear the Pay keyboard.
+- Mock `append_payment` accepts integer Unix seconds for `chain_time`. TON logical times are unsigned 64-bit identifiers, independent of signed 64-bit individual payment limits. Accepted received totals may exceed signed 64-bit and are serialized exactly.
+- Mock chain history and mock Telegram message state persist in adjacent `.mock-chain.json` and `.mock-telegram.json` sidecars. Preserve these alongside SQLite. History is persisted before applying a watcher checkpoint; missing history cannot reset an existing checkpoint. These are fabricated demo records, never live evidence.
+- The local composition enables mock mode only, uses a 0.5-second poll interval, 600-second order TTL and hardcoded 500000000-nano charge. The environment example lists consumed settings; proposed voice/service credentials are inactive.
+- Payment-page polling reloads server-rendered links and QR when an active remainder changes. Already terminal pages expose no Pay action.
+- See [implementation evidence and manual gates](16-milestone-2-results.md).

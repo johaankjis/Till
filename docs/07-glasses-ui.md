@@ -2,6 +2,8 @@
 
 Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. Aim for three short lines, about 28 characters each. Use ASCII fallbacks if necessary.
 
+Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. IDLE prepares a hardcoded 0.5-GRAM draft instead of listening; the LISTENING/menu designs below remain future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
+
 ## Screens (0.5 GRAM example)
 
 ```text

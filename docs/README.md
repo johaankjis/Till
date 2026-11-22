@@ -16,6 +16,8 @@ External claims in these notes are verification tasks until supported by primary
 
 Milestone 1 adds isolated integration probes. Verified observations and remaining manual/credential gates are tracked in the [integration evidence report](14-integration-validation.md); mock results never establish live service performance.
 
+Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebSocket, SQLite and explicitly simulated chain/Telegram/SDK transport. [Run instructions](../README.md) and [implementation evidence](16-milestone-2-results.md) distinguish this from live service/device verification. Voice parsing and contextual-menu bindings remain deferred.
+
 ## Read in this order
 
 | # | Doc | What it covers |
@@ -34,6 +36,8 @@ Milestone 1 adds isolated integration probes. Verified observations and remainin
 | 12 | [Submission checklist](12-submission-checklist.md) | Everything DoraHacks needs |
 | 13 | [Risks and open questions](13-risks-and-open-questions.md) | What could break and what to verify first |
 | 14 | [Integration evidence](14-integration-validation.md) | Probe provenance, actual tests and unresolved gates |
+| 15 | [Milestone 2 contracts](15-milestone-2-contracts.md) | Worker ownership and shared implementation interfaces |
+| 16 | [Milestone 2 results](16-milestone-2-results.md) | Integrated thin flow, worker provenance, tests and runbook |
 
 ## References
 

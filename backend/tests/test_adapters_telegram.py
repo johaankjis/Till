@@ -126,7 +126,7 @@ class TestTelegramHTTPTransport:
             "reply_markup": {"inline_keyboard": [[{"text": "Pay", "url": "https://x"}]]},
         }
 
-    def test_edit_message_and_omitted_reply_markup(self):
+    def test_edit_message_explicitly_removes_the_previous_pay_keyboard(self):
         transport = self.make_transport()
         capture = {}
 
@@ -139,7 +139,8 @@ class TestTelegramHTTPTransport:
             urlopen.side_effect = fake_urlopen
             run(transport.edit_message(1001, 77, "updated"))
         assert capture["url"] == f"https://api.telegram.org/bot{TOKEN}/editMessageText"
-        assert capture["data"] == {"chat_id": 1001, "message_id": 77, "text": "updated"}
+        assert capture["data"] == {"chat_id": 1001, "message_id": 77, "text": "updated",
+                                   "reply_markup": {"inline_keyboard": []}}
 
     def test_token_is_never_discovered_from_the_environment(self, monkeypatch):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-token-value")

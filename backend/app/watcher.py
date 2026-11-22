@@ -74,13 +74,13 @@ def _lt(value: object) -> int:
     if isinstance(value, bool):
         raise ValueError("logical time must be a decimal string")
     if isinstance(value, int):
-        if not 0 <= value <= payments.NANO_MAX:
+        if not 0 <= value <= 2**64 - 1:
             raise ValueError("logical time out of bounds")
         return value
     if not isinstance(value, str) or not _DECIMAL.fullmatch(value):
         raise ValueError("logical time must be a decimal string")
     number = int(value)
-    if number > payments.NANO_MAX:
+    if number > 2**64 - 1:
         raise ValueError("logical time out of bounds")
     return number
 

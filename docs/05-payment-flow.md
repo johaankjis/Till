@@ -42,6 +42,8 @@ Deadline is creation + 600 seconds; top-ups do not extend it. Cancellation targe
 
 ## Watcher and recovery
 
+Milestone 2 implements this algorithm in [watcher.py](../backend/app/watcher.py), tested with fabricated/raw fixture history. The application defaults to a durable mock chain and performs no toncenter requests; its short local polling interval is not a recommended live API rate. Real target-wallet settlement behavior remains gated as recorded in [results](16-milestone-2-results.md).
+
 1. Poll the configured testnet receiving account every 2.5 seconds during an active demo session, even with no open orders. The watcher is an in-process service, independent of glasses connectivity.
 2. Capture a chain head and page backward to the durable previous checkpoint, verifying account-chain continuity. The latest 20 transactions alone are insufficient. Process the complete captured batch oldest first.
 3. Validate successful, non-bounced, positive native-coin incoming transfers to the configured canonical account. Chain metadata must prove acceptance; unresolved/unsupported transactions block checkpoint advancement until resolved or verified safe to skip. Do not allocate outgoing messages, failed transactions or token transfers.

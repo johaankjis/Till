@@ -23,7 +23,7 @@ Backend, from `backend/`:
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The explicit provisioning command displays a one-use five-minute pairing code. Keep it private and enter it in the preview; only its hash is stored. To issue another, run `.venv/bin/python -m app.cli pair`. To revoke seller sessions, run `.venv/bin/python -m app.cli revoke`. All commands and the server must use the same `DATABASE_PATH` (default `./till.db` relative to the backend working directory). Preserve this database/code registry and mock history across restarts; never reset a live receiver's checkpoint.
+The explicit provisioning command displays a one-use five-minute pairing code. Keep it private and enter it in the preview; only its hash is stored. To issue another, run `.venv/bin/python -m app.cli pair`. To revoke seller sessions, run `.venv/bin/python -m app.cli revoke`. All commands and the server must use the same `DATABASE_PATH` (default `./till.db` relative to the backend working directory). Preserve this database/code registry and its ignored `.mock-chain.json` / `.mock-telegram.json` sidecars across restarts. These sidecars contain fabricated demo service state, not real chain evidence; missing history with an existing checkpoint blocks new charges instead of resetting it.
 
 Frontend, from repository root:
 
@@ -57,7 +57,15 @@ npm --prefix g2-app run build
 npm --prefix g2-app run pack
 ```
 
-Tests of fabricated transactions, mock Telegram and SDK transport are offline evidence, not live wallet/device acceptance. Native simulator execution remains blocked on this container's GTK/WebKit/ALSA dependencies. See [integration evidence](docs/14-integration-validation.md) and [Milestone 2 contracts](docs/15-milestone-2-contracts.md).
+Run the combined client/server acceptance test (requires the Python venv):
+
+```sh
+TILL_RUN_INTEGRATION=1 npm --prefix g2-app test
+```
+
+This enables the otherwise-skipped test which provisions an isolated temporary database, starts a localhost Uvicorn subprocess, drives the actual G2 client state machine through HTTP/WebSocket, checks partial/top-up PAID and offline settlement hydration, then stops the subprocess. Telegram/chain/SDK hardware remain simulated. Default frontend tests need no running backend.
+
+Tests of fabricated transactions, mock Telegram and SDK transport are offline evidence, not live wallet/device acceptance. Native simulator execution remains blocked on this container's GTK/WebKit/ALSA dependencies. See [Milestone 2 implementation evidence](docs/16-milestone-2-results.md), [earlier integration evidence](docs/14-integration-validation.md) and [shared contracts](docs/15-milestone-2-contracts.md).
 
 ## Architecture and payment rules
 

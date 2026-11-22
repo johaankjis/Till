@@ -125,7 +125,7 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
     await until(() => flow!.getState().screen === 'WAITING', 'second confirmed sale')
     const second = flow.getState().selectedOrderCode!
     expect(second).not.toBe(code)
-    sockets.at(-1)!.close(1012, 'test reconnect')
+    sockets.at(-1)!.close(4000, 'test reconnect')
     await until(() => flow!.getState().screen === 'OFFLINE', 'socket disconnect')
     await submitDemoTransaction(api, session.token, { code: second, amount_nano: '500000000' })
     await until(() => flow!.getState().screen === 'PAID' && flow!.getState().paidView?.order.code === second, 'offline settlement hydration')

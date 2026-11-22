@@ -1,6 +1,8 @@
 # 8. API contract
 
-All nano JSON values are decimal strings. All timestamps are UTC RFC 3339. Examples use a 0.5 GRAM order. These are approved contracts; endpoints have not been implemented.
+All nano JSON values are decimal strings. UTC timestamps use RFC 3339; stored engine timestamps have whole-second precision. Milestone 2 implements `/pair`, `/ws`, `/health`, `/seller/today`, `/orders/{code}`, `/pay/{code}` and authenticated mock-only `/demo/messages` / `/demo/transactions`. `/seller/sticker.png`, live Telegram webhook composition and voice/listen handlers remain planned rather than active routes. See [shared thin-flow contract](15-milestone-2-contracts.md) and [results](16-milestone-2-results.md).
+
+For Milestone 2 send `{type:"prepare_charge"}` rather than audio/listen messages. The server issues the documented `confirm` frame with hardcoded `amount_nano:"500000000"` and customer `alex`; only explicit confirmation creates the order. The server reuses this contract's authentication/snapshot/cancel/discard/total messages. All snapshots and mock endpoint results carry `simulation:true`. Live application mode is disabled; future HTTP transports are constructor-injected and only mock-tested.
 
 ## Authentication
 

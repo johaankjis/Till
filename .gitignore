@@ -10,4 +10,7 @@ __pycache__/
 *.db-shm
 *.db-wal
 *.sqlite*
+*.mock-chain.json
+*.mock-telegram.json
+.till-mock-*.tmp
 .DS_Store
