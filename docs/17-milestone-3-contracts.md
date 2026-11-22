@@ -40,3 +40,10 @@ Existing authentication, snapshots and payment routes unchanged. M2 `prepare_cha
 ## Limits and evidence
 
 Voice amounts max 20 GRAM, checked at parse and confirm. Transcript 500 chars; capture 30 s, 960000 bytes, 64000-byte aligned frames. Audio candidate format 16kHz/s16le/mono; simulated PCM is marked simulated. Preserve probes unchanged. Real device cadence, live Deepgram latency, exact Anthropic API model/account access and optional Whisper dependency/provider support remain verification tasks. Offline latency is instrumentation only, not a vendor-performance result.
+
+## Manager integration clarifications
+
+- Live voice composition is explicit injection into `create_app(voice_parser=..., voice_stt_factory=..., verified_live_voice=True)`. The factory accepts None for native input (no simulation text). Default CLI/Uvicorn composition remains offline; native input is refused by default. Even with live providers configured, selecting offline simulation uses separate deterministic offline adapters and never contacts them.
+- Deepgram `finish()` now requires a final `from_finalize` acknowledgement and waits for its transcript callback to complete before returning. An ordinary final message or elapsed timeout cannot prove the tail was processed; missing acknowledgement fails closed. This conservative policy needs live confirmation.
+- The parser rejects explicit unsupported currencies before sending a Claude request. Offline tokenization rejects unknown symbols instead of dropping them. Amount-only corrected speech cannot create a charge without a current registered username.
+- Backend PCM silence detection uses a candidate amplitude threshold, not hardware-validated VAD. Final client/server build, regression and native validation outcomes are reported separately.

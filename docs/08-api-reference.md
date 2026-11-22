@@ -1,8 +1,8 @@
 # 8. API contract
 
-All nano JSON values are decimal strings. UTC timestamps use RFC 3339; stored engine timestamps have whole-second precision. Milestone 2 implements `/pair`, `/ws`, `/health`, `/seller/today`, `/orders/{code}`, `/pay/{code}` and authenticated mock-only `/demo/messages` / `/demo/transactions`. `/seller/sticker.png`, live Telegram webhook composition and voice/listen handlers remain planned rather than active routes. See [shared thin-flow contract](15-milestone-2-contracts.md) and [results](16-milestone-2-results.md).
+All nano JSON values are decimal strings. UTC timestamps use RFC 3339; stored engine timestamps have whole-second precision. Milestone 2 implements `/pair`, `/ws`, `/health`, `/seller/today`, `/orders/{code}`, `/pay/{code}` and authenticated mock-only `/demo/messages` / `/demo/transactions`. `/seller/sticker.png`, live Telegram webhook composition remain planned rather than active routes. M3 adds authenticated voice/listen handlers over the existing WebSocket. See [shared thin-flow contract](15-milestone-2-contracts.md) and [results](16-milestone-2-results.md).
 
-For Milestone 2 send `{type:"prepare_charge"}` rather than audio/listen messages. The server issues the documented `confirm` frame with hardcoded `amount_nano:"500000000"` and customer `alex`; only explicit confirmation creates the order. The server reuses this contract's authentication/snapshot/cancel/discard/total messages. All snapshots and mock endpoint results carry `simulation:true`. Live application mode is disabled; future HTTP transports are constructor-injected and only mock-tested.
+For Milestone 2 send `{type:"prepare_charge"}` rather than audio/listen messages. The server issues the documented `confirm` frame with hardcoded `amount_nano:"500000000"` and customer `alex`; only explicit confirmation creates the order. The server reuses this contract's authentication/snapshot/cancel/discard/total messages. All snapshots and mock endpoint results carry `simulation:true`. Live payment application mode is disabled. M3 voice providers can be explicitly constructor-injected behind a verification gate; the default remains offline, with no key discovery.
 
 ## Authentication
 
@@ -33,7 +33,7 @@ First frame within five seconds must be `{"type":"authenticate","token":"<sessio
 Client messages:
 
 ```jsonl
-{"type":"listen_start"}
+{"type":"listen_start","simulation":true,"simulation_text":"Twelve gram to at Alex"}
 {"type":"listen_stop"}
 {"type":"confirm","draft_id":"draft-example"}
 {"type":"cancel","code":"TILL-7F3K9Q2M6R8X"}
@@ -43,7 +43,9 @@ Client messages:
 {"type":"request_total"}
 ```
 
-`listen_start` accepts optional `selected_order_code` (full code), capturing the client's current selection as voice-command context; omit it from idle. A parsed cancel intent uses only that captured, authorized selection. Binary audio is accepted only between listen start/stop. Unknown, stale or foreign draft/order IDs are rejected, except an already committed confirmation for this seller returns current state without creating or sending a second order. Confirmation consumes the current validated draft once. Drafts are transient and discarded on disconnect; durable order `draft_id` protects already committed confirmations. Navigation is local and never changes payment allocation. `request_total` returns a snapshot whose `today` field drives the total screen.
+M3 requires explicit `simulation:true` for offline voice or `simulation:false` for a separately configured native session. Audio format is `{encoding:"s16le",sample_rate:16000,channels:1,sample_width_bits:16}`; wait for the server `listening` acknowledgement before sending binary PCM. Frames are nonempty/even and at most 64000 bytes, with a 960000-byte/30-second total cap. Server frames include `listening`, `transcript` (`is_final`, `text`), `processing`, `confirm` and `voice_metrics`; voice events carry a `voice_id`, and transcript/confirm/metrics carry simulation provenance. `listen_stop` finishes once. Errors discard unsafe transient state; disconnected drafts cannot be confirmed on a new connection. M3 voice supports charge proposals only; parsed voice cancel/total and `next_match` remain deferred.
+
+Full-MVP selection design: `listen_start` accepts optional `selected_order_code` (full code), capturing the client's current selection as voice-command context; omit it from idle. A parsed cancel intent uses only that captured, authorized selection. Binary audio is accepted only between listen start/stop. Unknown, stale or foreign draft/order IDs are rejected, except an already committed confirmation for this seller returns current state without creating or sending a second order. Confirmation consumes the current validated draft once. Drafts are transient and discarded on disconnect; durable order `draft_id` protects already committed confirmations. Navigation is local and never changes payment allocation. `request_total` returns a snapshot whose `today` field drives the total screen.
 
 The approved [action menu](07-glasses-ui.md) reuses these commands; no new endpoint is required. A menu request while recording sends `listen_stop` and waits for the parse result before opening the appropriate menu. `discard_draft` invalidates transient capture/parsing/draft state and returns to idle; late parser output from invalidated work must be ignored. It never changes a persisted order. Snapshot/total requests leave unconfirmed drafts intact. Menu cancellation retains the full code captured on entry and requires explicit confirmation; the backend revalidates its current state. OS exit stops local capture/discards transient work and closes the socket when the host exits; it never implicitly cancels payment orders. Hardware input validation is required before implementing the gesture/menu mapping.
 

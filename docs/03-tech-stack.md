@@ -2,7 +2,7 @@
 
 One FastAPI process owns HTTP, WebSocket, Telegram integration and a background watcher. Use one persistent SQLite database and one server worker; no distributed queue or multiple Uvicorn workers in MVP.
 
-Milestone 2 implements this process using the hash-locked Python environment and [runbook](../README.md). Speech/AI entries below describe the final MVP plan, not active Milestone 2 integrations. The current app only enables mock testnet mode, imports no STT/parser client and does not read service credentials.
+Milestone 2 implements this process using the hash-locked Python environment and [runbook](../README.md). Speech/AI entries below describe the final MVP plan, not active Milestone 2 integrations. Payment composition only enables mock testnet mode. M3 adds offline voice and explicit injected Deepgram/Claude transports; defaults read no service credentials.
 
 | Layer | Approved choice |
 |---|---|
@@ -20,7 +20,7 @@ Milestone 2 implements this process using the hash-locked Python environment and
 
 No SQLModel, Docker, TON Pay, React checkout, wallet-signing library or automated payer in MVP. Test transfers are signed manually in the customer wallet. Provider account access, SDK package names, model availability, quotas and host storage/WebSocket support are verification tasks.
 
-Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; its Python STT client remains untested (the M2 backend environment is now working). See [integration evidence](14-integration-validation.md).
+Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; the separate M3 Python STT adapter is mock/loopback tested, with live recognition still unverified. See [integration evidence](14-integration-validation.md).
 
 Even probe pins SDK 0.0.16, CLI 0.2.0 and simulator 0.9.5 from the official scope. Typecheck/build/pack and eight SDK mock-transport tests pass; native simulator startup is blocked by desktop library dependencies. Toolchain dev-dependency advisories require reassessment before production. A successful `.ehpk` build is not a portal/device acceptance test.
 

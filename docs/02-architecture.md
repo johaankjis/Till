@@ -1,6 +1,6 @@
 # 2. Architecture contract
 
-Approved Milestone 0 design. Milestone 2 now implements the hardcoded thin path described in [results](16-milestone-2-results.md): one FastAPI process, standard-library SQLite and one locally provisioned mock demo seller. Multi-seller administration is outside the MVP, and every private operation remains seller-scoped. The full-MVP diagram below includes future STT/parser nodes; Milestone 2 replaces them with an ephemeral server-created hardcoded draft and performs no audio capture/parsing.
+Approved Milestone 0 design. Milestone 2 now implements the hardcoded thin path described in [results](16-milestone-2-results.md): one FastAPI process, standard-library SQLite and one locally provisioned mock demo seller. Multi-seller administration is outside the MVP, and every private operation remains seller-scoped. The full-MVP diagram below includes future STT/parser nodes; Milestone 2 replaces them with a hardcoded draft. M3 adds explicit offline STT/parser orchestration and constructor-injected vendor adapters while preserving that fallback; live provider/device verification remains gated.
 
 ## Components and sequence
 
