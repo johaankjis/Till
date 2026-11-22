@@ -3,42 +3,267 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
-    <title>Till G2 SDK Probe</title>
+    <title>Till G2 — Milestone 2 Charge Flow</title>
     <style>
+      :root {
+        --bg: #181a1b;
+        --panel: #222628;
+        --border: #343a3d;
+        --text: #e7ecea;
+        --muted: #9aa6a1;
+        --lens-bg: #050a05;
+        --lens-fg: #59ff7a;
+        --warn-bg: #3b2a10;
+        --warn-border: #c58a2b;
+        --warn-text: #ffe0a3;
+        --err-bg: #3b1616;
+        --err-border: #c94a4a;
+        --err-text: #ffc2c2;
+        --ok-bg: #12331f;
+        --ok-border: #39a864;
+        --ok-text: #b7f5cd;
+      }
+      * {
+        box-sizing: border-box;
+      }
       html, body {
         margin: 0;
-        height: 100%;
-        background: #232323;
-        color: #E5E5E5;
-        font: 14px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
         touch-action: manipulation;
         -webkit-text-size-adjust: 100%;
         overscroll-behavior: none;
       }
       #app {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 16px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
-        height: 100%;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-        box-sizing: border-box;
-        text-align: center;
+        gap: 14px;
       }
-      #probe-status {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 12px;
-        color: #A7A7A7;
+      .banner {
+        border-radius: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+      .banner.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .banner.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
+      .banner.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card h2 {
+        margin: 0;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      .lens-frame {
+        background: var(--lens-bg);
+        border: 2px solid #204a29;
+        border-radius: 6px;
+        padding: 18px 20px;
+        min-height: 144px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+      .lens-caption {
+        font-size: 11px;
+        color: #6ab57a;
+        margin-bottom: 8px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .lens-text {
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 20px;
+        line-height: 1.45;
+        color: var(--lens-fg);
         white-space: pre-wrap;
-        max-width: 560px;
+        word-break: break-word;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      button {
+        background: #2f3538;
+        color: var(--text);
+        border: 1px solid #4c555a;
+        border-radius: 6px;
+        padding: 8px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: #3b4347;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button.primary {
+        background: #1f5c35;
+        border-color: #39a864;
+      }
+      button.danger {
+        background: #5a2222;
+        border-color: #c94a4a;
+      }
+      input {
+        background: #141718;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font: inherit;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .list-item {
+        background: #191d1f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 12px;
+      }
+      .hidden {
+        display: none !important;
+      }
+      a {
+        color: #8ad6ff;
       }
     </style>
   </head>
   <body>
     <div id="app">
-      <div>Till G2 SDK Probe — waiting for Even Hub bridge…</div>
-      <div id="probe-status"></div>
+      <div id="mode-banner" class="banner warn">Initializing Till G2 frontend...</div>
+      <div id="transport-warning" class="banner warn hidden"></div>
+      <div id="exit-dialog-banner" class="banner warn hidden"></div>
+
+      <section id="preview-lens-card" class="card hidden">
+        <h2>Simulated Lens &amp; SDK Input Controls (?preview=1)</h2>
+        <div class="lens-frame">
+          <div class="lens-caption">Mock Native Transport 576x288 Output (Not Physical Hardware / Not LVGL)</div>
+          <pre id="sim-lens-text" class="lens-text"></pre>
+        </div>
+        <div class="row">
+          <button id="btn-tap" class="primary" type="button">Tap (CLICK_EVENT)</button>
+          <button id="btn-scroll-up" type="button">Scroll Up</button>
+          <button id="btn-scroll-down" type="button">Scroll Down</button>
+          <button id="btn-double-tap" class="danger" type="button">Double-Tap (OS Exit)</button>
+        </div>
+        <div id="sim-meta" class="mono muted"></div>
+      </section>
+
+      <section class="card">
+        <h2>Pairing &amp; Backend Session</h2>
+        <div id="endpoint-info" class="mono muted"></div>
+        <div id="session-status" class="mono"></div>
+        <form id="pair-form" class="row" autocomplete="off">
+          <input
+            id="pair-code-input"
+            type="text"
+            inputmode="numeric"
+            maxlength="6"
+            placeholder="6-digit pairing code"
+            aria-label="6-digit pairing code"
+          />
+          <button id="btn-pair" class="primary" type="submit">Pair</button>
+          <button id="btn-unpair" type="button">Unpair</button>
+          <button id="btn-refresh-snapshot" type="button">Request Snapshot</button>
+        </form>
+        <div id="pair-feedback" class="muted"></div>
+      </section>
+
+      <section class="card">
+        <h2>Authoritative State &amp; Snapshot</h2>
+        <div id="state-summary" class="mono"></div>
+        <div id="companion-lens-mirror" class="list-item mono"></div>
+        <div class="row">
+          <button id="btn-retry-confirm" class="hidden" type="button">Retry Confirm (Same Draft ID)</button>
+          <button id="btn-restore-problems" class="hidden" type="button">Show Locally Dismissed Problems</button>
+        </div>
+        <div id="orders-container" class="list"></div>
+        <div id="terminal-container" class="list"></div>
+        <div id="problems-container" class="list"></div>
+      </section>
+
+      <section id="demo-panel" class="card hidden">
+        <h2>Mock Backend Demo Panel (Simulated Only — No Real Transfers)</h2>
+        <div class="muted">
+          Calls authenticated <code>POST /demo/transactions</code> and <code>GET /demo/messages</code>
+          only when explicitly clicked. No automatic payment timers exist.
+        </div>
+        <form id="demo-tx-form" class="row" autocomplete="off">
+          <input
+            id="demo-code-input"
+            class="mono"
+            type="text"
+            placeholder="Full order code (TILL-...)"
+            aria-label="Full order code"
+          />
+          <input
+            id="demo-amount-input"
+            class="mono"
+            type="text"
+            value="500000000"
+            placeholder="Amount nano (decimal string)"
+            aria-label="Amount in nano"
+          />
+          <button id="btn-demo-pay" class="primary" type="submit">Send Simulated Transfer</button>
+        </form>
+        <div class="row">
+          <button class="demo-preset" data-nano="500000000" type="button">0.5 GRAM (500000000)</button>
+          <button class="demo-preset" data-nano="300000000" type="button">0.3 GRAM Partial (300000000)</button>
+          <button class="demo-preset" data-nano="200000000" type="button">0.2 GRAM Remainder (200000000)</button>
+          <button class="demo-preset" data-nano="600000000" type="button">0.6 GRAM Overpay (600000000)</button>
+          <button id="btn-use-selected-code" type="button">Use Selected Order Code</button>
+        </div>
+        <div id="demo-tx-result" class="mono muted"></div>
+        <div class="row">
+          <button id="btn-demo-messages" type="button">Refresh Mock Telegram Messages</button>
+        </div>
+        <div id="demo-messages-list" class="list"></div>
+      </section>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
