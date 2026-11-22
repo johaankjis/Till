@@ -1,6 +1,6 @@
 # Links and verification sources
 
-Candidate references only: URLs, package names and API capabilities have not been validated in this documentation milestone. Record date/version and evidence when used. Official event and minimal/ASR template URLs remain open tasks.
+References alone do not establish capability. Milestone 1 pinned/inspected the official templates and selected SDK/STT/TON sources; see [evidence levels](../14-integration-validation.md) and probe findings. Record retrieval date/version and actual observation status. Official event URLs remain unresolved.
 
 ## Even Realities / Even Hub
 * Developer portal and docs: https://hub.evenrealities.com/docs/get-started/overview
@@ -39,4 +39,8 @@ Candidate references only: URLs, package names and API capabilities have not bee
 * DoraHacks: TODO obtain official event URL; verify year, rules and submission fields
 * Demo Day RSVP: TODO obtain official Luma URL from verified event page
 
-* Official minimal and ASR starter repositories: TODO obtain from verified Even Hub docs.
+## Pinned official starter templates (Milestone 1)
+
+* Minimal: https://github.com/even-realities/evenhub-templates/tree/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/minimal
+* ASR: https://github.com/even-realities/evenhub-templates/tree/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/asr
+* Portal direct GET returned 403 to the Even worker; indexed QA/background claims still need full-page verification. Template/source inspection does not prove simulator or physical-device behavior.

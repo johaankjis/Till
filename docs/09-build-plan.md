@@ -21,6 +21,8 @@ Initialize contracted schema; locally provision immutable receiver and initial w
 
 ## Day 3 · Wed Nov 25: voice and snapshots
 
+Milestone 1 prerequisite: resolve root double-tap exit versus secondary-action mapping, verify current QA guidance, and complete a supported-desktop simulator run. Do not implement the suspended gesture row from the original plan.
+
 Implement validated decimal-string parsing, required known username, transient draft confirmation and full snapshots. Map actual input events. Verify exact nano, daily Dubai totals and shortened lens references. Fuzzy alternatives are optional.
 
 ## Day 4 · Thu Nov 26: correctness and recovery

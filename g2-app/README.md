@@ -4,6 +4,8 @@ Probe-only scaffold for validating Even Realities G2 SDK (`@evenrealities/even_h
 
 > **Scope notice:** This directory contains **probe code only** (no production payment screens, backend WebSocket client, or STT integration). See [`FINDINGS.md`](./FINDINGS.md) for the full sourced audit and [`audio-handoff-manifest.json`](./audio-handoff-manifest.json) for the cross-probe audio contract.
 
+The adapted starter's MIT notice is preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Provenance & Pinned Toolchain
 
 - **Official template source:** [`even-realities/evenhub-templates/minimal`](https://github.com/even-realities/evenhub-templates/tree/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/minimal) @ commit `8cb01354f5ee914c5fab97d06e6d13b28eeb5815` (retrieved `2026-11-22`).
@@ -29,11 +31,11 @@ npm --prefix g2-app run pack
 
 | Command | Status in This Environment | Evidence Type |
 |---|---|---|
-| `npm --prefix g2-app ci` | Passed | `live-tested` (local lockfile install) |
-| `npm --prefix g2-app run typecheck` | Passed (`tsc --noEmit`) | `live-tested` |
-| `npm --prefix g2-app run build` | Passed (`dist/` built with Vite 5.4.21) | `live-tested` |
+| `npm --prefix g2-app ci` | Passed | `locally-executed` (local lockfile install) |
+| `npm --prefix g2-app run typecheck` | Passed (`tsc --noEmit`) | `locally-executed` |
+| `npm --prefix g2-app run build` | Passed (`dist/` built with Vite 5.4.21) | `locally-executed` |
 | `npm --prefix g2-app test` | Passed (8/8 Vitest tests in `tests/probe.mock-transport.test.ts`) | `offline/mock-tested` (mocked `flutter_inappwebview` transport — **not** real simulator or G2 hardware) |
-| `npm --prefix g2-app run pack` | Passed (`evenhub pack app.json dist`, `min_app_version 2.2.10`, 0 warnings) | `live-tested` |
+| `npm --prefix g2-app run pack` | Passed (`evenhub pack app.json dist`, `min_app_version 2.2.10`, 0 warnings) | `locally-executed` |
 | `npm --prefix g2-app run simulate` | **Blocked** on headless Linux (`libgdk-3.so.0` and 10 other GTK3/WebKit2GTK-4.1/ALSA shared libraries missing) | `blocked` |
 
 ## Clear Distinction: Mock Transport vs. Real Simulator vs. Real Hardware
@@ -48,7 +50,7 @@ npm --prefix g2-app run pack
 
 ### Prerequisites
 - macOS, Windows, or Linux desktop host with GTK3, WebKit2GTK 4.1, and ALSA installed (plus a display server or `xvfb-run` on Linux).
-- Node.js `>=22.13.0` (or `>=23.5.0`) and npm.
+- Node 24.22.2/npm 11.19.1 is the tested pair. Other runtimes must satisfy all pinned package engines, including CLI `^20.17.0 || ^22.13.0 || >=23.5.0`; they are not validated by this run.
 
 ### Steps
 1. Install locked dependencies:
@@ -101,4 +103,6 @@ npm --prefix g2-app run pack
 5. **Hardware audio frame measurement (follow-up before Milestone 2 voice integration):**
    - Only when ready to test live G2 mic capture on physical hardware: temporarily add `{ "name": "g2-microphone", "desc": "Probe G2 microphone frame size." }` to `app.json`, call `bridge.audioControl(true, AudioInputSource.Glasses)` after startup page creation, observe `audio.framesReceived`, `minByteLength`, `maxByteLength`, `lastSource`, `lastDirection`, and `lastSpeakerRole` in the companion mirror, and record the measured values in `audio-handoff-manifest.json`.
 6. **Beta / Portal packaging (requires Even Realities developer account — manual login):**
-   - Run `./g2-app/node_modules/.bin/evenhub login` interactively on a developer workstation, pack with `npm --prefix g2-app run pack`, and follow `evenhub create` / `upload` / `promote --to beta` only once a real `24×24` compliant icon and final `package_id` are chosen.
+   - Run `./g2-app/node_modules/.bin/evenhub login` interactively on a developer workstation, pack with `npm --prefix g2-app run pack`, and review portal creation/upload/Beta steps only after a real `24×24` compliant icon and final `package_id` are chosen. Login, upload and promotion are outside Milestone 1 and require separate authorization; no such action has been performed.
+
+The current companion mirror shows frame count and last byte length only. Min/max/source/direction/speaker-role fields exist in controller state but are not rendered, and cadence timestamps are not collected. A separately authorized mic-enabled follow-up must expose/capture those statistics before claiming a verified hardware manifest; these instructions do not claim that the current scaffold already measures them.

@@ -6,6 +6,8 @@ Milestone 1 evidence is tracked in the [integration report](14-integration-valid
 
 STT protocol/SDK checks now have source and offline/mock evidence, with 25 manager-checked tests. Real Deepgram transcription/latency remains blocked on authorized credentials and a real speech sample. Python venv creation is locally confirmed failing (`ensurepip` missing), so backend dependencies cannot yet be validated. Actual G2 audio provenance/cadence and a production Python streaming client remain open; no fallback model/provider was substituted.
 
+Even SDK/template inspection and eight mock-transport tests now have evidence; typecheck/build/pack pass locally. Native simulator execution is blocked by missing GTK/WebKit/ALSA libraries. Real rendering/touch/audio, glyphs, phone-lock behavior and portal acceptance remain unverified. Root double-tap in the pinned templates means exit, conflicting with our original secondary-action mapping; that production row is suspended pending redesign approval/current QA verification. Review reported development-toolchain advisories before production use.
+
 ## Organizer verification (before committing to demo rails)
 
 - [ ] Obtain actual DoraHacks and Luma URLs. Confirm 2026 dates, deadline, track app list, judging weights, prizes, team/submission rules and pre-event preparation rules.

@@ -20,6 +20,8 @@ No SQLModel, Docker, TON Pay, React checkout, wallet-signing library or automate
 
 Milestone 1 STT probe pins `@deepgram/sdk` 5.20.0 and `ws` 8.23.0 in its own npm lock. These were exercised against a local mock on Node 24.22.2, not against Deepgram. This independent Node harness does not change the Python backend decision; its Python environment/client remain blocked or untested. See [integration evidence](14-integration-validation.md).
 
+Even probe pins SDK 0.0.16, CLI 0.2.0 and simulator 0.9.5 from the official scope. Typecheck/build/pack and eight SDK mock-transport tests pass; native simulator startup is blocked by desktop library dependencies. Toolchain dev-dependency advisories require reassessment before production. A successful `.ehpk` build is not a portal/device acceptance test.
+
 ## Reproducibility
 
 - Python 3.11: create environment with `python3 -m venv`; declare direct dependencies in `backend/pyproject.toml` and install a committed `backend/requirements.lock` with exact direct/transitive versions using pip. Document the lock-generation command/tool version when selected; do not hand-invent versions during contract review.

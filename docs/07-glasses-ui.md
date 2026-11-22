@@ -27,13 +27,16 @@ Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display refere
 
 ## Inputs and selection
 
+**Milestone 1 gate:** pinned official templates use root `DOUBLE_CLICK_EVENT` for `shutDownPageContainer(1)`; this conflicts with the former double-tap row (total/discard/cancel/back). That row is suspended and must not be implemented. Recommended replacement is root double-tap for exit and an explicit secondary-action menu, pending approval and direct QA/device verification. The SDK probe follows the template exit convention. See [evidence](14-integration-validation.md).
+
 | Input | IDLE | LISTENING | CONFIRM | WAITING | PROBLEM |
 |---|---|---|---|---|---|
 | Tap | start listening | stop/parse | confirm draft ID | start listening with selected code | dismiss locally |
-| Double tap | today's total | discard draft | discard draft | cancel selected full code | return to idle |
 | Swipe/scroll | none | none | next name alternative, if enabled | next open order | next problem |
 
 Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting to begin another charge or a voice cancellation with the selected code captured as context. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
+
+The table above specifies unaffected tap/scroll actions only. Gestures for draft discard, total and back remain an explicit design gate; authenticated backend commands are unchanged. Handle protobuf-omitted `CLICK_EVENT = 0` only inside an existing input envelope; audio-only events must never trigger a tap.
 
 ## Offline and recovery
 
