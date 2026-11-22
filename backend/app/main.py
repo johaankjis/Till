@@ -89,7 +89,11 @@ class Runtime:
 
 
 def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_origins=None,
-               poll_interval=0.5, clock=None):
+               poll_interval=0.5, clock=None, voice_parser=None, voice_stt_factory=None,
+               verified_live_voice=False):
+    if type(verified_live_voice) is not bool or (verified_live_voice and
+            (voice_parser is None or voice_stt_factory is None or getattr(voice_parser, "simulation", True) is not False)):
+        raise ValueError("Live voice requires explicit verified capture, STT and parser configuration")
     selected_mode = mode or os.environ.get("TILL_MODE", "mock")
     if selected_mode != "mock" or os.environ.get("TON_NETWORK", "testnet") != "testnet":
         raise ValueError("Only mock testnet mode is enabled; live integrations require separate verification")
@@ -232,7 +236,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 rt.auth.authenticate(token)
                 await asyncio.wait_for(socket.send_json(frame), timeout=2)
 
-            voice = VoiceConnection(rt.engine, seller, voice_send)
+            voice = VoiceConnection(rt.engine, seller, voice_send, parser=voice_parser,
+                                    stt_factory=voice_stt_factory, verified_live_voice=verified_live_voice)
             async with rt.operation_lock:
                 rt.clients[socket] = (seller, token)
                 await socket.send_json(rt.snapshot(seller))
@@ -264,6 +269,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                         kind = data.get("type")
                         if kind == "listen_start":
                             draft = None
+                            await voice.discard()
                             if rt.watcher_status != "healthy":
                                 raise DomainError("Watcher unavailable; charge disabled")
                             try:

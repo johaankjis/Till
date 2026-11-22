@@ -522,12 +522,14 @@ class DeepgramSTTSession:
         self._cancel_task(self._keepalive_task)
         if not await self._send('{"type": "Finalize"}'):
             raise VoiceError(_MSG_SEND_FAILED)
-        # Bounded flush wait: from_finalize acknowledgement, the first final
-        # result after Finalize, or transport closure (docs: the ack is
-        # typical but not guaranteed, so an elapsed bound is not by itself
-        # a provider failure).
-        with suppress(asyncio.TimeoutError):
+        # A normal final result may predate a trailing spoken correction. Only
+        # an explicit finalize acknowledgement confirms the captured tail was
+        # processed. If the provider omits it, fail closed rather than proposing
+        # a potentially truncated charge. Real acknowledgement behavior is a gate.
+        try:
             await asyncio.wait_for(self._flushed.wait(), self._finalize_timeout_s)
+        except asyncio.TimeoutError:
+            self._fail("unconfirmed-flush")
         # The event stream is complete now: stop reading so no transcript
         # event is emitted after finish returns.
         await self._cancel_reader()
@@ -678,21 +680,16 @@ class DeepgramSTTSession:
         transcript = self._extract_transcript(message)
         final = message.get("is_final") is True
         speech_final = message.get("speech_final") is True
-        if message.get("from_finalize") is True:
+        if transcript:
+            await self._on_event(
+                TranscriptEvent(transcript, final, speech_final, False)
+            )
+            stage = "first_final_ms" if final else "first_partial_ms"
+            self._metrics.setdefault(stage, self._clock() - self._started_ms)
+        # Signal AFTER the awaited callback so finish cannot cancel delivery of
+        # the very final event that acknowledges the flush. Empty finals can ack.
+        if self._finalize_sent and final and message.get("from_finalize") is True:
             self._flushed.set()
-        if final and self._finalize_sent:
-            # The first final result after Finalize is the flush itself.
-            self._flushed.set()
-        if not transcript:
-            # Empty transcripts (e.g. a flush of silence) carry no charge
-            # information and are not emitted, matching the official client
-            # examples in the keep-alive and finalize docs.
-            return
-        await self._on_event(
-            TranscriptEvent(transcript, final, speech_final, False)
-        )
-        stage = "first_final_ms" if final else "first_partial_ms"
-        self._metrics.setdefault(stage, self._clock() - self._started_ms)
 
     @staticmethod
     def _extract_transcript(message: dict) -> str:

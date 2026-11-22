@@ -5,6 +5,7 @@ Uses in-process HTTP/WebSocket TestClient and temporary simulated state; no orde
 import json
 from pathlib import Path
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -51,7 +52,8 @@ def main(count=30):
         values = sorted(row[name] for row in measurements)
         aggregate[name] = {'p50_ms': round(statistics.median(values), 3),
                            'p95_ms': round(values[max(0, int(len(values)*0.95 + 0.999)-1)], 3)}
-    print(json.dumps({'simulation': True, 'valid_as_provider_performance': False,
+    implementation_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).resolve().parents[2], text=True).strip()
+    print(json.dumps({'implementation_commit': implementation_commit, 'simulation': True, 'valid_as_provider_performance': False,
                       'transport': 'in-process TestClient HTTP/WebSocket', 'samples': count,
                       'note': 'Scripted transcript and deterministic parser; not Deepgram or Claude latency',
                       'stages': aggregate}, indent=2))

@@ -11,14 +11,23 @@ from .voice_contracts import (AudioFormat, VoiceError, MAX_AUDIO_BYTES,
 
 
 class VoiceConnection:
-    def __init__(self, engine, seller, send, *, parser=None, stt_factory=None):
+    def __init__(self, engine, seller, send, *, parser=None, stt_factory=None, verified_live_voice=False):
         from .charge_parser import OfflineChargeParser
         from .stt import OfflineSTTAdapter
         from .voice import VoiceSession
         self.engine, self.seller, self.send = engine, seller, send
-        self.parser = parser if parser is not None else OfflineChargeParser()
-        self.stt_factory = stt_factory if stt_factory is not None else lambda text: OfflineSTTAdapter(text)
-        self.voice = VoiceSession(self.parser, self.customers)
+        if type(verified_live_voice) is not bool:
+            raise ValueError('Live voice verification gate must be explicit')
+        if verified_live_voice and (parser is None or stt_factory is None or getattr(parser, 'simulation', True) is not False):
+            raise ValueError('Live voice needs explicit STT and non-simulated parser configuration')
+        self.verified_live_voice = verified_live_voice
+        self.simulation = True
+        self.parser = parser
+        self._offline_parser = parser if getattr(parser, 'simulation', False) is True else OfflineChargeParser()
+        self._voice_type = VoiceSession
+        self._offline_stt = OfflineSTTAdapter
+        self.stt_factory = stt_factory
+        self.voice = VoiceSession(self._offline_parser, self.customers)
         self.session = None
         self.task = None
         self.timer = None
@@ -67,13 +76,17 @@ class VoiceConnection:
 
     async def start(self, data):
         await self.discard()
-        # The enabled application is simulation-only. Real providers require explicit
-        # future configuration and measured device evidence, never implicit env access.
-        if data.get('simulation') is not True:
+        # Native capture needs explicit application injection and verified device
+        # format. No environment key discovery or implicit live-mode activation.
+        simulation = data.get('simulation')
+        if type(simulation) is not bool or (not simulation and not self.verified_live_voice):
             raise VoiceError('Live voice is not configured; select offline voice simulation')
-        text = data.get('simulation_text', 'Twelve gram to at Alex')
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TRANSCRIPT_CHARS:
+        self.simulation = simulation
+        text = data.get('simulation_text', 'Twelve gram to at Alex') if simulation else None
+        if simulation and (not isinstance(text, str) or not text.strip() or len(text) > MAX_TRANSCRIPT_CHARS):
             raise VoiceError('Supply a simulated utterance of 1 to 500 characters')
+        if not simulation and 'simulation_text' in data:
+            raise VoiceError('Simulated text cannot be used as native speech')
         fmt_data = data.get('audio_format', {})
         if not isinstance(fmt_data, dict) or set(fmt_data) - {'encoding', 'sample_rate', 'channels', 'sample_width_bits'}:
             raise VoiceError('Unknown audio format')
@@ -82,6 +95,7 @@ class VoiceConnection:
         except TypeError:
             raise VoiceError('Unknown audio format') from None
         self.voice_id = secrets.token_urlsafe(12)
+        self.voice = self._voice_type(self._offline_parser if simulation else self.parser, self.customers)
         self.voice.start(self.voice_id)
         generation = self.generation
         self.started = time.perf_counter()
@@ -92,15 +106,18 @@ class VoiceConnection:
         async def on_event(event):
             if generation != self.generation or self.closed:
                 return
+            if event.simulation is not simulation:
+                raise VoiceError('Transcript source does not match capture mode')
             elapsed = (time.perf_counter() - self.started) * 1000
             self.metrics.setdefault('first_transcript_ms', elapsed)
             if event.final:
                 self.metrics['final_transcript_ms'] = elapsed
             await self.send(self.voice.accept(event))
 
-        self.session = await asyncio.wait_for(self.stt_factory(text).start(fmt, on_event), 5)
+        adapter = self._offline_stt(text) if simulation else self.stt_factory(None)
+        self.session = await asyncio.wait_for(adapter.start(fmt, on_event), 5)
         self.recording = True
-        await self.send({'type': 'listening', 'voice_id': self.voice_id, 'simulation': True})
+        await self.send({'type': 'listening', 'voice_id': self.voice_id, 'simulation': simulation})
 
         async def deadline():
             await asyncio.sleep(MAX_VOICE_SECONDS)
@@ -158,7 +175,7 @@ class VoiceConnection:
                     if isinstance(key, str) and type(value) in (int, float) and value >= 0:
                         self.metrics['stt_' + key] = value
                 await self.send(frame)
-                await self.send({'type': 'voice_metrics', 'voice_id': vid, 'simulation': True, 'metrics': dict(self.metrics)})
+                await self.send({'type': 'voice_metrics', 'voice_id': vid, 'simulation': self.voice.simulation, 'metrics': dict(self.metrics)})
             except asyncio.CancelledError:
                 raise
             except Exception:

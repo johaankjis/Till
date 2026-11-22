@@ -382,25 +382,19 @@ class TestStreamingFlow:
         assert metrics["finalize_ms"] >= 0
         assert "first_final_ms" in metrics
 
-    def test_finish_returns_after_bounded_wait_when_no_ack_comes(self):
+    def test_finish_fails_after_bounded_wait_when_no_ack_comes(self):
         async def scenario():
             recorder = Recorder()
             connection = FakeServerConnection(auto_finalize=False)
-            transport = FakeTransport(connection)
-            adapter = make_adapter(transport)  # finalize_timeout_s = 0.05
-            session = await adapter.start(AudioFormat(), recorder)
+            session = await make_adapter(FakeTransport(connection)).start(AudioFormat(), recorder)
             await session.feed(b"\x00\x01" * 1600)
             started = monotonic()
-            await session.finish()
+            with pytest.raises(VoiceError):
+                await session.finish()
             elapsed = monotonic() - started
             await session.close()
-            return elapsed, session.metrics
-
-        elapsed, metrics = run(scenario())
-        # The acknowledgement is documented as typical, not guaranteed: an
-        # elapsed bound is not by itself a provider failure, but it is bounded.
-        assert 0.0 <= elapsed < 1.0
-        assert metrics["finalize_ms"] >= 0
+            return elapsed
+        assert 0 <= run(scenario()) < 1.0
 
     def test_provider_failure_during_flush_fails_closed(self):
         async def scenario():

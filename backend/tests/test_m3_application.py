@@ -190,6 +190,10 @@ def test_discard_while_listening_and_total_audio_bound(demo):
         frame = struct.pack('<h', 1200) * 32000
         for _ in range(16):
             ws.send_bytes(frame)
-        error = receive_until(ws, lambda row: row['type'] == 'error')
+        for _ in range(20):
+            error = ws.receive_json()
+            if error['type'] == 'error':
+                break
+        assert error['type'] == 'error'
         assert error['stage'] == 'voice'
         assert not rt.engine.snapshot(1)['open_orders']
