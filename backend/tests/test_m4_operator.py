@@ -81,3 +81,34 @@ def test_existing_database_provision_refused_before_service_or_secret_access(tmp
     with patch('app.live.secret_file') as secret, patch.object(ToncenterClient,'fetch_page') as fetch:
         assert main(['provision','--config',str(path),'--authorize-live-services'])==2
         secret.assert_not_called();fetch.assert_not_called()
+
+
+@pytest.mark.parametrize('command',['set-webhook','webhook-info'])
+def test_webhook_admin_gates_before_any_file_or_network(command):
+    with patch('app.live.load_config') as config, patch('app.live.webhook_admin') as admin:
+        assert main([command,'--config','unused'])==2
+        if command=='set-webhook':
+            assert main([command,'--config','unused','--authorize-live-services'])==2
+        config.assert_not_called();admin.assert_not_called()
+
+
+def test_webhook_setup_fixed_host_and_private_summary(tmp_path):
+    from app.live import webhook_admin
+    config=AppConfig.from_env(mapping(tmp_path))
+    class Response:
+        def __init__(self,data):self.data=data
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,bound):return json.dumps(self.data).encode()
+    with patch('app.telegram._telegram_urlopen',return_value=Response({'ok':True,'result':True})) as send:
+        result=webhook_admin(config,'fixture-token',secret='fixture-secret-value-not-live-123456')
+        request=send.call_args.args[0]
+        assert request.full_url=='https://api.telegram.org/botfixture-token/setWebhook'
+        assert json.loads(request.data)['allowed_updates']==['message']
+        assert result['status']=='configured' and 'fixture-secret' not in json.dumps(result)
+    with patch('app.telegram._telegram_urlopen',return_value=Response({'ok':True,'result':{
+        'url':config.public_base_url+'/telegram/webhook','pending_update_count':1,
+        'last_error_message':'fixture-provider-detail-must-not-appear'}})):
+        result=webhook_admin(config,'fixture-token')
+        assert result['url_matches_config'] and result['has_delivery_error']
+        assert 'fixture-provider' not in json.dumps(result)

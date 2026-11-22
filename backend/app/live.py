@@ -3,7 +3,7 @@
 Run `python -m app.live --help`. Credentials are supplied as protected files,
 never command-line values or discovered environment variables. Default ASGI app
 and offline fallback remain credential-free. This module does not sign or send
-wallet transfers, create tunnels, configure Telegram webhooks or install tools.
+wallet transfers, create tunnels or install tools. Webhook registration is a separate explicitly authorized command.
 """
 import argparse
 import json
@@ -78,11 +78,43 @@ def capture_checkpoint(client, receiver):
     return Checkpoint(tx_hash, tx_lt)
 
 
+def webhook_admin(config, token, *, secret=None):
+    """Fixed-host, redirect/proxy-refusing operator check/setup; safe summary only."""
+    import urllib.request
+    from .telegram import _telegram_urlopen
+    method = 'getWebhookInfo' if secret is None else 'setWebhook'
+    url = config.public_base_url.rstrip('/') + '/telegram/webhook'
+    payload = {} if secret is None else {'url': url, 'secret_token': secret, 'allowed_updates': ['message']}
+    request = urllib.request.Request('https://api.telegram.org/bot' + token + '/' + method,
+                                     data=json.dumps(payload).encode(), method='POST',
+                                     headers={'Content-Type': 'application/json'})
+    with _telegram_urlopen(request, timeout=10) as response:
+        raw = response.read(1_000_001)
+    if len(raw) > 1_000_000:
+        raise ValueError('Telegram response exceeds size bound')
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get('ok') is not True:
+        raise ValueError('Telegram setup request was rejected')
+    if secret is not None:
+        if data.get('result') is not True:
+            raise ValueError('Telegram webhook registration was not accepted')
+        return {'status': 'configured', 'scope': 'Webhook registration accepted; actual delivery remains unverified'}
+    info = data.get('result')
+    if not isinstance(info, dict):
+        raise ValueError('Telegram webhook diagnostic is malformed')
+    pending = info.get('pending_update_count')
+    return {'status': 'checked', 'url_matches_config': info.get('url') == url,
+            'pending_update_count': pending if type(pending) is int else None,
+            'has_delivery_error': bool(info.get('last_error_message')),
+            'scope': 'Webhook configuration only; no customer or credential details returned'}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('diagnose', 'provision', 'pair', 'revoke', 'serve'))
+    parser.add_argument('command', choices=('diagnose', 'provision', 'pair', 'revoke', 'serve', 'set-webhook', 'webhook-info'))
     parser.add_argument('--config', required=True, help='Public settings JSON; no secrets')
     parser.add_argument('--authorize-live-services', action='store_true', help='Operator approval for testnet reads and Telegram delivery')
+    parser.add_argument('--authorize-webhook-write', action='store_true')
     parser.add_argument('--telegram-token-file')
     parser.add_argument('--webhook-secret-file')
     parser.add_argument('--toncenter-key-file')
@@ -95,8 +127,11 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args(argv)
     # Gate before reading any file, including public config. Diagnose has no I/O beyond that file.
-    if args.command in ('serve', 'provision') and not args.authorize_live_services:
+    if args.command in ('serve', 'provision', 'set-webhook', 'webhook-info') and not args.authorize_live_services:
         print('BLOCKED: obtain operator approval, then pass --authorize-live-services. No files or services accessed.', file=sys.stderr)
+        return 2
+    if args.command == 'set-webhook' and not args.authorize_webhook_write:
+        print('BLOCKED: webhook registration requires separate --authorize-webhook-write approval; no files accessed.', file=sys.stderr)
         return 2
     if args.enable_live_voice and not (args.authorize_paid_api and args.verified_audio_format and args.claude_model):
         print('BLOCKED: live voice needs paid-API approval, measured audio-format acknowledgement and an explicit API model.', file=sys.stderr)
@@ -105,6 +140,15 @@ def main(argv=None):
         config = load_config(args.config)
         if args.command == 'diagnose':
             print(json.dumps(readiness_report(config), indent=2))
+            return 0
+        if args.command in ('set-webhook', 'webhook-info'):
+            token = secret_file(args.telegram_token_file, 'Telegram bot token')
+            secret = None
+            if args.command == 'set-webhook':
+                secret = secret_file(args.webhook_secret_file, 'Telegram webhook secret')
+                if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', secret):
+                    raise ValueError('Webhook secret must be 32-256 URL-safe characters')
+            print(json.dumps(webhook_admin(config, token, secret=secret)))
             return 0
         from .orders import OrderEngine
         from .auth import Auth

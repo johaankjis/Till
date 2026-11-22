@@ -57,7 +57,18 @@ Store the bot token and a random URL-safe webhook secret (32-256 characters) in 
 - `secret_token`: contents of that webhook secret file (never in a URL)
 - Allowed updates: `message`
 
-Till does **not** register the webhook automatically. Check `getWebhookInfo` and a signed private-chat update after setup. Group/foreign/malformed onboarding is ignored. Only `/start s_1` in a private chat registers current numeric customer/chat identity; a current Telegram username is needed to charge. Ask the test customer to visit `https://t.me/YOUR_BOT?start=s_1` and press Start after the backend is running. Do not seed fabricated chat IDs in a live database.
+Till does **not** register the webhook automatically. After the backend is running in step 5, separately approve webhook registration and run:
+
+```sh
+.venv/bin/python -m app.live set-webhook --config /absolute/path/testnet-public.json \
+  --authorize-live-services --authorize-webhook-write \
+  --telegram-token-file /absolute/private/path/telegram.token \
+  --webhook-secret-file /absolute/private/path/telegram-webhook.secret
+.venv/bin/python -m app.live webhook-info --config /absolute/path/testnet-public.json \
+  --authorize-live-services --telegram-token-file /absolute/private/path/telegram.token
+```
+
+Registration uses the fixed Telegram HTTPS host and safe token/secret file handling, refuses redirects/proxies, and returns only a safe status. `webhook-info` returns URL-match/pending/error indicators without provider details or secret values; it does not prove delivery. Verify a secret-authenticated private-chat update after setup. Group/foreign/malformed onboarding is ignored. Only `/start s_1` in a private chat registers current numeric customer/chat identity; a current Telegram username is needed to charge. Ask the test customer to visit `https://t.me/YOUR_BOT?start=s_1` and press Start after the backend is running. Do not seed fabricated chat IDs in a live database.
 
 ## 5. Start live payments with offline speech fallback
 
