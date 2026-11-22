@@ -1,0 +1,902 @@
+"""Till order engine: orders, immutable payment ledger, lifecycle and notifications.
+
+Implements ``OrderEngine`` exactly as specified in docs/15-milestone-2-contracts.md
+("Engine contract"). Standard library only; no FastAPI or adapter imports. The
+manager wires this engine into the application; it is not a second app layer.
+
+Handoff notes for the manager (contract interpretations, see also final report):
+
+* All writes and reads take one ``threading.RLock`` and run in explicit
+  ``BEGIN IMMEDIATE`` transactions on one ``check_same_thread=False`` connection.
+  ``transaction()`` yields that connection (reentrant; nested use = SAVEPOINT).
+* Timestamps are canonical UTC second precision ``YYYY-MM-DDTHH:MM:SSZ``; the clock
+  reading is truncated to the second. Expiry therefore happens exactly when
+  ``trunc(now) >= expires_at`` which equals ``now >= expires_at``.
+* Ledger ``observed_at`` is the engine's processing time (the time that decides
+  eligibility). An adapter-supplied ``PaymentObservation.observed_at`` is validated
+  (timezone-aware) but not stored.
+* Receiving accounts and seller wallets must already be canonical raw
+  ``workchain:hex`` (``0:``/``-1:`` + 64 hex, case-insensitive, stored lowercase).
+  Friendly-address decoding belongs to ``payments.canonical_address``.
+* ``get_order(code)`` without ``seller_id`` returns the full private dict
+  (username, chat IDs); public endpoints must project the documented minimal fields.
+* ``snapshot`` includes ``simulation`` = seller receiver is the documented synthetic
+  unowned mock receiver (``0:`` + 64 ``1``); the manager adds ``watcher`` and may
+  override ``simulation`` from its own mode flag.
+* ``cancel_order`` on an already terminal (or just-expired) order returns the current
+  order unchanged rather than raising, per the WebSocket "refresh and show result" rule.
+"""
+from __future__ import annotations
+
+import functools
+import re
+import secrets
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, Sequence
+
+from . import db
+from .contracts import Checkpoint, DomainError, PaymentObservation
+
+__all__ = [
+    "OrderEngine",
+    "ManualClock",
+    "CODE_ALPHABET",
+    "SYNTHETIC_RECEIVER",
+    "generate_code",
+    "extract_code",
+    "canonical_raw_address",
+    "display_refs",
+    "redact_error",
+]
+
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+CODE_RANDOM_LENGTH = 12
+CODE_PREFIX = "TILL-"
+CODE_RE = re.compile(r"^TILL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{12}$")
+# A candidate starts with a left-bounded "TILL-"; it is valid only when followed by
+# exactly 12 alphabet characters and a right boundary.
+_CANDIDATE_RE = re.compile(r"(?<![\w-])TILL-")
+_TOKEN_RE = re.compile(r"TILL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{12}(?![\w-])")
+_RAW_ADDRESS_RE = re.compile(r"^(0|-1):[0-9a-fA-F]{64}$")
+_USERNAME_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+_TX_HASH_RE = re.compile(r"^[A-Za-z0-9+/=_-]{1,128}$")
+_DRAFT_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
+
+SYNTHETIC_RECEIVER = "0:" + "1" * 64
+DEFAULT_TTL_SECONDS = 600
+MAX_TTL_SECONDS = 86_400
+CODE_ATTEMPTS = 32
+DISPLAY_SUFFIX = 6
+ELLIPSIS = "…"
+
+ACTIVE = ("pending", "underpaid")
+TERMINAL = ("paid", "expired", "cancelled")
+STATUSES = ACTIVE + TERMINAL
+
+TIMEZONE_NAME = "Asia/Dubai"
+
+
+def _dubai_tz() -> tzinfo:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(TIMEZONE_NAME)
+    except Exception:  # pragma: no cover - tzdata missing; Dubai has had no DST since 1970s
+        return timezone(timedelta(hours=4), TIMEZONE_NAME)
+
+
+DUBAI = _dubai_tz()
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers
+# ---------------------------------------------------------------------------
+
+def _system_clock() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ManualClock:
+    """Deterministic, thread-safe, timezone-aware clock for tests and demos."""
+
+    def __init__(self, start: datetime) -> None:
+        self._lock = threading.Lock()
+        self._now = db.require_aware(start)
+
+    def __call__(self) -> datetime:
+        with self._lock:
+            return self._now
+
+    def now(self) -> datetime:
+        return self()
+
+    def advance(self, seconds: float = 0, **kwargs: float) -> datetime:
+        with self._lock:
+            self._now = self._now + timedelta(seconds=seconds, **kwargs)
+            return self._now
+
+    def set(self, value: datetime) -> None:
+        with self._lock:
+            self._now = db.require_aware(value)
+
+
+def generate_code() -> str:
+    """Cryptographically random permanent order code."""
+    return CODE_PREFIX + "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_RANDOM_LENGTH))
+
+
+def extract_code(comment: str | None) -> str | None:
+    """Return the single complete order code in a comment, else ``None``.
+
+    Whitespace is collapsed and case folded to upper. Exactly one left-bounded
+    ``TILL-`` candidate must exist and it must be a complete, right-bounded code.
+    Multiple candidates (even identical repeats) or malformed candidates are invalid.
+    """
+    if not isinstance(comment, str):
+        return None
+    text = " ".join(comment.split()).upper()
+    candidates = list(_CANDIDATE_RE.finditer(text))
+    if len(candidates) != 1:
+        return None
+    match = _TOKEN_RE.match(text, candidates[0].start())
+    return match.group(0) if match else None
+
+
+def canonical_raw_address(address: object) -> str:
+    """Canonical raw ``workchain:hex`` (lowercase). Friendly forms are rejected here."""
+    if not isinstance(address, str) or not _RAW_ADDRESS_RE.match(address.strip()):
+        raise DomainError("Receiver must be a canonical raw workchain:hex address")
+    workchain, account = address.strip().split(":")
+    return f"{workchain}:{account.lower()}"
+
+
+def display_refs(codes: Iterable[str]) -> dict[str, str]:
+    """Collision-safe lens references: ``…`` + suffix, extended until distinct."""
+    unique = sorted(set(codes))
+    refs: dict[str, str] = {}
+    for code in unique:
+        length = DISPLAY_SUFFIX
+        while length < len(code) and any(
+            other != code and other[-length:] == code[-length:] for other in unique
+        ):
+            length += 1
+        refs[code] = code if length >= len(code) else ELLIPSIS + code[-length:]
+    return refs
+
+
+def default_ref(code: str) -> str:
+    return ELLIPSIS + code[-DISPLAY_SUFFIX:]
+
+
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_BOT_TOKEN_RE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
+_LONG_SECRET_RE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
+
+
+def redact_error(error: object) -> str:
+    """Safe, bounded seller-visible error text (no URLs, tokens or control chars)."""
+    text = "" if error is None else str(error)
+    text = _URL_RE.sub("[url]", text)
+    text = _BOT_TOKEN_RE.sub("[redacted]", text)
+    text = _LONG_SECRET_RE.sub("[redacted]", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = " ".join(text.split())[:200]
+    return text or "Telegram delivery failed"
+
+
+def _normalize_username(username: object, *, required: bool) -> str | None:
+    if username is None:
+        if required:
+            raise DomainError("Customer username is required")
+        return None
+    if not isinstance(username, str):
+        raise DomainError("Customer username must be text")
+    value = username.strip()
+    if value.startswith("@"):
+        value = value[1:]
+    value = value.lower()
+    if not value:
+        if required:
+            raise DomainError("Customer username is required")
+        return None
+    if not _USERNAME_RE.match(value):
+        raise DomainError("Customer username is invalid")
+    return value
+
+
+def _domain(fn: Callable[[], Any], message: str | None = None) -> Any:
+    try:
+        return fn()
+    except DomainError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise DomainError(message or str(exc)) from exc
+
+
+def _business_bounds(now: datetime) -> tuple[date, str, str]:
+    local_day = now.astimezone(DUBAI).date()
+    start = datetime.combine(local_day, time(0), DUBAI).astimezone(timezone.utc)
+    end = datetime.combine(local_day + timedelta(days=1), time(0), DUBAI).astimezone(timezone.utc)
+    return local_day, db.format_ts(start), db.format_ts(end)
+
+
+@dataclass(frozen=True)
+class _Observation:
+    receiving_account: str
+    network: str
+    tx_hash: str
+    tx_lt: str
+    lt: int
+    chain_time: str
+    amount_nano: int
+    comment: str | None
+
+
+def _validate_observation(item: object, index: int) -> _Observation:
+    prefix = f"payment[{index}]: "
+    if not isinstance(item, PaymentObservation):
+        raise DomainError(prefix + "not a PaymentObservation")
+    if item.network != "testnet":
+        raise DomainError(prefix + "only testnet is supported")
+    account = canonical_raw_address(item.receiving_account)
+    if not isinstance(item.tx_hash, str) or not _TX_HASH_RE.match(item.tx_hash):
+        raise DomainError(prefix + "invalid transaction hash")
+    lt = _domain(lambda: db.parse_lt(item.tx_lt), prefix + "invalid logical time")
+    chain_time = _domain(lambda: db.format_ts(db.parse_external_ts(item.chain_time)),
+                         prefix + "invalid chain time")
+    if item.observed_at is not None:
+        _domain(lambda: db.parse_external_ts(item.observed_at), prefix + "invalid observed_at")
+    amount = item.amount_nano
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        raise DomainError(prefix + "amount_nano must be an integer")
+    if amount <= 0 or amount > db.INT64_MAX:
+        raise DomainError(prefix + "amount_nano out of range")
+    if item.comment is not None and not isinstance(item.comment, str):
+        raise DomainError(prefix + "comment must be text or null")
+    return _Observation(account, item.network, item.tx_hash, item.tx_lt, lt, chain_time,
+                        amount, item.comment)
+
+
+def _validate_checkpoint(checkpoint: object) -> Checkpoint:
+    if not isinstance(checkpoint, Checkpoint):
+        raise DomainError("checkpoint must be a Checkpoint")
+    if (checkpoint.tx_hash is None) != (checkpoint.tx_lt is None):
+        raise DomainError("checkpoint hash and logical time must both be set or both null")
+    if checkpoint.tx_hash is not None:
+        if not isinstance(checkpoint.tx_hash, str) or not _TX_HASH_RE.match(checkpoint.tx_hash):
+            raise DomainError("invalid checkpoint hash")
+        _domain(lambda: db.parse_lt(checkpoint.tx_lt), "invalid checkpoint logical time")
+    return checkpoint
+
+
+def _locked(method: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(method)
+    def wrapper(self: "OrderEngine", *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("OrderEngine is closed")
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+# ---------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------
+
+class OrderEngine:
+    """Synchronous, thread-safe order/ledger engine over one SQLite connection."""
+
+    def __init__(
+        self,
+        database_path: str | Path,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        code_factory: Callable[[], str] | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._clock = clock or _system_clock
+        self._code_factory = code_factory or generate_code
+        self._closed = False
+        self._conn = db.connect(database_path)
+        self._tx = db.TransactionManager(self._conn, self._lock)
+
+    # -- infrastructure --------------------------------------------------
+
+    def now(self) -> datetime:
+        """Current timezone-aware UTC datetime from the injected clock."""
+        return db.require_aware(self._clock())
+
+    def _now_ts(self) -> str:
+        return db.format_ts(self.now())
+
+    @contextmanager
+    def transaction(self) -> Iterator[Any]:
+        """Explicit immediate transaction yielding the shared connection (reentrant)."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("OrderEngine is closed")
+            with self._tx.transaction() as conn:
+                yield conn
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._conn.close()
+
+    def __enter__(self) -> "OrderEngine":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- internal queries -------------------------------------------------
+
+    @staticmethod
+    def _seller_id(value: object) -> int:
+        return _domain(lambda: db.require_int64(value, "seller_id", positive=True), "Invalid seller")
+
+    def _require_seller(self, conn: Any, seller_id: int) -> Any:
+        row = conn.execute("SELECT * FROM sellers WHERE id = ?", (seller_id,)).fetchone()
+        if row is None:
+            raise DomainError("Unknown seller")
+        return row
+
+    @staticmethod
+    def _expire_due(conn: Any, now_ts: str, *, seller_id: int | None = None,
+                    code: str | None = None) -> int:
+        sql = ("UPDATE orders SET status = 'expired', telegram_sync_pending = 1 "
+               "WHERE status IN ('pending','underpaid') AND expires_at <= ?")
+        params: list[Any] = [now_ts]
+        if seller_id is not None:
+            sql += " AND seller_id = ?"
+            params.append(seller_id)
+        if code is not None:
+            sql += " AND code = ?"
+            params.append(code)
+        return conn.execute(sql, params).rowcount
+
+    @staticmethod
+    def _received(conn: Any, code: str) -> int:
+        # Exact Python integer accumulation (SQLite SUM would overflow past int64).
+        return sum(r[0] for r in conn.execute(
+            "SELECT amount_nano FROM payments WHERE order_code = ?", (code,)))
+
+    @staticmethod
+    def _received_map(conn: Any, seller_id: int) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for code, amount in conn.execute(
+                "SELECT order_code, amount_nano FROM payments "
+                "WHERE seller_id = ? AND order_code IS NOT NULL", (seller_id,)):
+            totals[code] = totals.get(code, 0) + amount
+        return totals
+
+    @staticmethod
+    def _terminal_at(row: Any) -> str | None:
+        status = row["status"]
+        if status == "paid":
+            return row["paid_at"]
+        if status == "cancelled":
+            return row["cancelled_at"]
+        if status == "expired":
+            return row["expires_at"]
+        return None
+
+    def _serialize_order(self, row: Any, received: int, ref: str | None = None) -> dict[str, Any]:
+        amount = row["amount_nano"]
+        return {
+            "code": row["code"],
+            "display_ref": ref or default_ref(row["code"]),
+            "seller_id": row["seller_id"],
+            "customer_id": row["customer_id"],
+            "customer": row["customer_username"],
+            "amount_nano": str(amount),
+            "received_nano": str(received),
+            "remaining_nano": str(max(amount - received, 0)),
+            "extra_nano": str(max(received - amount, 0)),
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "expires_at": row["expires_at"],
+            "paid_at": row["paid_at"],
+            "cancelled_at": row["cancelled_at"],
+            "terminal_at": self._terminal_at(row),
+            "telegram_chat_id": row["telegram_chat_id"],
+            "telegram_message_id": row["telegram_message_id"],
+            "telegram_sync_pending": bool(row["telegram_sync_pending"]),
+            "telegram_error": row["telegram_error"],
+        }
+
+    def _order_dict(self, conn: Any, code: str) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM orders WHERE code = ?", (code,)).fetchone()
+        return self._serialize_order(row, self._received(conn, code))
+
+    @staticmethod
+    def _serialize_seller(row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "display_name": row["display_name"],
+            "wallet_address": row["wallet_address"],
+            "network": row["network"],
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _serialize_payment(row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "network": row["network"],
+            "seller_id": row["seller_id"],
+            "receiving_account": row["receiving_account"],
+            "tx_hash": row["tx_hash"],
+            "tx_lt": row["tx_lt"],
+            "chain_time": row["chain_time"],
+            "observed_at": row["observed_at"],
+            "amount_nano": str(row["amount_nano"]),
+            "comment": row["comment"],
+            "order_code": row["order_code"],
+            "referenced_code": row["referenced_code"],
+            "classification": row["classification"],
+        }
+
+    @staticmethod
+    def _require_code(code: object) -> str:
+        if not isinstance(code, str) or not CODE_RE.match(code):
+            raise DomainError("Unknown order")
+        return code
+
+    # -- sellers and customers -------------------------------------------
+
+    @_locked
+    def provision_seller(self, display_name: str, wallet_address: str, seller_id: int = 1) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        if not isinstance(display_name, str):
+            raise DomainError("Seller name must be text")
+        name = " ".join(display_name.split())
+        if not 1 <= len(name) <= 64 or not name.isprintable():
+            raise DomainError("Seller name must be 1-64 printable characters")
+        address = canonical_raw_address(wallet_address)
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT * FROM sellers WHERE id = ?", (sid,)).fetchone()
+            if row is not None:
+                if row["wallet_address"] != address:
+                    raise DomainError("Seller receiver is immutable")
+                if row["display_name"] != name:
+                    conn.execute("UPDATE sellers SET display_name = ? WHERE id = ?", (name, sid))
+            else:
+                if conn.execute("SELECT 1 FROM sellers WHERE wallet_address = ?", (address,)).fetchone():
+                    raise DomainError("Receiver already belongs to another seller")
+                conn.execute(
+                    "INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
+                    "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, address, self._now_ts()))
+            return self._serialize_seller(
+                conn.execute("SELECT * FROM sellers WHERE id = ?", (sid,)).fetchone())
+
+    @_locked
+    def get_seller(self, seller_id: int) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return self._serialize_seller(self._require_seller(conn, sid))
+
+    @_locked
+    def upsert_customer(self, seller_id: int, telegram_id: int, chat_id: int,
+                        username: str | None) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        tid = _domain(lambda: db.require_int64(telegram_id, "telegram_id", positive=True))
+        cid = _domain(lambda: db.require_int64(chat_id, "chat_id", nonzero=True))
+        name = _normalize_username(username, required=False)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            now = self._now_ts()
+            if name is not None:
+                # Numeric ID is authoritative: a verified update moving a username to
+                # this account releases it from any stale holder.
+                conn.execute("UPDATE customers SET username = NULL "
+                             "WHERE username = ? AND telegram_id <> ?", (name, tid))
+            if conn.execute("SELECT 1 FROM customers WHERE telegram_id = ?", (tid,)).fetchone():
+                conn.execute("UPDATE customers SET username = ?, chat_id = ? WHERE telegram_id = ?",
+                             (name, cid, tid))
+            else:
+                conn.execute("INSERT INTO customers (telegram_id, username, chat_id, first_seen_at) "
+                             "VALUES (?, ?, ?, ?)", (tid, name, cid, now))
+            conn.execute("INSERT OR IGNORE INTO seller_customers (seller_id, customer_id, joined_at) "
+                         "VALUES (?, ?, ?)", (sid, tid, now))
+            row = conn.execute(
+                "SELECT c.telegram_id, c.username, c.chat_id, c.first_seen_at, sc.seller_id, sc.joined_at "
+                "FROM customers c JOIN seller_customers sc ON sc.customer_id = c.telegram_id "
+                "WHERE sc.seller_id = ? AND c.telegram_id = ?", (sid, tid)).fetchone()
+            return {
+                "id": row["telegram_id"],
+                "telegram_id": row["telegram_id"],
+                "username": row["username"],
+                "chat_id": row["chat_id"],
+                "first_seen_at": row["first_seen_at"],
+                "seller_id": row["seller_id"],
+                "joined_at": row["joined_at"],
+            }
+
+    # -- orders -----------------------------------------------------------
+
+    @_locked
+    def create_order(self, seller_id: int, customer_id: int, customer_username: str,
+                     amount_nano: int | str, draft_id: str,
+                     ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        cust = _domain(lambda: db.require_int64(customer_id, "customer_id", positive=True))
+        username = _normalize_username(customer_username, required=True)
+        amount = _domain(lambda: db.parse_nano(amount_nano))
+        if not isinstance(draft_id, str) or not _DRAFT_RE.match(draft_id):
+            raise DomainError("Invalid draft")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) \
+                or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
+            raise DomainError("Invalid order lifetime")
+        with self._tx.transaction() as conn:
+            now = self._now_ts()
+            existing = conn.execute("SELECT * FROM orders WHERE draft_id = ?", (draft_id,)).fetchone()
+            if existing is not None:
+                if existing["seller_id"] != sid:
+                    raise DomainError("Unknown draft")
+                ttl = int((db.parse_ts(existing["expires_at"]) - db.parse_ts(existing["created_at"]))
+                          .total_seconds())
+                if (existing["customer_id"], existing["customer_username"], existing["amount_nano"], ttl) \
+                        != (cust, username, amount, ttl_seconds):
+                    raise DomainError("Draft was already confirmed with different details")
+                self._expire_due(conn, now, code=existing["code"])
+                return self._order_dict(conn, existing["code"])
+            self._require_seller(conn, sid)
+            member = conn.execute(
+                "SELECT c.username, c.chat_id FROM seller_customers sc "
+                "JOIN customers c ON c.telegram_id = sc.customer_id "
+                "WHERE sc.seller_id = ? AND sc.customer_id = ?", (sid, cust)).fetchone()
+            if member is None:
+                raise DomainError("Name a customer linked to this seller")
+            if member["username"] is None or member["username"] != username:
+                raise DomainError("Customer username is not current")
+            code = self._new_code(conn)
+            conn.execute(
+                "INSERT INTO orders (code, draft_id, seller_id, customer_id, customer_username, amount_nano, "
+                "status, created_at, expires_at, telegram_chat_id, telegram_sync_pending) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 1)",
+                (code, draft_id, sid, cust, username, amount, now,
+                 db.add_seconds(now, ttl_seconds), member["chat_id"]))
+            return self._order_dict(conn, code)
+
+    def _new_code(self, conn: Any) -> str:
+        for _ in range(CODE_ATTEMPTS):
+            code = self._code_factory()
+            if not isinstance(code, str) or not CODE_RE.match(code):
+                raise RuntimeError("code factory produced an invalid order code")
+            if conn.execute("SELECT 1 FROM orders WHERE code = ?", (code,)).fetchone() is None:
+                return code
+        raise RuntimeError("could not allocate a unique order code")
+
+    @_locked
+    def get_order(self, code: str, seller_id: int | None = None) -> dict[str, Any] | None:
+        if not isinstance(code, str) or not CODE_RE.match(code):
+            return None
+        sid = None if seller_id is None else self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT seller_id FROM orders WHERE code = ?", (code,)).fetchone()
+            if row is None or (sid is not None and row["seller_id"] != sid):
+                return None
+            self._expire_due(conn, self._now_ts(), code=code)
+            return self._order_dict(conn, code)
+
+    @_locked
+    def cancel_order(self, seller_id: int, code: str) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        code = self._require_code(code)
+        with self._tx.transaction() as conn:
+            now = self._now_ts()
+            row = conn.execute("SELECT status FROM orders WHERE code = ? AND seller_id = ?",
+                               (code, sid)).fetchone()
+            if row is None:
+                raise DomainError("Unknown order")
+            self._expire_due(conn, now, code=code)
+            conn.execute(
+                "UPDATE orders SET status = 'cancelled', cancelled_at = ?, telegram_sync_pending = 1 "
+                "WHERE code = ? AND status IN ('pending','underpaid')", (now, code))
+            return self._order_dict(conn, code)
+
+    @_locked
+    def expire_orders(self, seller_id: int | None = None) -> int:
+        sid = None if seller_id is None else self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return self._expire_due(conn, self._now_ts(), seller_id=sid)
+
+    # -- payments ---------------------------------------------------------
+
+    @_locked
+    def initialize_checkpoint(self, seller_id: int, checkpoint: Checkpoint) -> None:
+        sid = self._seller_id(seller_id)
+        cp = _validate_checkpoint(checkpoint)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            row = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
+                               (sid,)).fetchone()
+            if row is not None:
+                if (row["tx_hash"], row["tx_lt"]) == (cp.tx_hash, cp.tx_lt):
+                    return  # idempotent re-provisioning of the identical boundary
+                raise DomainError("Checkpoint already initialised; it is never replaced")
+            conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
+                         "VALUES (?, ?, ?, ?)", (sid, cp.tx_hash, cp.tx_lt, self._now_ts()))
+
+    @_locked
+    def get_checkpoint(self, seller_id: int) -> Checkpoint | None:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
+                               (sid,)).fetchone()
+            return None if row is None else Checkpoint(row["tx_hash"], row["tx_lt"])
+
+    @_locked
+    def process_batch(self, seller_id: int, payments: Sequence[PaymentObservation],
+                      checkpoint: Checkpoint | None = None) -> list[dict[str, Any]]:
+        """Atomically record, deduplicate and allocate a complete oldest-first batch.
+
+        Any invalid member (or checkpoint) raises ``DomainError`` and rolls back every
+        insert, allocation, transition and the checkpoint advance of the batch.
+        """
+        sid = self._seller_id(seller_id)
+        if isinstance(payments, (str, bytes)) or not isinstance(payments, Iterable):
+            raise DomainError("payments must be a sequence")
+        observations = [_validate_observation(p, i) for i, p in enumerate(payments)]
+        new_cp = None if checkpoint is None else _validate_checkpoint(checkpoint)
+        with self._tx.transaction() as conn:
+            seller = self._require_seller(conn, sid)
+            now = self._now_ts()
+            for i, obs in enumerate(observations):
+                if obs.receiving_account != seller["wallet_address"]:
+                    raise DomainError(f"payment[{i}]: receiving account is not this seller's receiver")
+            stored = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
+                                  (sid,)).fetchone()
+            old_lt = None if stored is None or stored["tx_lt"] is None else int(stored["tx_lt"])
+            self._check_batch_order(observations, new_cp)
+            if new_cp is not None:
+                self._check_checkpoint_advance(stored, new_cp, observations)
+            # Conservative rule: expire by processing time before any allocation.
+            self._expire_due(conn, now, seller_id=sid)
+            results = [self._record(conn, sid, obs, i, now, old_lt) for i, obs in enumerate(observations)]
+            if new_cp is not None:
+                conn.execute("UPDATE watcher_checkpoints SET tx_hash = ?, tx_lt = ?, updated_at = ? "
+                             "WHERE seller_id = ?", (new_cp.tx_hash, new_cp.tx_lt, now, sid))
+            return results
+
+    @staticmethod
+    def _check_batch_order(observations: list[_Observation], new_cp: Checkpoint | None) -> None:
+        seen: set[str] = set()
+        previous: int | None = None
+        for i, obs in enumerate(observations):
+            if obs.tx_hash in seen:
+                continue  # in-batch repeat; identity consistency checked on record
+            seen.add(obs.tx_hash)
+            if previous is not None and obs.lt <= previous:
+                raise DomainError(f"payment[{i}]: batch must be strictly oldest first")
+            previous = obs.lt
+            if new_cp is not None and (new_cp.tx_lt is None or obs.lt > int(new_cp.tx_lt)):
+                raise DomainError(f"payment[{i}]: beyond the captured head checkpoint")
+
+    @staticmethod
+    def _check_checkpoint_advance(stored: Any, new_cp: Checkpoint, observations: list[_Observation]) -> None:
+        if stored is None:
+            raise DomainError("Watcher checkpoint is not initialised")
+        if stored["tx_lt"] is None:
+            return  # empty-history boundary: any verified head (or still empty) is an advance
+        if new_cp.tx_lt is None:
+            raise DomainError("Checkpoint cannot be reset to empty history")
+        old_lt, lt = int(stored["tx_lt"]), int(new_cp.tx_lt)
+        if lt < old_lt:
+            raise DomainError("Checkpoint cannot move backwards")
+        if lt == old_lt and new_cp.tx_hash != stored["tx_hash"]:
+            raise DomainError("Checkpoint hash conflicts with stored boundary")
+
+    def _record(self, conn: Any, sid: int, obs: _Observation, index: int, now: str,
+                old_lt: int | None) -> dict[str, Any]:
+        prefix = f"payment[{index}]: "
+        existing = conn.execute(
+            "SELECT * FROM payments WHERE network = ? AND receiving_account = ? AND tx_hash = ?",
+            (obs.network, obs.receiving_account, obs.tx_hash)).fetchone()
+        if existing is not None:
+            if (existing["tx_lt"], existing["chain_time"], existing["amount_nano"], existing["comment"],
+                    existing["seller_id"]) != (obs.tx_lt, obs.chain_time, obs.amount_nano, obs.comment, sid):
+                raise DomainError(prefix + "conflicts with previously recorded transaction identity")
+            return self._serialize_payment(existing)  # previously recorded identity: no-op
+        if conn.execute("SELECT 1 FROM payments WHERE network = ? AND receiving_account = ? AND tx_lt = ?",
+                        (obs.network, obs.receiving_account, obs.tx_lt)).fetchone():
+            raise DomainError(prefix + "logical time already recorded for a different hash")
+        if old_lt is not None and obs.lt <= old_lt:
+            raise DomainError(prefix + "unrecorded transaction at or before the stored checkpoint")
+
+        classification, referenced, order = self._classify(conn, sid, obs)
+        cursor = conn.execute(
+            "INSERT INTO payments (network, seller_id, receiving_account, tx_hash, tx_lt, chain_time, "
+            "observed_at, amount_nano, comment, order_code, referenced_code, classification) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (obs.network, sid, obs.receiving_account, obs.tx_hash, obs.tx_lt, obs.chain_time, now,
+             obs.amount_nano, obs.comment, referenced if classification == "allocated" else None,
+             referenced, classification))
+        if order is not None:
+            received = self._received(conn, order["code"])
+            if received >= order["amount_nano"]:
+                conn.execute("UPDATE orders SET status = 'paid', paid_at = ?, telegram_sync_pending = 1 "
+                             "WHERE code = ?", (now, order["code"]))
+            else:
+                conn.execute("UPDATE orders SET status = 'underpaid', telegram_sync_pending = 1 "
+                             "WHERE code = ?", (order["code"],))
+        return self._serialize_payment(
+            conn.execute("SELECT * FROM payments WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+    @staticmethod
+    def _classify(conn: Any, sid: int, obs: _Observation) -> tuple[str, str | None, Any]:
+        code = extract_code(obs.comment)
+        if code is None:
+            return "invalid_comment", None, None
+        order = conn.execute("SELECT * FROM orders WHERE code = ?", (code,)).fetchone()
+        if order is None or order["seller_id"] != sid:
+            return "unknown_code", code, None
+        if obs.chain_time < order["created_at"]:
+            return "predates_order", code, None
+        if order["status"] == "paid":
+            return "after_paid", code, None
+        if order["status"] in ("expired", "cancelled"):
+            return "late", code, None
+        return "allocated", code, order
+
+    @_locked
+    def list_payments(self, seller_id: int) -> list[dict[str, Any]]:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return [self._serialize_payment(r) for r in conn.execute(
+                "SELECT * FROM payments WHERE seller_id = ? ORDER BY id", (sid,))]
+
+    # -- seller views -----------------------------------------------------
+
+    def _today(self, conn: Any, sid: int, now: datetime) -> dict[str, Any]:
+        business_date, start, end = _business_bounds(now)
+        amounts = [r[0] for r in conn.execute(
+            "SELECT amount_nano FROM orders WHERE seller_id = ? AND status = 'paid' "
+            "AND paid_at >= ? AND paid_at < ?", (sid, start, end))]
+        return {
+            "business_date": business_date.isoformat(),
+            "timezone": TIMEZONE_NAME,
+            "count": len(amounts),
+            "total_nano": str(sum(amounts)),
+        }
+
+    @_locked
+    def today(self, seller_id: int) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            return self._today(conn, sid, db.parse_ts(self._now_ts()))
+
+    @_locked
+    def snapshot(self, seller_id: int) -> dict[str, Any]:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            seller = self._require_seller(conn, sid)
+            now_ts = self._now_ts()
+            now = db.parse_ts(now_ts)
+            self._expire_due(conn, now_ts, seller_id=sid)
+            business_date, start, end = _business_bounds(now)
+            received = self._received_map(conn, sid)
+
+            open_rows = conn.execute(
+                "SELECT * FROM orders WHERE seller_id = ? AND status IN ('pending','underpaid') "
+                "ORDER BY created_at DESC, code ASC", (sid,)).fetchall()
+            terminal_rows = conn.execute(
+                "SELECT * FROM orders WHERE seller_id = :sid AND ("
+                " (status = 'paid' AND paid_at >= :start AND paid_at < :end) OR"
+                " (status = 'cancelled' AND cancelled_at >= :start AND cancelled_at < :end) OR"
+                " (status = 'expired' AND expires_at >= :start AND expires_at < :end))",
+                {"sid": sid, "start": start, "end": end}).fetchall()
+            terminal_rows.sort(key=lambda r: r["code"])
+            terminal_rows.sort(key=lambda r: self._terminal_at(r), reverse=True)
+            payment_rows = conn.execute(
+                "SELECT * FROM payments WHERE seller_id = ? AND classification <> 'allocated' "
+                "AND observed_at >= ? AND observed_at < ? ORDER BY observed_at DESC, id DESC",
+                (sid, start, end)).fetchall()
+            partial_rows = [r for r in terminal_rows
+                            if r["status"] in ("expired", "cancelled") and received.get(r["code"], 0) > 0]
+            error_rows = conn.execute(
+                "SELECT * FROM orders WHERE seller_id = ? AND telegram_error IS NOT NULL "
+                "ORDER BY created_at DESC, code ASC", (sid,)).fetchall()
+
+            codes = [r["code"] for r in open_rows] + [r["code"] for r in terminal_rows]
+            codes += [r["referenced_code"] for r in payment_rows if r["referenced_code"]]
+            codes += [r["code"] for r in error_rows]
+            refs = display_refs(codes)
+
+            def order(row: Any) -> dict[str, Any]:
+                return self._serialize_order(row, received.get(row["code"], 0), refs[row["code"]])
+
+            problems: list[dict[str, Any]] = []
+            for r in payment_rows:
+                ref_code = r["referenced_code"]
+                problems.append({
+                    "kind": r["classification"],
+                    "payment_id": r["id"],
+                    "referenced_code": ref_code,
+                    "display_ref": refs[ref_code] if ref_code else None,
+                    "amount_nano": str(r["amount_nano"]),
+                    "observed_at": r["observed_at"],
+                })
+            for r in partial_rows:
+                problems.append({
+                    "kind": "partial_closed",
+                    "code": r["code"],
+                    "display_ref": refs[r["code"]],
+                    "status": r["status"],
+                    "amount_nano": str(r["amount_nano"]),
+                    "received_nano": str(received.get(r["code"], 0)),
+                    "terminal_at": self._terminal_at(r),
+                })
+            for r in error_rows:
+                problems.append({
+                    "kind": "delivery_error",
+                    "code": r["code"],
+                    "display_ref": refs[r["code"]],
+                    "message": r["telegram_error"],
+                })
+            today = self._today(conn, sid, now)
+            return {
+                "type": "snapshot",
+                "server_time": now_ts,
+                "business_date": business_date.isoformat(),
+                "timezone": TIMEZONE_NAME,
+                "today": {"count": today["count"], "total_nano": today["total_nano"]},
+                "open_orders": [order(r) for r in open_rows],
+                "recent_terminal_orders": [order(r) for r in terminal_rows],
+                "problems": problems,
+                "simulation": seller["wallet_address"] == SYNTHETIC_RECEIVER,
+            }
+
+    # -- Telegram notification state ----------------------------------------
+
+    @_locked
+    def pending_notifications(self, seller_id: int) -> list[dict[str, Any]]:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            self._expire_due(conn, self._now_ts(), seller_id=sid)
+            received = self._received_map(conn, sid)
+            return [self._serialize_order(r, received.get(r["code"], 0)) for r in conn.execute(
+                "SELECT * FROM orders WHERE seller_id = ? AND telegram_sync_pending = 1 "
+                "ORDER BY created_at ASC, code ASC", (sid,))]
+
+    @_locked
+    def ack_notification(self, code: str, chat_id: int, message_id: int, status: str,
+                         received_nano: str) -> None:
+        """Persist delivery identity; clear pending/error only if the sent state is current."""
+        code = self._require_code(code)
+        cid = _domain(lambda: db.require_int64(chat_id, "chat_id", nonzero=True))
+        mid = _domain(lambda: db.require_int64(message_id, "message_id", positive=True))
+        if status not in STATUSES:
+            raise DomainError("Invalid status")
+        sent_received = _domain(lambda: db.parse_nano(received_nano, allow_zero=True, field="received_nano"))
+        with self._tx.transaction() as conn:
+            if conn.execute("SELECT 1 FROM orders WHERE code = ?", (code,)).fetchone() is None:
+                raise DomainError("Unknown order")
+            self._expire_due(conn, self._now_ts(), code=code)
+            row = conn.execute("SELECT status FROM orders WHERE code = ?", (code,)).fetchone()
+            current = (row["status"], self._received(conn, code))
+            if current == (status, sent_received):
+                conn.execute("UPDATE orders SET telegram_chat_id = ?, telegram_message_id = ?, "
+                             "telegram_sync_pending = 0, telegram_error = NULL WHERE code = ?",
+                             (cid, mid, code))
+            else:
+                conn.execute("UPDATE orders SET telegram_chat_id = ?, telegram_message_id = ?, "
+                             "telegram_sync_pending = 1 WHERE code = ?", (cid, mid, code))
+
+    @_locked
+    def fail_notification(self, code: str, error: str) -> None:
+        code = self._require_code(code)
+        with self._tx.transaction() as conn:
+            if conn.execute("SELECT 1 FROM orders WHERE code = ?", (code,)).fetchone() is None:
+                raise DomainError("Unknown order")
+            conn.execute("UPDATE orders SET telegram_error = ?, telegram_sync_pending = 1 WHERE code = ?",
+                         (redact_error(error), code))
