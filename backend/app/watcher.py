@@ -1,0 +1,482 @@
+"""Read-only TON testnet watcher: bounded Toncenter client, offline mock chain, checkpoint-recovery poller.
+
+Contract: docs/15-milestone-2-contracts.md (adapter/watcher sections) and
+docs/05-payment-flow.md ("Watcher and recovery"). Handoff notes for the manager
+(reported; no shared types were changed):
+
+* :class:`Watcher` never provisions a checkpoint. A missing checkpoint
+  (``get_checkpoint`` -> None) is an error and never a silent reset to the
+  latest head. The manager provisions the initial boundary (null/null for the
+  explicit empty mock history, the captured head for production).
+* ``poll_once()`` never raises: any failure lands in ``.status == "error"`` and
+  ``.last_error`` and leaves the ledger and checkpoint untouched. It applies
+  the whole batch in exactly one ``engine.process_batch`` call, oldest first,
+  with the checkpoint fixed to the head captured before pagination started.
+  It returns a small summary dict (compatible extension, reported).
+* Compatible constructor extension (reported): keyword-only ``clock`` callable
+  returning a timezone-aware UTC ``datetime`` for deterministic tests,
+  mirroring the engine contract.
+* :class:`ToncenterClient` is hard-pinned to the verified testnet v3 endpoint:
+  redirects are refused before following, page size and response size are
+  bounded, and credentials are only ever constructor-injected (``api_key``)
+  and sent as a header; nothing is discovered from the environment.
+* :class:`MockChainClient` fabricates clearly labelled simulation records
+  only; it performs no network access and no signing.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import copy
+from datetime import datetime, timezone
+import hashlib
+import http.client
+import json
+import re
+import time
+from urllib.parse import urlencode, urlsplit
+
+from app import payments
+from app.contracts import Checkpoint, DomainError, EnginePort, PaymentObservation
+
+_DECIMAL = re.compile(r"[0-9]{1,40}")
+_ZERO_HASH = "0" * 64
+_ZERO_PREDECESSOR = base64.b64encode(b"\x00" * 32).decode("ascii")
+
+
+def _utc(clock) -> str:
+    moment = clock()
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+class WatcherError(RuntimeError):
+    """Watcher failure carrying a redacted, seller-safe message."""
+
+
+class WatcherNetworkError(WatcherError):
+    """Bounded network/transport failure while reading testnet data."""
+
+
+def _hash_hex(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("transaction hash must be a base64 string")
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("transaction hash is not valid base64") from None
+    if len(decoded) != 32:
+        raise ValueError("expected a 256-bit transaction hash")
+    return decoded.hex()
+
+
+def _lt(value: object) -> int:
+    if isinstance(value, bool):
+        raise ValueError("logical time must be a decimal string")
+    if isinstance(value, int):
+        if not 0 <= value <= payments.NANO_MAX:
+            raise ValueError("logical time out of bounds")
+        return value
+    if not isinstance(value, str) or not _DECIMAL.fullmatch(value):
+        raise ValueError("logical time must be a decimal string")
+    number = int(value)
+    if number > payments.NANO_MAX:
+        raise ValueError("logical time out of bounds")
+    return number
+
+
+def _row_identity(row: dict) -> tuple[str, str]:
+    """Return (hash_hex, lt) for a raw v3 record; raises ValueError if malformed."""
+    return _hash_hex(row["hash"]), str(_lt(row["lt"]))
+
+
+def _row_predecessor(row: dict) -> tuple[str, str]:
+    return _hash_hex(row["prev_trans_hash"]), str(_lt(row["prev_trans_lt"]))
+
+
+class ToncenterClient:
+    """Anonymous, bounded, read-only client for the fixed testnet v3 endpoint.
+
+    The endpoint is a class constant: there is no way to point this client at
+    a mainnet or custom host. Redirects are refused before any ``Location``
+    is followed, ``limit`` is explicit (1..20), the response is size-bounded
+    and every request has a bounded timeout. No credential discovery: an
+    optional ``api_key`` is constructor-injected for future authorized use and
+    sent as the ``X-API-Key`` header only.
+    """
+
+    ENDPOINT = "https://testnet.toncenter.com/api/v3/transactions"
+
+    def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
+                 api_key: str | None = None) -> None:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ValueError("timeout must be a positive number")
+        if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) \
+                or max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be a positive integer")
+        self._timeout = float(timeout)
+        self._max_response = max_response_bytes
+        self._api_key = api_key
+
+    def fetch_page(self, account: str, limit: int = 20, end_lt: int | str | None = None) -> list[dict]:
+        """Return one descending account page (newest first) from the fixed endpoint.
+
+        ``end_lt`` is inclusive, matching the verified probe pagination.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise WatcherNetworkError("limit must be an integer between 1 and 20")
+        canonical = payments.canonical_address(account)
+        params = {"account": canonical, "limit": str(limit), "sort": "desc"}
+        if end_lt is not None:
+            try:
+                params["end_lt"] = str(_lt(end_lt))
+            except ValueError as exc:
+                raise WatcherNetworkError(f"invalid end_lt: {exc}") from None
+        target = urlsplit(self.ENDPOINT)
+        headers: dict[str, str] = {}
+        if self._api_key is not None:
+            headers["X-API-Key"] = str(self._api_key)
+        connection = http.client.HTTPSConnection(target.hostname, timeout=self._timeout)
+        try:
+            connection.request("GET", target.path + "?" + urlencode(params), headers=headers)
+            response = connection.getresponse()
+            if 300 <= response.status < 400:
+                raise WatcherNetworkError("redirect rejected before following Location")
+            if response.status in (401, 403):
+                raise WatcherNetworkError(
+                    f"HTTP {response.status}: anonymous testnet access unavailable; "
+                    "credential use requires separate authorization"
+                )
+            if response.status != 200:
+                raise WatcherNetworkError(f"testnet HTTP {response.status}")
+            body = response.read(self._max_response + 1)
+            if len(body) > self._max_response:
+                raise WatcherNetworkError("response exceeds the size bound")
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                raise WatcherNetworkError("response is not valid JSON") from None
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
+                raise WatcherNetworkError("response payload is not a transaction list")
+            return parsed["transactions"]
+        except WatcherNetworkError:
+            raise
+        except (http.client.HTTPException, OSError, ValueError) as exc:
+            raise WatcherNetworkError(f"testnet request failed: {type(exc).__name__}") from None
+        finally:
+            connection.close()
+
+
+class MockChainClient:
+    """Offline fabricated receiving history; no network access and no signing.
+
+    The chain starts empty. ``append_payment`` fabricates an ordinary receiving
+    transaction of the narrow supported shape and chains it to the previous
+    mock head; every record carries explicit simulation marker fields so it can
+    never be mistaken for chain evidence. ``fetch_page`` mirrors
+    :class:`ToncenterClient` (descending, inclusive ``end_lt``, explicit
+    bounded limit).
+    """
+
+    simulated = True
+    _LT_BASE = 100_000_000_000_000
+
+    def __init__(self) -> None:
+        self._chains: dict[str, list[dict]] = {}
+        self._lt_next: dict[str, int] = {}
+
+    @staticmethod
+    def _sender() -> str:
+        return "0:" + hashlib.sha256(b"till-mock-customer-wallet").hexdigest()
+
+    @staticmethod
+    def _b64_hash(label: str) -> str:
+        return base64.b64encode(hashlib.sha256(label.encode()).digest()).decode("ascii")
+
+    def history(self, account: str) -> list[dict]:
+        """Return the full fabricated history for an account, oldest first (test support)."""
+        return copy.deepcopy(self._chains.get(payments.canonical_address(account), []))
+
+    def append_payment(self, account: str, amount_nano: int, comment: str | None,
+                       chain_time: int | None = None, *,
+                       mutate=None) -> dict:
+        """Fabricate one clearly labelled ordinary receiving transaction.
+
+        The record chains to the previous mock head (or to the verified zero
+        predecessor for the first record) and carries full fake metadata that
+        supports the normalizer. ``mutate`` is a test hook applied before the
+        record is stored, e.g. to fabricate an unsupported phase.
+        """
+        canonical = payments.canonical_address(account)
+        if isinstance(amount_nano, bool) or not isinstance(amount_nano, int):
+            raise ValueError("amount_nano must be an integer")
+        if not 0 < amount_nano <= payments.NANO_MAX:
+            raise ValueError("amount_nano out of the positive 64-bit range")
+        if comment is not None and not isinstance(comment, str):
+            raise ValueError("comment must be a string or None")
+        if chain_time is not None and (isinstance(chain_time, bool) or not isinstance(chain_time, int)):
+            raise ValueError("chain_time must be an integer unix timestamp or None")
+        chain = self._chains.setdefault(canonical, [])
+        lt = self._lt_next.get(canonical, self._LT_BASE) + 1
+        self._lt_next[canonical] = lt
+        previous = chain[-1] if chain else None
+        tx = {
+            "mock": True,
+            "mock_provenance": "fabricated by watcher.MockChainClient; simulation data, not chain evidence",
+            "account": canonical,
+            "hash": self._b64_hash(f"till-mock:{canonical}:{lt}"),
+            "lt": str(lt),
+            "now": chain_time if chain_time is not None else int(time.time()),
+            "prev_trans_hash": previous["hash"] if previous else _ZERO_PREDECESSOR,
+            "prev_trans_lt": previous["lt"] if previous else "0",
+            "description": {
+                "type": "ord",
+                "aborted": False,
+                "destroyed": False,
+                "credit_first": False,
+                "credit_ph": {"credit": str(amount_nano)},
+                "compute_ph": {"skipped": False, "success": True},
+                "action": {"success": True, "valid": True, "no_funds": False},
+            },
+            "in_msg": {
+                "hash": self._b64_hash(f"till-mock-msg:{canonical}:{lt}"),
+                "source": self._sender(),
+                "destination": canonical,
+                "value": str(amount_nano),
+                "value_extra_currencies": {},
+                "fwd_fee": "44446",
+                "ihr_fee": "0",
+                "created_lt": str(lt),
+                "created_at": chain_time if chain_time is not None else 0,
+                "opcode": "0x00000000" if comment is not None else None,
+                "decoded_opcode": "text_comment" if comment is not None else None,
+                "bounce": True,
+                "bounced": False,
+                "import_fee": None,
+                "message_content": {
+                    "hash": self._b64_hash(f"till-mock-body:{canonical}:{lt}"),
+                    "decoded": (
+                        {"@type": "text_comment", "comment": comment, "type": "text_comment"}
+                        if comment is not None
+                        else {"@type": "empty_cell"}
+                    ),
+                },
+                "init_state": None,
+            },
+            "finality": "finalized",
+            "emulated": False,
+        }
+        if mutate is not None:
+            mutate(tx)
+        chain.append(tx)
+        return copy.deepcopy(tx)
+
+    def fetch_page(self, account: str, limit: int = 20, end_lt: int | str | None = None) -> list[dict]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise ValueError("limit must be an integer between 1 and 20")
+        canonical = payments.canonical_address(account)
+        rows = self._chains.get(canonical, [])
+        if end_lt is not None:
+            bound = _lt(end_lt)
+            rows = [row for row in rows if _lt(row["lt"]) <= bound]
+        ordered = sorted(rows, key=lambda row: _lt(row["lt"]), reverse=True)
+        return copy.deepcopy(ordered[:limit])
+
+
+class Watcher:
+    """Predecessor-bounded checkpoint-recovery poller for one seller account.
+
+    ``poll_once`` fetches the fixed head once, then pages backward with
+    inclusive ``end_lt`` to the stored checkpoint (or, for the explicit
+    null/null empty-history checkpoint, to the verified zero predecessor),
+    verifying every hash/LT/account link on the way. The fully validated batch
+    is normalized oldest first and applied with one ``engine.process_batch``
+    call that atomically advances the checkpoint to the captured head. Any
+    unsupported record, gap, bound exhaustion or network failure leaves the
+    ledger and checkpoint untouched and reports ``status == "error"``.
+    """
+
+    def __init__(self, engine: EnginePort, client, seller_id: int = 1,
+                 page_size: int = 20, max_pages: int = 100, *, clock=None) -> None:
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
+            raise ValueError("page_size must be an integer between 1 and 20")
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+            raise ValueError("max_pages must be a positive integer")
+        self._engine = engine
+        self._client = client
+        self._seller_id = seller_id
+        self._page_size = page_size
+        self._max_pages = max_pages
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._status = "catching_up"
+        self._last_checked_at: str | None = None
+        self._last_error: str | None = None
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def last_checked_at(self) -> str | None:
+        return self._last_checked_at
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def poll_once(self) -> dict:
+        """Run one bounded recovery poll. Never raises; returns a summary dict."""
+        summary: dict = {"status": "error", "applied": 0, "skipped": 0,
+                         "new_rows": 0, "pages": 0, "checkpoint": None, "error": None}
+        try:
+            summary = self._poll()
+        except WatcherError as exc:
+            self._status = "error"
+            self._last_error = str(exc)
+        except DomainError as exc:
+            self._status = "error"
+            self._last_error = f"engine rejected watcher input: {exc}"
+        except Exception as exc:  # defensive: the scheduler must survive worker bugs
+            self._status = "error"
+            self._last_error = f"unexpected watcher failure: {type(exc).__name__}"
+        summary.setdefault("status", self._status)
+        summary.setdefault("error", None if self._status == "healthy" else self._last_error)
+        self._last_checked_at = _utc(self._clock)
+        summary["last_checked_at"] = self._last_checked_at
+        return summary
+
+    def _poll(self) -> dict:
+        seller = self._engine.get_seller(self._seller_id)
+        if not isinstance(seller, dict):
+            raise WatcherError("seller record is unavailable")
+        if seller.get("network") != "testnet":
+            raise WatcherError("seller network is not testnet; refusing to poll")
+        address = payments.canonical_address(seller.get("wallet_address"))
+        checkpoint = self._engine.get_checkpoint(self._seller_id)
+        if checkpoint is None:
+            raise WatcherError("checkpoint is not provisioned; refusing to reset to the latest head")
+        self._status = "catching_up"
+        observed_at = _utc(self._clock)
+        rows, pages, head = self._collect(address, checkpoint)
+        observations: list[PaymentObservation] = []
+        skipped = 0
+        for row in reversed(rows):  # oldest first
+            normalized = payments.normalize_transaction(row, address, observed_at)
+            if normalized.disposition == "accepted":
+                observations.append(normalized.payment)
+            elif normalized.disposition == "skip":
+                skipped += 1
+            else:
+                identity = _row_identity(row)
+                raise WatcherError(
+                    f"unsupported transaction lt {identity[1]} hash {identity[0]}: {normalized.reason}"
+                )
+        if head is not None:
+            self._engine.process_batch(
+                self._seller_id, observations, checkpoint=Checkpoint(tx_hash=head[0], tx_lt=head[1])
+            )
+        self._status = "healthy"
+        self._last_error = None
+        return {
+            "status": "healthy",
+            "applied": len(observations),
+            "skipped": skipped,
+            "new_rows": len(rows),
+            "pages": pages,
+            "checkpoint": Checkpoint(tx_hash=head[0], tx_lt=head[1]) if head else None,
+            "error": None,
+        }
+
+    # -- history collection -------------------------------------------------
+
+    def _collect(self, address: str, checkpoint: Checkpoint) -> tuple[list[dict], int, tuple[str, str] | None]:
+        """Collect the rows strictly newer than the checkpoint, newest first.
+
+        Returns (rows, pages, captured_head); captured_head is None only for a
+        verified empty account with the explicit null/null checkpoint.
+        """
+        rows: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        expected: tuple[str, str] | None = None
+        head: tuple[str, str] | None = None
+        pages = 0
+        empty_checkpoint = checkpoint.tx_hash is None and checkpoint.tx_lt is None
+        while True:
+            if pages >= self._max_pages:
+                raise WatcherError("page bound exhausted before the stored checkpoint was verified")
+            try:
+                page = self._client.fetch_page(
+                    address, self._page_size, expected[1] if expected else None
+                )
+            except WatcherError:
+                raise
+            except Exception as exc:
+                raise WatcherError(f"chain client failure: {type(exc).__name__}") from None
+            pages += 1
+            if not page:
+                if expected is None:
+                    if empty_checkpoint:
+                        return [], pages, None
+                    raise WatcherError(
+                        "account history unavailable: the head page is empty but a checkpoint exists"
+                    )
+                raise WatcherError("history gap: the expected predecessor page is empty")
+            for row in page:
+                self._verify_row(row, address)
+                identity = _row_identity(row)
+                if identity in seen:
+                    raise WatcherError("duplicate transaction identity in the fetched window")
+                seen.add(identity)
+            first = _row_identity(page[0])
+            if expected is not None and first != expected:
+                raise WatcherError("history gap: the page does not begin at the expected predecessor")
+            if head is None:
+                head = first
+                if not empty_checkpoint and _lt(first[1]) < _lt(checkpoint.tx_lt):
+                    raise WatcherError("stored checkpoint is newer than the account head")
+            for newer, older in zip(page, page[1:]):
+                if _row_predecessor(newer) != _row_identity(older) or _lt(newer["lt"]) <= _lt(older["lt"]):
+                    raise WatcherError("account chain link mismatch inside a page")
+            rows.extend(page)
+            stop, index = self._scan_stop(rows, checkpoint)
+            if stop == "checkpoint":
+                return rows[:index], pages, head
+            if stop == "zero":
+                return rows[: index + 1], pages, head
+            expected = _row_predecessor(page[-1])
+
+    def _verify_row(self, row: object, address: str) -> None:
+        if not isinstance(row, dict):
+            raise WatcherError("malformed transaction record in fetched history")
+        row_account = row.get("account")
+        try:
+            if not isinstance(row_account, str) or payments.canonical_address(row_account) != address:
+                raise WatcherError("fetched record reports a different account")
+            _row_identity(row)
+            _row_predecessor(row)
+        except DomainError:
+            raise WatcherError("fetched record reports an invalid account") from None
+        except ValueError:
+            raise WatcherError("malformed transaction identity in fetched history") from None
+
+    @staticmethod
+    def _scan_stop(rows: list[dict], checkpoint: Checkpoint) -> tuple[str, int | None]:
+        """Find the stored checkpoint row, or the verified account beginning."""
+        empty_checkpoint = checkpoint.tx_hash is None and checkpoint.tx_lt is None
+        target: tuple[str, int] | None = None
+        if not empty_checkpoint:
+            target = (str(checkpoint.tx_hash), _lt(checkpoint.tx_lt))
+        for index, row in enumerate(rows):
+            identity = _row_identity(row)
+            if target is not None:
+                if identity[0] == target[0] and _lt(identity[1]) == target[1]:
+                    return ("checkpoint", index)
+                if _lt(identity[1]) == target[1]:
+                    raise WatcherError(
+                        "stored checkpoint conflicts with a different record at the same logical time"
+                    )
+            if _row_predecessor(row) == (_ZERO_HASH, "0"):
+                if target is None:
+                    return ("zero", index)
+                raise WatcherError("reached the account beginning without finding the stored checkpoint")
+        return ("continue", None)

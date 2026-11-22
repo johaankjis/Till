@@ -1,0 +1,322 @@
+"""Telegram transports and bot adapter for Till order requests and onboarding.
+
+Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-reference.md
+("Telegram"). Handoff notes for the manager (reported; no shared types were changed):
+
+* :class:`BotAdapter` sends/edits one request message per order and edits the
+  SAME message for remainder updates and the Paid receipt; it never sends a
+  separate receipt message. Acks are fingerprint-aware through the engine:
+  ``ack_notification(code, chat_id, message_id, status, received_nano)`` is
+  called with exactly the status/accepted sum that was rendered, and only the
+  engine decides whether the state still matches before clearing the pending
+  flag. Delivery failures go to ``fail_notification`` with a redacted message
+  and stay pending for retry.
+* Engine serialization consumed (engine-owned, reported as an assumption):
+  ``pending_notifications`` dicts must include the customer's current chat id
+  under ``"chat_id"`` so a first send is possible while
+  ``telegram_chat_id``/``telegram_message_id`` are still unset.
+* ``handle_update`` performs the idempotent ``/start s_<seller_id>`` membership
+  upsert from the update's numeric IDs only, and only when the payload seller
+  id matches the adapter's ``seller_id`` (single-seller MVP; a foreign sticker
+  grants no membership). Plain ``/start`` and ``/help`` instruction replies
+  (docs/08) are composition-level concerns and are intentionally not sent
+  here. The manager validates the webhook secret before calling.
+* :class:`TelegramHTTPTransport` is for future authorized use only. The token
+  is constructor-injected, never discovered, appears only in the request URL
+  and is never placed in any exception message or log.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+
+from app import payments
+from app.contracts import DomainError
+
+_START = re.compile(r"s_([0-9]{1,10})")
+_SAFE_TEXT = re.compile(r"https?://\S+")
+ACTIVE_STATUSES = ("pending", "underpaid")
+TERMINAL_STATUSES = ("paid", "expired", "cancelled")
+
+
+class TelegramError(RuntimeError):
+    """Generic transport failure; never carries the token or a token-bearing URL."""
+
+
+def _redact(message: str) -> str:
+    """Return a short, seller-safe error string with URLs stripped."""
+    text = _SAFE_TEXT.sub("[url-redacted]", str(message))
+    text = "".join(character if character.isprintable() else " " for character in text)
+    return re.sub(r"\s+", " ", text).strip()[:200] or "telegram delivery failed"
+
+
+def _numeric_id(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+class MockTelegramTransport:
+    """In-memory transport: simulated message ids, recorded sends/edits, no network."""
+
+    simulated = True
+
+    def __init__(self) -> None:
+        self.messages: dict[int, dict] = {}
+        self.events: list[dict] = []
+        self._next_id = 1000
+        self._send_failures = 0
+        self._edit_failures = 0
+
+    def fail_next_send(self, times: int = 1) -> None:
+        """Script the next ``times`` send attempts to fail (test/demo support)."""
+        self._send_failures += times
+
+    def fail_next_edit(self, times: int = 1) -> None:
+        """Script the next ``times`` edit attempts to fail (test/demo support)."""
+        self._edit_failures += times
+
+    async def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
+        if not _numeric_id(chat_id):
+            raise TelegramError("chat id must be numeric")
+        event = {"op": "send", "chat_id": chat_id, "text": text,
+                 "reply_markup": reply_markup, "ok": True, "error": None}
+        try:
+            if self._send_failures > 0:
+                self._send_failures -= 1
+                raise TelegramError("simulated send failure")
+            message_id = self._next_id
+            self._next_id += 1
+            message = {"message_id": message_id, "chat": {"id": chat_id},
+                       "date": int(time.time()), "text": text, "reply_markup": reply_markup,
+                       "edits": 0, "mock": True}
+            self.messages[message_id] = message
+            event["message_id"] = message_id
+            return dict(message)
+        except TelegramError as exc:
+            event["ok"] = False
+            event["error"] = str(exc)
+            raise
+        finally:
+            self.events.append(event)
+
+    async def edit_message(self, chat_id: int, message_id: int, text: str,
+                           reply_markup: dict | None = None) -> dict:
+        if not _numeric_id(chat_id) or not _numeric_id(message_id):
+            raise TelegramError("chat id and message id must be numeric")
+        event = {"op": "edit", "chat_id": chat_id, "message_id": message_id, "text": text,
+                 "reply_markup": reply_markup, "ok": True, "error": None}
+        try:
+            if self._edit_failures > 0:
+                self._edit_failures -= 1
+                raise TelegramError("simulated edit failure")
+            message = self.messages.get(message_id)
+            if message is None:
+                raise TelegramError("unknown message id")
+            if message["chat"]["id"] != chat_id:
+                raise TelegramError("message belongs to a different chat")
+            message["text"] = text
+            message["reply_markup"] = reply_markup
+            message["edits"] += 1
+            return dict(message)
+        except TelegramError as exc:
+            event["ok"] = False
+            event["error"] = str(exc)
+            raise
+        finally:
+            self.events.append(event)
+
+
+class TelegramHTTPTransport:
+    """Real Bot API transport for future authorized use only.
+
+    The token is constructor-injected; the transport never reads the
+    environment, never logs, uses a bounded timeout and response size, and
+    raises :class:`TelegramError` with static generic messages so the
+    token-bearing URL can never leak through an exception.
+    """
+
+    API_BASE = "https://api.telegram.org"
+
+    def __init__(self, token: str, *, timeout: float = 10.0,
+                 max_response_bytes: int = 1_000_000) -> None:
+        if not isinstance(token, str) or not token:
+            raise DomainError("telegram token must be a non-empty string")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ValueError("timeout must be a positive number")
+        self._token = token
+        self._timeout = float(timeout)
+        self._max_response = max_response_bytes
+
+    async def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
+        payload = {"chat_id": chat_id, "text": text}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return await asyncio.to_thread(self._call, "sendMessage", payload)
+
+    async def edit_message(self, chat_id: int, message_id: int, text: str,
+                           reply_markup: dict | None = None) -> dict:
+        payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return await asyncio.to_thread(self._call, "editMessageText", payload)
+
+    def _call(self, method: str, payload: dict) -> dict:
+        url = f"{self.API_BASE}/bot{self._token}/{method}"
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+                body = response.read(self._max_response + 1)
+        except Exception:
+            # Never chain the original exception: its args can carry the
+            # token-bearing URL (e.g. HTTPError.url).
+            raise TelegramError("Telegram API request failed") from None
+        if len(body) > self._max_response:
+            raise TelegramError("Telegram response exceeds the size bound")
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            raise TelegramError("Telegram API returned an invalid response") from None
+        if not isinstance(parsed, dict) or parsed.get("ok") is not True \
+                or not isinstance(parsed.get("result"), dict):
+            raise TelegramError("Telegram API request was not accepted")
+        return parsed["result"]
+
+
+class BotAdapter:
+    """Sync pending order notifications and onboard customers from bot updates."""
+
+    def __init__(self, transport, public_base_url: str) -> None:
+        if not isinstance(public_base_url, str) or not re.match(r"https?://", public_base_url):
+            raise DomainError("public_base_url must be an http(s) URL")
+        self._transport = transport
+        self._base = public_base_url.rstrip("/")
+
+    async def sync_pending(self, engine, seller_id: int = 1) -> None:
+        """Send or edit every pending order request for the seller.
+
+        One request message per order, edited in place for remainder updates
+        and the Paid receipt; no separate receipt message is ever sent.
+        """
+        seller = engine.get_seller(seller_id)
+        seller_name = str(seller.get("display_name") or "") if isinstance(seller, dict) else ""
+        for order in engine.pending_notifications(seller_id):
+            code = order.get("code") if isinstance(order, dict) else None
+            if not isinstance(code, str) or not payments.ORDER_CODE.fullmatch(code):
+                # Structurally invalid queue entry: there is no order to
+                # persist a delivery error against, so it is skipped safely.
+                continue
+            try:
+                await self._sync_one(engine, order, code, seller_name)
+            except TelegramError as exc:
+                engine.fail_notification(code, _redact(str(exc)))
+            except Exception:
+                engine.fail_notification(code, "telegram delivery failed")
+
+    async def _sync_one(self, engine, order: dict, code: str, seller_name: str) -> None:
+        status = str(order.get("status") or "")
+        try:
+            amount = payments.parse_nano(order.get("amount_nano"))
+            received = payments.parse_nano(order.get("received_nano"), allow_zero=True)
+        except DomainError:
+            engine.fail_notification(code, "order amount data is invalid")
+            return
+        remaining = max(amount - received, 0)
+        message_id = order.get("telegram_message_id")
+        chat_id = order.get("telegram_chat_id") if message_id is not None else order.get("chat_id")
+        if not _numeric_id(chat_id):
+            engine.fail_notification(code, "order has no telegram chat identity")
+            return
+        text, reply_markup = self._compose(
+            status, seller_name, code, order.get("customer"), amount, received, remaining
+        )
+        try:
+            if message_id is None:
+                result = await self._transport.send_message(chat_id, text, reply_markup)
+                sent_id = result.get("message_id")
+                if not _numeric_id(sent_id):
+                    raise TelegramError("transport returned no message identity")
+            else:
+                result = await self._transport.edit_message(chat_id, message_id, text, reply_markup)
+                sent_id = message_id
+        except TelegramError as exc:
+            engine.fail_notification(code, _redact(str(exc)))
+            return
+        engine.ack_notification(code, chat_id, sent_id, status, str(received))
+
+    def _compose(self, status: str, seller_name: str, code: str, customer: object,
+                 amount: int, received: int, remaining: int) -> tuple[str, dict | None]:
+        """Render the request text and keyboard for the CURRENT order state."""
+        pay_url = f"{self._base}/pay/{code}"
+        who = f"@{customer}" if isinstance(customer, str) and customer else "customer"
+        amount_gram = payments.format_gram(amount)
+        received_gram = payments.format_gram(received)
+        remaining_gram = payments.format_gram(remaining)
+        if status == "pending":
+            text = f"Pay {amount_gram} GRAM to {seller_name}\n{code} · {who}"
+            markup = {"inline_keyboard": [[{"text": f"Pay {amount_gram} GRAM", "url": pay_url}]]}
+        elif status == "underpaid":
+            text = (
+                f"Payment short for {seller_name}\n"
+                f"Received {received_gram} of {amount_gram} GRAM · remaining {remaining_gram} GRAM\n"
+                f"{code} · {who}"
+            )
+            markup = {"inline_keyboard": [[{"text": f"Pay {remaining_gram} GRAM", "url": pay_url}]]}
+        elif status == "paid":
+            overpaid = f"\nReceived {received_gram} GRAM" if received > amount else ""
+            text = f"PAID · {amount_gram} GRAM to {seller_name}{overpaid}\n{code} · {who}"
+            markup = None
+        elif status == "expired":
+            partial = f"\nReceived {received_gram} GRAM (kept for review)" if received > 0 else ""
+            text = f"EXPIRED · {amount_gram} GRAM order for {seller_name}{partial}\n{code} · {who}"
+            markup = None
+        elif status == "cancelled":
+            partial = f"\nReceived {received_gram} GRAM (kept for review)" if received > 0 else ""
+            text = f"CANCELLED · {amount_gram} GRAM order for {seller_name}{partial}\n{code} · {who}"
+            markup = None
+        else:
+            raise DomainError(f"unknown order status for notification: {status}")
+        return text, markup
+
+    async def handle_update(self, engine, update: dict, seller_id: int = 1) -> dict:
+        """Idempotently upsert customer membership for ``/start s_<seller_id>``.
+
+        Only verified Telegram numeric IDs are used. The payload seller id must
+        equal the adapter's ``seller_id``; anything else is ignored. Returns a
+        small result dict (compatible extension, reported).
+        """
+        result = {"action": "ignored", "seller_id": None,
+                  "telegram_id": None, "chat_id": None, "username": None}
+        if not isinstance(update, dict):
+            return result
+        message = update.get("message")
+        if not isinstance(message, dict):
+            return result
+        text = message.get("text")
+        if not isinstance(text, str) or not text.startswith("/start"):
+            return result
+        sender = message.get("from")
+        chat = message.get("chat")
+        if not isinstance(sender, dict) or not isinstance(chat, dict):
+            return result
+        telegram_id = sender.get("id")
+        chat_id = chat.get("id")
+        if not _numeric_id(telegram_id) or not _numeric_id(chat_id):
+            return result
+        match = _START.fullmatch(text[len("/start"):].strip())
+        if match is None or int(match.group(1)) != seller_id:
+            return result
+        username = sender.get("username")
+        if isinstance(username, str):
+            username = username.lstrip("@").lower() or None
+        else:
+            username = None
+        engine.upsert_customer(seller_id, telegram_id, chat_id, username)
+        return {"action": "upserted", "seller_id": seller_id,
+                "telegram_id": telegram_id, "chat_id": chat_id, "username": username}
