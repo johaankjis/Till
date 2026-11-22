@@ -416,7 +416,7 @@ async function bootstrap(): Promise<void> {
       `liveBackendConfigured=${state.nativeVoiceGate.liveBackendConfigured}, ` +
       `backendVoiceLive=${state.backendVoiceCapability === 'live_configured'}, ` +
       `nativeBridge=${sdkTransportKind === 'native_connected'} ` +
-      `(physical G2 PCM cadence unverified; default mock backend refuses native mic)`
+      `(physical G2 PCM cadence unverified; live voice capability is off by default)`
 
     if (state.lastVoiceMetrics) {
       const m = state.lastVoiceMetrics
