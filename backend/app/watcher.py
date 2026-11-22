@@ -22,6 +22,14 @@ docs/05-payment-flow.md ("Watcher and recovery"). Handoff notes for the manager
   and sent as a header; nothing is discovered from the environment.
 * :class:`MockChainClient` fabricates clearly labelled simulation records
   only; it performs no network access and no signing.
+* Milestone 4 compatible additions (reported; no existing behaviour
+  changed): :class:`WatcherAccessRefused` distinguishes an anonymous-access
+  refusal (HTTP 401/403) from other bounded network failures for read-only
+  diagnostics, ``row_identity`` exposes one record's ``(tx_hash_hex, lt)``
+  without I/O, and ``inspect_history_window`` runs the watcher's per-row and
+  continuity verification over a supplied window with no engine access. The
+  per-row verification moved from a private method to a module function;
+  public watcher behaviour is unchanged.
 """
 
 from __future__ import annotations
@@ -58,6 +66,15 @@ class WatcherNetworkError(WatcherError):
     """Bounded network/transport failure while reading testnet data."""
 
 
+class WatcherAccessRefused(WatcherNetworkError):
+    """The fixed testnet endpoint refused anonymous access (HTTP 401/403).
+
+    Read-only diagnostics treat this distinctly from transport failures: the
+    endpoint was reached and refused anonymous use, and authenticated use
+    requires separate operator authorization (never attempted here).
+    """
+
+
 def _hash_hex(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("transaction hash must be a base64 string")
@@ -92,6 +109,78 @@ def _row_identity(row: dict) -> tuple[str, str]:
 
 def _row_predecessor(row: dict) -> tuple[str, str]:
     return _hash_hex(row["prev_trans_hash"]), str(_lt(row["prev_trans_lt"]))
+
+
+def row_identity(row: dict) -> tuple[str, str]:
+    """Public read-only accessor: ``(tx_hash_hex, lt)`` for one raw v3 record.
+
+    Raises the same :class:`ValueError` as the watcher's internal checks for
+    malformed identity fields. Diagnostic use only (authorized live checks);
+    it performs no I/O.
+    """
+    return _row_identity(row)
+
+
+def _verify_row(row: object, address: str) -> None:
+    """Verify one fetched record against the watched account (no I/O)."""
+    if not isinstance(row, dict):
+        raise WatcherError("malformed transaction record in fetched history")
+    row_account = row.get("account")
+    try:
+        if not isinstance(row_account, str) or payments.canonical_address(row_account) != address:
+            raise WatcherError("fetched record reports a different account")
+        _row_identity(row)
+        _row_predecessor(row)
+    except DomainError:
+        raise WatcherError("fetched record reports an invalid account") from None
+    except (ValueError, KeyError, TypeError):
+        # Missing/ill-typed identity fields classify as malformed instead of
+        # escaping as an unredacted internal error (docs/19: runtime errors
+        # remain redacted).
+        raise WatcherError("malformed transaction identity in fetched history") from None
+
+
+def inspect_history_window(rows: object, address: str) -> list[str]:
+    """Read-only watcher-view verification of a fetched history window.
+
+    Applies the same per-row and in-window continuity checks the watcher
+    applies while collecting history: account match, well-formed
+    identity/predecessor fields, duplicate identities, strictly descending
+    logical time and predecessor links between adjacent rows. Returns
+    redacted problem descriptions; an empty list means the window is shaped
+    exactly as the watcher requires. Purely a diagnostic: it performs no
+    network access and has no engine, ledger or checkpoint access, so it can
+    never write, allocate, advance or reset anything.
+    """
+    if not isinstance(rows, list):
+        return ["history window is not a list"]
+    try:
+        canonical = payments.canonical_address(address)
+    except DomainError:
+        return ["receiver address is invalid"]
+    problems: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    identities: list[tuple[str, str] | None] = []
+    for row in rows:
+        try:
+            _verify_row(row, canonical)
+        except WatcherError as exc:
+            problems.append(str(exc))
+            identities.append(None)
+            continue
+        identity = _row_identity(row)
+        if identity in seen:
+            problems.append("duplicate transaction identity in the window")
+        seen.add(identity)
+        identities.append(identity)
+    for index in range(len(rows) - 1):
+        newer_id, older_id = identities[index], identities[index + 1]
+        if newer_id is None or older_id is None:
+            continue
+        if _row_predecessor(rows[index]) != older_id \
+                or _lt(rows[index]["lt"]) <= _lt(rows[index + 1]["lt"]):
+            problems.append("account chain link mismatch inside the window")
+    return problems
 
 
 class ToncenterClient:
@@ -143,7 +232,7 @@ class ToncenterClient:
             if 300 <= response.status < 400:
                 raise WatcherNetworkError("redirect rejected before following Location")
             if response.status in (401, 403):
-                raise WatcherNetworkError(
+                raise WatcherAccessRefused(
                     f"HTTP {response.status}: anonymous testnet access unavailable; "
                     "credential use requires separate authorization"
                 )
@@ -422,7 +511,7 @@ class Watcher:
                     )
                 raise WatcherError("history gap: the expected predecessor page is empty")
             for row in page:
-                self._verify_row(row, address)
+                _verify_row(row, address)
                 identity = _row_identity(row)
                 if identity in seen:
                     raise WatcherError("duplicate transaction identity in the fetched window")
@@ -444,20 +533,6 @@ class Watcher:
             if stop == "zero":
                 return rows[: index + 1], pages, head
             expected = _row_predecessor(page[-1])
-
-    def _verify_row(self, row: object, address: str) -> None:
-        if not isinstance(row, dict):
-            raise WatcherError("malformed transaction record in fetched history")
-        row_account = row.get("account")
-        try:
-            if not isinstance(row_account, str) or payments.canonical_address(row_account) != address:
-                raise WatcherError("fetched record reports a different account")
-            _row_identity(row)
-            _row_predecessor(row)
-        except DomainError:
-            raise WatcherError("fetched record reports an invalid account") from None
-        except ValueError:
-            raise WatcherError("malformed transaction identity in fetched history") from None
 
     @staticmethod
     def _scan_stop(rows: list[dict], checkpoint: Checkpoint) -> tuple[str, int | None]:

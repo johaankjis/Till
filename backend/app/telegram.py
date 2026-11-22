@@ -23,6 +23,11 @@ Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-re
 * :class:`TelegramHTTPTransport` is for future authorized use only. The token
   is constructor-injected, never discovered, appears only in the request URL
   and is never placed in any exception message or log.
+* Milestone 4 compatible addition (reported): ``get_me`` performs the
+  read-only Bot API ``getMe`` account diagnostic on both transports. It never
+  sends or edits a message, and a successful account check does not establish
+  delivery acceptance; sending/editing requires separate explicit
+  authorization.
 """
 
 from __future__ import annotations
@@ -77,6 +82,12 @@ class MockTelegramTransport:
     def fail_next_edit(self, times: int = 1) -> None:
         """Script the next ``times`` edit attempts to fail (test/demo support)."""
         self._edit_failures += times
+
+    async def get_me(self) -> dict:
+        """Return the scripted read-only bot identity; no message is sent."""
+        self.events.append({"op": "get_me", "ok": True, "error": None})
+        return {"id": 7001, "is_bot": True, "first_name": "Till Mock Bot",
+                "username": "till_mock_bot", "mock": True}
 
     async def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
         if not _numeric_id(chat_id):
@@ -149,6 +160,10 @@ class TelegramHTTPTransport:
         self._token = token
         self._timeout = float(timeout)
         self._max_response = max_response_bytes
+
+    async def get_me(self) -> dict:
+        """Read-only ``getMe`` account diagnostic; no message is sent/edited."""
+        return await asyncio.to_thread(self._call, "getMe", {})
 
     async def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
         payload = {"chat_id": chat_id, "text": text}
