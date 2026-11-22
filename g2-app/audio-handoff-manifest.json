@@ -64,7 +64,7 @@
     "constraints": {
       "resampling_applied": false,
       "browser_mic_substitution_allowed_as_g2_evidence": false,
-      "background_capture_caveat": "Official Even Hub docs state Android Chromium WebView suspends audioControl(true, ...) when backgrounded or when phone screen locks; app must re-enable capture on foreground return.",
+      "background_capture_caveat": "Direct lifecycle documentation: Android WebView may be suspended under memory pressure; audio capture stops if suspended and must be re-enabled on foreground. Lock alone is not a universal stop condition. QR Local Testing cannot validate Beta locked-phone behavior. No physical lifecycle test performed.",
       "protobuf_zero_value_trap": "OsEventTypeList.CLICK_EVENT is 0 and omitted on wire; handlers must check envelope presence before defaulting eventType so incoming audioEvent frames do not trigger single-tap handlers."
     }
   },
@@ -116,6 +116,14 @@
       "evidence_method": "source-inspected (via web search index of hub.evenrealities.com Device APIs, Simulator, Background & Lifecycle, and QA Guidelines pages)",
       "status": "source-inspected",
       "notes": "Corroborates AudioInputSource.Glasses vs Phone, g2-microphone permission, 16 kHz s16le mono PCM, and Android WebView background suspension."
+    },
+    {
+      "source_url": "https://hub.evenrealities.com/docs/build/background-lifecycle",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "page updated 2026-06-22",
+      "evidence_method": "manager direct HTTP 200 and full page inspection; supersedes earlier index-only claim",
+      "status": "source-inspected",
+      "notes": "Android suspension is conditional; audio stops if suspended. Physical lock/suspend behavior remains unobserved."
     }
   ]
 }

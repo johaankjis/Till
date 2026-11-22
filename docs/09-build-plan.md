@@ -21,7 +21,7 @@ Initialize contracted schema; locally provision immutable receiver and initial w
 
 ## Day 3 · Wed Nov 25: voice and snapshots
 
-Milestone 1 prerequisite: resolve root double-tap exit versus secondary-action mapping, verify current QA guidance, and complete a supported-desktop simulator run. Do not implement the suspended gesture row from the original plan.
+Milestone 1 follow-up: root double-tap for OS exit and an explicit action menu are approved; the full QA text has now been source-verified. Complete the supported-desktop/physical-input acceptance checklist in [Glasses UI](07-glasses-ui.md) before implementing the proposed menu gestures. The old double-tap secondary-action mapping must not return.
 
 Implement validated decimal-string parsing, required known username, transient draft confirmation and full snapshots. Map actual input events. Verify exact nano, daily Dubai totals and shortened lens references. Fuzzy alternatives are optional.
 

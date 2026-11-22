@@ -43,4 +43,7 @@ References alone do not establish capability. Milestone 1 pinned/inspected the o
 
 * Minimal: https://github.com/even-realities/evenhub-templates/tree/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/minimal
 * ASR: https://github.com/even-realities/evenhub-templates/tree/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/asr
-* Portal direct GET returned 403 to the Even worker; indexed QA/background claims still need full-page verification. Template/source inspection does not prove simulator or physical-device behavior.
+* The Even worker initially received 403; manager follow-up fetched full Device APIs, QA and lifecycle pages directly with 200. Source inspection still does not prove simulator or physical-device behavior.
+* QA: https://hub.evenrealities.com/docs/ship/app-submission
+* Lifecycle: https://hub.evenrealities.com/docs/build/background-lifecycle
+* Deepgram MIP opt-out: https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program.md

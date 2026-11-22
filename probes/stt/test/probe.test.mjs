@@ -40,6 +40,35 @@ test('doc-claim manifest keeps frame size unknown and is not verified', () => {
   assert.deepEqual(validateManifest(m), []);
   assert.equal(m.frame_bytes, null); assert.equal(m.frame_duration_ms, null); assert.equal(m.provenance.kind, 'doc-claim'); assert.notEqual(m.status, 'verified');
 });
+test('integrated Even audit maps to an STT candidate without inventing hardware cadence', async () => {
+  const audit = JSON.parse(readFileSync(new URL('../../../g2-app/audio-handoff-manifest.json', import.meta.url), 'utf8'));
+  const a = audit.audio_contract;
+  const manifest = makeManifest({
+    encoding: a.encoding.value, container: 'none', byte_order: 'little',
+    sample_rate_hz: a.sample_rate_hz.value, channels: a.channels.value, sample_width_bits: a.sample_width_bits.value,
+    frame_duration_ms: null, frame_bytes: null, status: 'candidate',
+    provenance: { kind: 'doc-claim', source: 'g2-app/audio-handoff-manifest.json', evidence: 'Official template/package audit; no device capture' },
+  });
+  assert.equal(a.frame_shape.real_g2_hardware.frame_duration_ms, 'unknown');
+  assert.deepEqual(validateManifest(manifest), []);
+  assert.equal(deepgramQueryFor(manifest).encoding, 'linear16');
+  assert.equal(deepgramQueryFor(manifest).sample_rate, '16000');
+  assert.equal(deepgramQueryFor(manifest).channels, '1');
+  assert.notEqual(manifest.status, 'verified');
+  await assert.rejects(streamClip({ baseWsUrl: 'ws://127.0.0.1:1', service: 'mock-server', token: TOKEN, manifest, pcm: Buffer.alloc(3200) }), /frame_duration_ms/);
+});
+test('documented simulator-sized frames work against the mock, without claiming simulator capture', async () => {
+  const audit = JSON.parse(readFileSync(new URL('../../../g2-app/audio-handoff-manifest.json', import.meta.url), 'utf8'));
+  const spec = audit.audio_contract.frame_shape.simulator_documented;
+  const manifest = simulatedCandidateManifest(spec.frame_duration_ms);
+  assert.equal(manifest.frame_bytes, spec.frame_bytes);
+  const clip = synthesizeClip({ leadSilenceMs: 100, burstMs: 400, trailSilenceMs: 500 });
+  const result = await streamClip({ baseWsUrl: server.url, service: 'mock-server', token: TOKEN, manifest, pcm: clip.pcm, paceFactor: 1, extra: { interim_results: 'true', endpointing: '200' } });
+  assert.equal(result.sent.frames, 10);
+  assert.equal(result.sent.bytes, 32000);
+  assert.equal(result.report.valid_as_deepgram_performance, false);
+  assert.equal(manifest.provenance.kind, 'simulated');
+});
 test('simulated or doc-claim audio can never be marked verified; verified needs device evidence', () => {
   const sim = { ...simulatedCandidateManifest(), status: 'verified' };
   assert.match(validateManifest(sim).join(), /verified/);

@@ -17,7 +17,7 @@ Read [FINDINGS.md](FINDINGS.md) first: it holds every sourced finding, the forma
 | `src/run-live.mjs` | **Blocked by default.** Live run, needs operator-supplied key + real speech sample. Never executed by the probe author |
 | `fixtures/*.manifest.json` | Unknown template, Even doc-claim manifest, simulated candidate manifest |
 | `fixtures/offline-report.mock.json` | Sample MOCK report. Not Deepgram performance |
-| `test/probe.test.mjs` | 25 offline tests after manager review |
+| `test/probe.test.mjs` | 27 offline tests after manager review and cross-probe follow-up |
 
 ## Run
 
@@ -38,3 +38,5 @@ Node v24.22.2 / npm 11.19.1 were used. `package.json` allows Node >=20 but only 
 - Extra query parameters cannot override manifest encoding, sample rate or channels. Streaming is restricted to headerless `pcm_s16le` with known cadence and nonempty, aligned samples; other formats have no validated streaming path here.
 - Mock timings validate instrumentation only and are labelled as such; performance eligibility also requires a real-time `service=deepgram` run with submitted audio, a final result and no reported service errors. This flag alone does not prove real speech quality or real G2 capture.
 - No secrets in fixtures or logs (`redact()` + a repo-scan test). The mock uses the literal placeholder `mock-not-a-real-key`.
+
+Two cross-probe tests read `../../g2-app/audio-handoff-manifest.json` from this integrated repository. A standalone copy of only this package no longer supplies those tests' external fixture; copy the G2 evidence manifest too or run from the full checkout. They validate candidate schema mapping/simulated frame sizing, not real capture.

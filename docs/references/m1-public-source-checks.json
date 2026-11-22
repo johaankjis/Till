@@ -1,0 +1,113 @@
+{
+  "checked_on_utc": "2026-11-22",
+  "base_sha": "d558992517de0cae1a3c936c9993a2563ba8c69c",
+  "manager_only": true,
+  "sources": [
+    {
+      "url": "https://hub.evenrealities.com/docs/ship/app-submission",
+      "http_status": 200,
+      "page_updated": "2026-10-09",
+      "retrieved_body_sha256": "57bcf7f9a6f0ecf917462a4e8cfce6378ec9f925fe7812051f5ad6daca64d0f8",
+      "evidence": "source-inspected",
+      "finding": "Root-page double-tap calls bridge.shutDownPageContainer(1); QR Local Testing does not validate Beta locked-phone behavior."
+    },
+    {
+      "url": "https://hub.evenrealities.com/docs/build/background-lifecycle",
+      "http_status": 200,
+      "page_updated": "2026-06-22",
+      "retrieved_body_sha256": "90625e6780beca9eed13260b4326552ea20d8b96ab642ee7e4a4d4b13f21dffb",
+      "evidence": "source-inspected",
+      "finding": "Android WebView may be suspended under memory pressure; microphone capture stops if suspended."
+    },
+    {
+      "url": "https://hub.evenrealities.com/docs/build/device-apis",
+      "http_status": 200,
+      "page_updated": "2026-08-29",
+      "retrieved_body_sha256": "2c455a4c6d499b4cef15de0fac656b8c63ff39440c762c6d4d9eff012be76ddb",
+      "evidence": "source-inspected",
+      "finding": "Documentation specifies PCM 16 kHz signed 16-bit little-endian mono, plus long-press/release events; no physical frame cadence."
+    },
+    {
+      "url": "https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program.md",
+      "http_status": 200,
+      "page_updated": null,
+      "retrieved_body_sha256": "3cdfc68cca58296ba6454ad7a79a9e736e132becca3fec41d370558199978a11",
+      "evidence": "source-inspected",
+      "finding": "Vendor states mip_opt_out=true excludes requests from model improvement and retains data only for processing; no service retention was observed."
+    },
+    {
+      "url": "https://developers.deepgram.com/reference/speech-to-text/listen-streaming.md",
+      "http_status": 200,
+      "page_updated": null,
+      "retrieved_body_sha256": "e69555a8e3c8cee07732d21e3fcf6d519e250adbaf3f57b3c0d5372163fd0649",
+      "evidence": "source-inspected",
+      "finding": "Streaming schema exposes mip_opt_out with default false."
+    }
+  ],
+  "non_evidence": [
+    {
+      "url": "https://hub.evenrealities.com/llms.txt",
+      "http_status": 200,
+      "reason": "short HTML shell; not a usable index"
+    },
+    {
+      "url": "https://hub.evenrealities.com/sitemap.xml",
+      "http_status": 200,
+      "reason": "short HTML shell; not a usable index"
+    }
+  ],
+  "audits": [
+    {
+      "path": "g2-app",
+      "omit_dev": false,
+      "command": "npm audit --package-lock-only --ignore-scripts --json",
+      "exit_code": 1,
+      "affected_package_count": 5,
+      "affected_packages": {
+        "@vitest/mocker": "moderate",
+        "esbuild": "moderate",
+        "tinypool": "critical",
+        "vite": "high",
+        "vitest": "critical"
+      },
+      "interpretation": "registry advisories, not an exploitability test; no fixes or dependency changes"
+    },
+    {
+      "path": "g2-app",
+      "omit_dev": true,
+      "command": "npm audit --package-lock-only --ignore-scripts --json --omit=dev",
+      "exit_code": 0,
+      "affected_package_count": 0
+    },
+    {
+      "path": "probes/stt",
+      "omit_dev": false,
+      "command": "npm audit --package-lock-only --ignore-scripts --json",
+      "exit_code": 0,
+      "affected_package_count": 0
+    }
+  ],
+  "cross_probe_checks": {
+    "command": "npm test (in probes/stt)",
+    "passed": 27,
+    "added_checks": [
+      "Even source audit -> candidate STT manifest, unknown cadence stays null and stream refused",
+      "Simulated 100 ms / 3200 byte framing -> local mock, 10 frames / 32000 bytes"
+    ],
+    "actual_simulator_or_device_used": false,
+    "deepgram_service_used": false
+  },
+  "approval": {
+    "root_double_tap": "OS system exit mode 1",
+    "secondary_actions": "explicit contextual action menu design",
+    "hardware_validation_required_before_implementation": true
+  },
+  "boundaries": {
+    "credentials_read": false,
+    "wallet_or_device_interaction": false,
+    "mainnet_access": false,
+    "dependency_versions_changed": false,
+    "new_workers": false,
+    "production_menu_implemented": false
+  }
+}

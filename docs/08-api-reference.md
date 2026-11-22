@@ -43,6 +43,8 @@ Client messages:
 
 `listen_start` accepts optional `selected_order_code` (full code), capturing the client's current selection as voice-command context; omit it from idle. A parsed cancel intent uses only that captured, authorized selection. Binary audio is accepted only between listen start/stop. Unknown, stale or foreign draft/order IDs are rejected, except an already committed confirmation for this seller returns current state without creating or sending a second order. Confirmation consumes the current validated draft once. Drafts are transient and discarded on disconnect; durable order `draft_id` protects already committed confirmations. Navigation is local and never changes payment allocation. `request_total` returns a snapshot whose `today` field drives the total screen.
 
+The approved [action menu](07-glasses-ui.md) reuses these commands; no new endpoint is required. A menu request while recording sends `listen_stop` and waits for the parse result before opening the appropriate menu. `discard_draft` invalidates transient capture/parsing/draft state and returns to idle; late parser output from invalidated work must be ignored. It never changes a persisted order. Snapshot/total requests leave unconfirmed drafts intact. Menu cancellation retains the full code captured on entry and requires explicit confirmation; the backend revalidates its current state. OS exit stops local capture/discards transient work and closes the socket when the host exits; it never implicitly cancels payment orders. Hardware input validation is required before implementing the gesture/menu mapping.
+
 Server transient messages:
 
 ```jsonl
