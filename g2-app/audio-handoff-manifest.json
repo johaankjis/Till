@@ -1,0 +1,121 @@
+{
+  "schema_version": "1.0.0",
+  "probe_id": "milestone-1-assignment-a-even-hub-g2",
+  "retrieved_at": "2026-11-22",
+  "audio_contract": {
+    "candidate_until_hardware_verified": true,
+    "encoding": {
+      "value": "pcm_s16le",
+      "description": "Raw signed 16-bit little-endian linear PCM",
+      "status": "source-inspected"
+    },
+    "sample_rate_hz": {
+      "value": 16000,
+      "status": "source-inspected"
+    },
+    "channels": {
+      "value": 1,
+      "description": "mono",
+      "status": "source-inspected"
+    },
+    "sample_width_bits": {
+      "value": 16,
+      "status": "source-inspected"
+    },
+    "frame_shape": {
+      "wire_container_type": "Uint8Array",
+      "wire_field_path": "event.audioEvent.audioPcm",
+      "host_transport_encodings_supported_by_sdk": [
+        "number[]",
+        "base64 string"
+      ],
+      "additional_event_fields": {
+        "source": "AudioInputSource ('glasses' | 'phone')",
+        "direction": "number | null (raw glasses direction tag; null on phone mic or older hosts)",
+        "speakerRole": "AudioSpeakerRole ('self' | 'other' | 'unknown'; app-side heuristic, not firmware identity)"
+      },
+      "simulator_documented": {
+        "frame_duration_ms": 100,
+        "frame_samples": 1600,
+        "frame_bytes": 3200,
+        "status": "source-inspected",
+        "live_simulator_execution_status": "blocked",
+        "block_reason": "Linux x64 simulator binary requires libgdk-3.so.0, libwebkit2gtk-4.1.so.0, libgtk-3.so.0, libasound.so.2 and related desktop shared libraries not present in this headless container."
+      },
+      "real_g2_hardware": {
+        "frame_duration_ms": "unknown",
+        "frame_samples": "unknown",
+        "frame_bytes": "unknown",
+        "status": "blocked",
+        "reason": "Not specified in @evenrealities/even_hub_sdk@0.0.16 declarations or even-realities/evenhub-templates/asr source; requires live capture on physical Even G2 glasses paired with Even App >= 2.2.10."
+      }
+    },
+    "sdk_control_api": {
+      "start_call": "bridge.audioControl(true, AudioInputSource.Glasses)",
+      "stop_call": "bridge.audioControl(false)",
+      "default_source_verified_in_sdk": "glasses",
+      "startup_page_prerequisite": "createStartUpPageContainer must succeed before audioControl(true, AudioInputSource.Glasses)",
+      "manifest_permission_required": {
+        "name": "g2-microphone",
+        "desc_length_rule": "1-300 characters"
+      },
+      "sdk_wire_status": "offline/mock-tested"
+    },
+    "constraints": {
+      "resampling_applied": false,
+      "browser_mic_substitution_allowed_as_g2_evidence": false,
+      "background_capture_caveat": "Official Even Hub docs state Android Chromium WebView suspends audioControl(true, ...) when backgrounded or when phone screen locks; app must re-enable capture on foreground return.",
+      "protobuf_zero_value_trap": "OsEventTypeList.CLICK_EVENT is 0 and omitted on wire; handlers must check envelope presence before defaulting eventType so incoming audioEvent frames do not trigger single-tap handlers."
+    }
+  },
+  "provenance": [
+    {
+      "source_url": "https://github.com/even-realities/evenhub-templates/blob/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/asr/src/asr/stt.ts#L3-L4",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "8cb01354f5ee914c5fab97d06e6d13b28eeb5815",
+      "evidence_method": "source-inspected (local git clone of official publisher repo)",
+      "status": "source-inspected",
+      "notes": "States G2 mic emits PCM s16le @ 16 kHz, mono via bridge.audioControl(true) and event.audioEvent.audioPcm as Uint8Array."
+    },
+    {
+      "source_url": "https://github.com/even-realities/evenhub-templates/blob/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/asr/src/main.ts#L86-L159",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "8cb01354f5ee914c5fab97d06e6d13b28eeb5815",
+      "evidence_method": "source-inspected (local git clone of official publisher repo)",
+      "status": "source-inspected",
+      "notes": "Calls bridge.audioControl(true) after createStartUpPageContainer; reads event.audioEvent?.audioPcm; guards eventTypeOf() so audioEvent frames do not trigger CLICK_EVENT."
+    },
+    {
+      "source_url": "https://github.com/even-realities/evenhub-templates/blob/8cb01354f5ee914c5fab97d06e6d13b28eeb5815/asr/README.md#L38-L56",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "8cb01354f5ee914c5fab97d06e6d13b28eeb5815",
+      "evidence_method": "source-inspected (local git clone of official publisher repo)",
+      "status": "source-inspected",
+      "notes": "Documents PCM s16le, 16 kHz, mono via event.audioEvent.audioPcm (Uint8Array), 120 ms display debounce, 240-char trim, and g2-microphone permission."
+    },
+    {
+      "source_url": "https://registry.npmjs.org/@evenrealities/even_hub_sdk/-/even_hub_sdk-0.0.16.tgz",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "0.0.16 (shasum 69991d85afcb3b007fbe249d5164c7b960430e28)",
+      "evidence_method": "source-inspected (dist/index.d.ts L257-260, L1007-1058, L1413-1428) + offline/mock-tested (tests/probe.mock-transport.test.ts)",
+      "status": "offline/mock-tested",
+      "notes": "Verified AudioEvent.fromJson decodes both number[] and base64 string into Uint8Array, preserves source/direction/speakerRole, and audioControl defaults omitted source to 'glasses'."
+    },
+    {
+      "source_url": "https://registry.npmjs.org/@evenrealities/evenhub-simulator/-/evenhub-simulator-0.9.5.tgz",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "0.9.5 (gitHead 68be23d7c743141bad2dd832b298c2919f1a2415)",
+      "evidence_method": "source-inspected (README.md L109-115)",
+      "status": "source-inspected",
+      "notes": "Documents simulator audioEvent format: 16000 Hz, signed 16-bit little-endian PCM, 100 ms per event (3200 bytes, 1600 samples). Native binary blocked on headless Linux without GTK3/WebKit2GTK/ALSA."
+    },
+    {
+      "source_url": "https://hub.evenrealities.com/docs",
+      "retrieval_date": "2026-11-22",
+      "version_or_commit": "web-search-indexed (direct HTTP GET returned 403 from this container)",
+      "evidence_method": "source-inspected (via web search index of hub.evenrealities.com Device APIs, Simulator, Background & Lifecycle, and QA Guidelines pages)",
+      "status": "source-inspected",
+      "notes": "Corroborates AudioInputSource.Glasses vs Phone, g2-microphone permission, 16 kHz s16le mono PCM, and Android WebView background suspension."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# Local build, dependency, and package artifacts (owned inside g2-app/)
+node_modules/
+dist/
+*.ehpk
+.vite/
+.env
+.env.*
+!.env.example
+coverage/
+*.log

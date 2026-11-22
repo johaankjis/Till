@@ -1,0 +1,26 @@
+{
+  "name": "till-g2-probe",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Milestone 1 Even Hub G2 SDK & simulator external-integration probe (scaffolded from even-realities/evenhub-templates/minimal @ 8cb01354f5ee914c5fab97d06e6d13b28eeb5815)",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "pack": "npm run build && evenhub pack app.json dist",
+    "simulate": "evenhub-simulator http://localhost:5173"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "0.2.0",
+    "@evenrealities/evenhub-simulator": "0.9.5",
+    "typescript": "5.7.3",
+    "vite": "5.4.21",
+    "vitest": "3.2.7"
+  }
+}
