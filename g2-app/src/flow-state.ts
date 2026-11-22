@@ -1,31 +1,54 @@
 /**
- * Till Milestone 2 G2 frontend state machine and ASCII-safe lens screen formatter.
+ * Till Milestone 2 & Milestone 3 G2 frontend state machine and ASCII-safe lens screen formatter.
  *
- * Implements the thin hardcoded charge flow (no voice/STT, no long-press/menu bindings):
+ * Implements the M2 hardcoded fallback charge flow (default) and M3 voice-to-charge flow
+ * (explicit browser simulation or strictly gated native G2 microphone capture; no long-press/menu bindings):
  * - OFFLINE: unpaired, connecting, disconnected/retrying (stale data visibly marked), watcher catching_up
- * - IDLE: tap sends `prepare_charge` (when authenticated & watcher healthy)
- * - CONFIRM: shows exact formatted amount/customer (e.g. `0.5 GRAM -> @alex`); tap sends `confirm` with `draft_id` (one-shot + same-draft retry)
+ * - IDLE: tap sends `prepare_charge` (default M2 mode) OR `listen_start` (explicit voice mode)
+ * - LISTENING: waits for server `listening` ACK before audio, shows live partial/final transcript & `processing`, next tap sends `listen_stop`
+ * - CONFIRM: shows exact formatted amount/customer (e.g. `0.5 GRAM -> @alex` or `12 GRAM -> @alex`); tap sends `confirm` with `draft_id` (one-shot + same-draft retry)
  * - WAITING: pending/underpaid open orders with full-code selection, collision-safe suffix display, wrap scroll
  * - PAID: 4-second celebration ONLY for newly observed transitions after hydration; static recognizable settled view on reconnect
- * - PROBLEM: partial (`underpaid` / `partial_closed`), unmatched payments, Telegram `delivery_error`, `watcher_error`, server errors
+ * - PROBLEM: partial (`underpaid` / `partial_closed`), unmatched payments, Telegram `delivery_error`, `watcher_error`, `voice_error`, server errors
  */
 
 import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
-import type {
-  ClientCommandMessage,
-  ConfirmDraftMessage,
-  FrontendScreen,
-  OrderSnapshot,
-  ProblemSnapshot,
-  ResolvedProblem,
-  ServerErrorMessage,
-  SnapshotMessage,
+import {
+  CANDIDATE_AUDIO_FORMAT,
+  DEFAULT_SIMULATION_VOICE_TEXT,
+  MAX_AUDIO_BYTES,
+  MAX_TRANSCRIPT_CHARS,
+  MAX_VOICE_SECONDS,
+  VOICE_SILENCE_STOP_MS,
+  type ChargeInputMode,
+  type ClientCommandMessage,
+  type ConfirmDraftMessage,
+  type FrontendScreen,
+  type ListenStartCommand,
+  type ListeningMessage,
+  type NativeVoiceGateConfig,
+  type OrderSnapshot,
+  type ProblemSnapshot,
+  type ProcessingMessage,
+  type ResolvedProblem,
+  type ServerErrorMessage,
+  type SnapshotMessage,
+  type TranscriptMessage,
+  type VoiceMetricsMessage,
+  type VoicePhase,
 } from './types'
+import {
+  pcmByteLengthToDurationMs,
+  pcmHasSpeechEnergy,
+  splitAlignedPcmFrames,
+} from './voice-audio'
 import type { TimerScheduler } from './ws-client'
 
 export const DEFAULT_CELEBRATION_DURATION_MS = 4000
 export const DEFAULT_CONFIRM_RETRY_TIMEOUT_MS = 5000
+export const DEFAULT_MAX_VOICE_DURATION_MS = MAX_VOICE_SECONDS * 1000
+export const DEFAULT_VOICE_SILENCE_STOP_MS = VOICE_SILENCE_STOP_MS
 
 export type ConnectionState =
   | 'unpaired'
@@ -39,6 +62,39 @@ export interface PaidViewState {
   order: OrderSnapshot
   isCelebration: boolean
   expiresAtMs: number | null
+}
+
+export interface VoiceSessionState {
+  phase: VoicePhase
+  voiceId: string | null
+  requestedSimulation: boolean
+  simulation: boolean
+  transcriptText: string
+  isFinalTranscript: boolean
+  audioBytesSent: number
+  audioFramesSent: number
+  speechDetected: boolean
+  silenceAccumulatedMs: number
+  nativeMicActive: boolean
+  selectedOrderCode: string | null
+}
+
+export interface VoiceMetricsState {
+  voiceId: string
+  simulation: boolean
+  metrics: Record<string, number>
+}
+
+export interface NativeAudioHooks {
+  startCapture(voiceId: string): void
+  stopCapture(reason: string): void
+}
+
+export interface SendVoiceAudioResult {
+  sentBytes: number
+  framesSent: number
+  stopped: boolean
+  rejectedReason?: string
 }
 
 export interface TillFlowState {
@@ -56,6 +112,11 @@ export interface TillFlowState {
   confirmInFlight: boolean
   confirmTimedOut: boolean
   confirmAttempts: number
+  inputMode: ChargeInputMode
+  simulationText: string
+  nativeVoiceGate: NativeVoiceGateConfig
+  voice: VoiceSessionState | null
+  lastVoiceMetrics: VoiceMetricsState | null
   paidView: PaidViewState | null
   allProblems: ResolvedProblem[]
   activeProblems: ResolvedProblem[]
@@ -69,11 +130,17 @@ export interface TillFlowState {
 
 export interface TillFlowOptions {
   sendCommand: (command: ClientCommandMessage) => boolean
+  sendBinaryAudio?: (pcm: Uint8Array) => boolean
   onChange?: (state: TillFlowState) => void
   now?: () => number
   scheduler?: TimerScheduler
   celebrationDurationMs?: number
   confirmRetryTimeoutMs?: number
+  maxVoiceDurationMs?: number
+  voiceSilenceStopMs?: number
+  initialInputMode?: ChargeInputMode
+  initialSimulationText?: string
+  nativeVoiceGate?: Partial<NativeVoiceGateConfig>
 }
 
 function compareOpenOrders(a: OrderSnapshot, b: OrderSnapshot): number {
@@ -201,6 +268,7 @@ export function resolveProblemsFromSnapshot(
   openOrders: readonly OrderSnapshot[],
   displayRefs: ReadonlyMap<string, string>,
   transientError: { id: string; message: string } | null,
+  voiceError: { id: string; message: string } | null = null,
 ): ResolvedProblem[] {
   const list: ResolvedProblem[] = []
   const seenKeys = new Set<string>()
@@ -224,6 +292,21 @@ export function resolveProblemsFromSnapshot(
       remainingNano: null,
       message: 'Chain watcher error; new charges paused',
       observedAt: snapshot.watcher.last_checked_at,
+    })
+  }
+
+  if (voiceError) {
+    pushUnique({
+      key: `voice_error:${voiceError.id}`,
+      kind: 'voice_error',
+      dismissible: true,
+      fullCode: null,
+      displayRef: null,
+      customer: null,
+      amountNano: null,
+      remainingNano: null,
+      message: voiceError.message,
+      observedAt: snapshot.server_time,
     })
   }
 
@@ -306,7 +389,8 @@ export function formatLensScreen(
   state: Omit<TillFlowState, 'lensText'>,
   referenceNowMs: number,
 ): string {
-  const { screen, snapshot, openOrders, displayRefs, draft, paidView, activeProblems } = state
+  const { screen, snapshot, openOrders, displayRefs, draft, voice, paidView, activeProblems } =
+    state
 
   if (screen === 'OFFLINE') {
     if (state.connection === 'unpaired') {
@@ -330,6 +414,49 @@ export function formatLensScreen(
         : `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano)}`
       : 'No cached state'
     return ['Offline | retrying', 'New charges paused', truncateLine(staleDetail, 28)].join('\n')
+  }
+
+  if (screen === 'LISTENING' && voice) {
+    if (voice.phase === 'starting') {
+      return [
+        voice.requestedSimulation ? 'Starting voice (SIM)...' : 'Starting mic...',
+        'Wait for listening ACK',
+        'Double-tap: exit',
+      ].join('\n')
+    }
+    if (voice.phase === 'stopping' || voice.phase === 'processing') {
+      const line1 = voice.phase === 'processing' ? 'Parsing...' : 'Finishing...'
+      const line2 = voice.transcriptText
+        ? truncateLine(`"${voice.transcriptText}"`, 28)
+        : 'Processing voice'
+      const line3 = voice.simulation ? 'SIMULATION | Please wait' : 'Please wait'
+      return [line1, line2, line3].join('\n')
+    }
+    const line1 = voice.simulation ? 'Listening (SIM)...' : 'Listening...'
+    const line2 = voice.transcriptText
+      ? truncateLine(`"${voice.transcriptText}"`, 28)
+      : voice.simulation
+        ? 'Simulated voice ready'
+        : 'Speak charge...'
+    return [line1, line2, 'Tap: stop & parse'].join('\n')
+  }
+
+  if (screen === 'CONFIRM' && draft) {
+    const amountLabel = safeFormatNano(draft.amount_nano, draft.asset) ?? `${draft.amount_nano} ${draft.asset}`
+    const customerHandle = `@${toAsciiSafe(draft.customer.replace(/^@+/, ''))}`
+    const line1 = truncateLine(`${amountLabel} -> ${customerHandle}`, 28)
+    const line2 = state.confirmInFlight
+      ? state.confirmTimedOut
+        ? 'Tap: retry send'
+        : 'Sending...'
+      : state.confirmTimedOut || state.confirmAttempts > 0
+        ? 'Tap: retry send'
+        : 'Tap: send'
+    const line3 =
+      draft.simulation === true || snapshot?.simulation
+        ? 'SIMULATION | Mock mode'
+        : 'Double-tap: exit'
+    return [line1, line2, line3].join('\n')
   }
 
   if (screen === 'PAID' && paidView) {
@@ -367,21 +494,6 @@ export function formatLensScreen(
     return [...headerLines, line2, line3].join('\n')
   }
 
-  if (screen === 'CONFIRM' && draft) {
-    const amountLabel = safeFormatNano(draft.amount_nano, draft.asset) ?? `${draft.amount_nano} ${draft.asset}`
-    const customerHandle = `@${toAsciiSafe(draft.customer.replace(/^@+/, ''))}`
-    const line1 = truncateLine(`${amountLabel} -> ${customerHandle}`, 28)
-    const line2 = state.confirmInFlight
-      ? state.confirmTimedOut
-        ? 'Tap: retry send'
-        : 'Sending...'
-      : state.confirmTimedOut || state.confirmAttempts > 0
-        ? 'Tap: retry send'
-        : 'Tap: send'
-    const line3 = snapshot?.simulation ? 'SIMULATION | Mock mode' : 'Double-tap: exit'
-    return [line1, line2, line3].join('\n')
-  }
-
   if (screen === 'PROBLEM' && activeProblems.length > 0) {
     const selected =
       activeProblems.find(p => p.key === state.selectedProblemKey) ?? activeProblems[0]
@@ -389,6 +501,14 @@ export function formatLensScreen(
 
     if (selected.kind === 'watcher_error') {
       return ['Watcher error', 'New charges paused', 'Check backend status'].join('\n')
+    }
+
+    if (selected.kind === 'voice_error') {
+      return [
+        'Voice error',
+        truncateLine(selected.message ?? 'Repeat charge', 28),
+        truncateLine(`Tap: ok to repeat${moreSuffix}`, 28),
+      ].join('\n')
     }
 
     if (selected.kind === 'server_error') {
@@ -469,7 +589,14 @@ export function formatLensScreen(
       ? 'Till | Demo (MOCK)'
       : 'Till'
   const line1 = truncateLine(titleBase, 28)
-  const line2 = state.prepareInFlight ? 'Preparing charge...' : 'Tap to charge'
+  const line2 =
+    state.inputMode === 'voice_simulation'
+      ? 'Tap to speak (SIM)'
+      : state.inputMode === 'voice_native'
+        ? 'Tap to speak'
+        : state.prepareInFlight
+          ? 'Preparing charge...'
+          : 'Tap to charge'
   const todayLine = snapshot
     ? `Today: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
     : 'Today: 0 sales | 0 GRAM'
@@ -478,11 +605,14 @@ export function formatLensScreen(
 
 export class TillFlowStore {
   private readonly sendCommand: (command: ClientCommandMessage) => boolean
+  private readonly sendBinaryAudio: (pcm: Uint8Array) => boolean
   private readonly onChange?: (state: TillFlowState) => void
   private readonly now: () => number
   private readonly scheduler: TimerScheduler
   private readonly celebrationDurationMs: number
   private readonly confirmRetryTimeoutMs: number
+  private readonly maxVoiceDurationMs: number
+  private readonly voiceSilenceStopMs: number
 
   private connection: ConnectionState = 'unpaired'
   private connectionMessage: string | null = null
@@ -498,6 +628,13 @@ export class TillFlowStore {
   private confirmTimedOut = false
   private confirmAttempts = 0
   private knownOrderCodesAtDraft = new Set<string>()
+  private inputMode: ChargeInputMode
+  private simulationText: string
+  private nativeVoiceGate: NativeVoiceGateConfig
+  private nativeAudioHooks: NativeAudioHooks | null = null
+  private voice: VoiceSessionState | null = null
+  private lastAcceptedVoiceId: string | null = null
+  private lastVoiceMetrics: VoiceMetricsState | null = null
   private paidView: PaidViewState | null = null
   private celebratedPaidCodes = new Set<string>()
   private previousOpenOrderCodes = new Set<string>()
@@ -505,6 +642,7 @@ export class TillFlowStore {
   private dismissedProblemKeys = new Set<string>()
   private selectedProblemKey: string | null = null
   private transientError: { id: string; message: string } | null = null
+  private voiceError: { id: string; message: string } | null = null
   private transientErrorSeq = 0
   private serverClockOffsetMs = 0
   private lastEventLabel = 'init'
@@ -512,9 +650,12 @@ export class TillFlowStore {
 
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private voiceMaxDurationTimer: ReturnType<typeof setTimeout> | null = null
+  private voiceSilenceTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: TillFlowOptions) {
     this.sendCommand = options.sendCommand
+    this.sendBinaryAudio = options.sendBinaryAudio ?? (() => false)
     this.onChange = options.onChange
     this.now = options.now ?? (() => Date.now())
     this.scheduler = options.scheduler ?? {
@@ -523,6 +664,23 @@ export class TillFlowStore {
     }
     this.celebrationDurationMs = options.celebrationDurationMs ?? DEFAULT_CELEBRATION_DURATION_MS
     this.confirmRetryTimeoutMs = options.confirmRetryTimeoutMs ?? DEFAULT_CONFIRM_RETRY_TIMEOUT_MS
+    this.maxVoiceDurationMs = options.maxVoiceDurationMs ?? DEFAULT_MAX_VOICE_DURATION_MS
+    this.voiceSilenceStopMs = options.voiceSilenceStopMs ?? DEFAULT_VOICE_SILENCE_STOP_MS
+    this.inputMode = options.initialInputMode ?? 'hardcoded_m2'
+    this.simulationText = (options.initialSimulationText ?? DEFAULT_SIMULATION_VOICE_TEXT)
+      .trim()
+      .slice(0, MAX_TRANSCRIPT_CHARS)
+    this.nativeVoiceGate = {
+      verifiedFormatGate: options.nativeVoiceGate?.verifiedFormatGate === true,
+      liveBackendConfigured: options.nativeVoiceGate?.liveBackendConfigured === true,
+    }
+  }
+
+  attachNativeAudioHooks(hooks: NativeAudioHooks | null): void {
+    if (this.nativeAudioHooks && this.voice?.nativeMicActive) {
+      this.stopNativeCaptureIfActive('hooks_replaced')
+    }
+    this.nativeAudioHooks = hooks
   }
 
   getState(): TillFlowState {
@@ -537,6 +695,7 @@ export class TillFlowStore {
           this.openOrders,
           this.displayRefs,
           this.transientError,
+          this.voiceError,
         )
       : []
 
@@ -569,6 +728,16 @@ export class TillFlowStore {
       confirmInFlight: this.confirmInFlight,
       confirmTimedOut: this.confirmTimedOut,
       confirmAttempts: this.confirmAttempts,
+      inputMode: this.inputMode,
+      simulationText: this.simulationText,
+      nativeVoiceGate: { ...this.nativeVoiceGate },
+      voice: this.voice ? { ...this.voice } : null,
+      lastVoiceMetrics: this.lastVoiceMetrics
+        ? {
+            ...this.lastVoiceMetrics,
+            metrics: { ...this.lastVoiceMetrics.metrics },
+          }
+        : null,
       paidView: this.paidView ? { ...this.paidView } : null,
       allProblems,
       activeProblems,
@@ -594,12 +763,95 @@ export class TillFlowStore {
     )
   }
 
+  /**
+   * Fail-closed native G2 microphone gate check (docs/17-milestone-3-contracts.md):
+   * - Physical G2 PCM format/cadence must be explicitly verified (`verifiedFormatGate === true`).
+   * - Live backend must be explicitly configured (`liveBackendConfigured === true`).
+   * - Backend snapshot must NOT report mock/simulation mode (`snapshot.simulation !== true`).
+   * - Real native audio hooks must be attached and connection/watcher must be healthy.
+   */
+  canStartNativeVoice(): { allowed: boolean; reason: string } {
+    if (!this.nativeVoiceGate.verifiedFormatGate) {
+      return {
+        allowed: false,
+        reason: 'Mic blocked: format unverified',
+      }
+    }
+    if (!this.nativeVoiceGate.liveBackendConfigured) {
+      return {
+        allowed: false,
+        reason: 'Mic blocked: no live backend',
+      }
+    }
+    if (!this.isHealthyForNewCharge()) {
+      return {
+        allowed: false,
+        reason: 'Voice blocked: backend offline',
+      }
+    }
+    if (this.snapshot?.simulation !== false) {
+      return {
+        allowed: false,
+        reason: 'Mock backend refuses mic',
+      }
+    }
+    if (!this.nativeAudioHooks) {
+      return {
+        allowed: false,
+        reason: 'No native G2 audio bridge',
+      }
+    }
+    return { allowed: true, reason: 'ok' }
+  }
+
+  setInputMode(mode: ChargeInputMode): void {
+    if (this.inputMode === mode) return
+    if (this.voice !== null) {
+      this.abortVoiceSession('mode_change', this.connection === 'authenticated')
+    }
+    this.inputMode = mode
+    this.lastEventLabel = `input_mode:${mode}`
+    this.emit()
+  }
+
+  setSimulationText(text: string): void {
+    this.simulationText = text.trim().slice(0, MAX_TRANSCRIPT_CHARS)
+    this.lastEventLabel = 'voice:sim_text_updated'
+    this.emit()
+  }
+
+  setNativeVoiceGate(gate: Partial<NativeVoiceGateConfig>): void {
+    this.nativeVoiceGate = {
+      verifiedFormatGate:
+        gate.verifiedFormatGate !== undefined
+          ? gate.verifiedFormatGate === true
+          : this.nativeVoiceGate.verifiedFormatGate,
+      liveBackendConfigured:
+        gate.liveBackendConfigured !== undefined
+          ? gate.liveBackendConfigured === true
+          : this.nativeVoiceGate.liveBackendConfigured,
+    }
+    if (
+      this.voice !== null &&
+      !this.voice.requestedSimulation &&
+      (!this.nativeVoiceGate.verifiedFormatGate || !this.nativeVoiceGate.liveBackendConfigured)
+    ) {
+      this.abortVoiceSession('gate_revoked', this.connection === 'authenticated')
+    }
+    this.lastEventLabel = 'voice:native_gate_updated'
+    this.emit()
+  }
+
   setUnpaired(message?: string): void {
+    this.abortVoiceSession('unpaired', false)
     this.clearTimers()
     this.connection = 'unpaired'
     this.connectionMessage = message ?? null
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
+    this.lastVoiceMetrics = null
     this.paidView = null
     this.lastEventLabel = 'unpaired'
     this.emit()
@@ -622,27 +874,34 @@ export class TillFlowStore {
 
   /**
    * Handles socket disconnect:
+   * - Stops any active microphone capture immediately.
+   * - Discards unfinished transient voice state and unconfirmed draft.
    * - Enters OFFLINE while keeping last-known snapshot visibly stale.
-   * - Discards any unconfirmed draft and clears active celebration replay.
    * - Preserves `selectedOrderCode` (full code) for post-reconnect hydration.
    */
   handleDisconnected(reason: string): void {
+    this.abortVoiceSession('disconnected', false)
     this.clearTimers()
     this.connection = 'offline'
     this.connectionMessage = reason || 'Offline; retrying'
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
     this.paidView = null
     this.lastEventLabel = 'ws:disconnected'
     this.emit()
   }
 
   handleAuthRejected(reason: string): void {
+    this.abortVoiceSession('auth_rejected', false)
     this.clearTimers()
     this.connection = 'auth_error'
     this.connectionMessage = reason || 'Session expired; re-pair required'
     this.hydratedOnCurrentConnection = false
     this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
     this.paidView = null
     this.lastEventLabel = 'ws:auth_rejected'
     this.emit()
@@ -654,7 +913,7 @@ export class TillFlowStore {
    *   triggering/replaying a 4-second PAID celebration. If the preserved `selectedOrderCode`
    *   settled to `paid` while offline, surfaces a static recognizable `PAID` settled view.
    * - Subsequent snapshots on the same connection trigger a 4-second `PAID` celebration ONLY
-   *   for newly observed `paid` transitions.
+   *   for newly observed `paid` transitions, and NEVER clobber active LISTENING/processing/CONFIRM UI.
    */
   applySnapshot(snapshot: SnapshotMessage, isFirstOnConnection: boolean): void {
     this.connection = 'authenticated'
@@ -675,9 +934,12 @@ export class TillFlowStore {
 
     if (isFirstOnConnection || !this.hydratedOnCurrentConnection) {
       // Fresh connection / reconnect hydration: NEVER replay 4s PAID celebration.
+      this.abortVoiceSession('hydrated', false)
       this.clearCelebrationTimer()
       this.paidView = null
       this.discardLocalDraftOnly()
+      this.voiceError = null
+      this.lastAcceptedVoiceId = null
 
       for (const paidOrder of terminalPaidOrders) {
         this.celebratedPaidCodes.add(paidOrder.code)
@@ -736,7 +998,10 @@ export class TillFlowStore {
 
       if (newlyPaid) {
         this.celebratedPaidCodes.add(newlyPaid.code)
-        this.startPaidCelebration(newlyPaid)
+        // Background snapshots must not clobber active LISTENING/processing/CONFIRM UI.
+        if (this.voice === null && this.draft === null) {
+          this.startPaidCelebration(newlyPaid)
+        }
       }
 
       if (newlyCreatedCode && openCodes.has(newlyCreatedCode)) {
@@ -761,15 +1026,222 @@ export class TillFlowStore {
     this.previousOpenOrderCodes = openCodes
     this.previousTerminalPaidCodes = new Set(terminalPaidOrders.map(o => o.code))
 
-    // If watcher is no longer healthy, drop unconfirmed draft so seller cannot confirm blindly.
-    if (snapshot.watcher.status !== 'healthy' && this.draft) {
-      this.discardLocalDraftOnly()
+    // If watcher is no longer healthy, stop active voice capture and drop unconfirmed draft.
+    if (snapshot.watcher.status !== 'healthy') {
+      if (this.voice !== null) {
+        this.abortVoiceSession('watcher_unhealthy', false)
+      }
+      if (this.draft !== null) {
+        this.discardLocalDraftOnly()
+      }
     }
 
     this.emit()
   }
 
+  /**
+   * Handles server `{type:'listening', voice_id, simulation}` ACK.
+   * Only accepted while waiting for start ACK (`voice.phase === 'starting'`).
+   * Refuses mock/simulation responses when client requested native live capture.
+   */
+  handleVoiceListening(message: ListeningMessage): void {
+    if (!this.voice || this.voice.phase !== 'starting') {
+      return
+    }
+    if (!this.voice.requestedSimulation && message.simulation) {
+      this.abortVoiceSession('mock_backend_refused', this.connection === 'authenticated')
+      this.setVoiceError('Backend is in mock mode; native mic refused')
+      this.lastEventLabel = 'voice:refused(mock_backend)'
+      this.emit()
+      return
+    }
+
+    this.voice.voiceId = message.voice_id
+    this.voice.simulation = message.simulation
+    this.voice.phase = 'listening'
+    this.lastEventLabel = `voice:listening(${message.voice_id})`
+    this.scheduleVoiceMaxDurationTimer(message.voice_id)
+
+    if (!this.voice.requestedSimulation) {
+      this.voice.nativeMicActive = true
+      this.nativeAudioHooks?.startCapture(message.voice_id)
+    }
+
+    this.emit()
+  }
+
+  /**
+   * Handles server `{type:'transcript', voice_id, text, is_final, simulation}`.
+   * Ignores stale events whose `voice_id` does not match the active voice session.
+   */
+  handleVoiceTranscript(message: TranscriptMessage): void {
+    if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
+      return
+    }
+    this.voice.transcriptText = message.text.slice(0, MAX_TRANSCRIPT_CHARS)
+    this.voice.isFinalTranscript = message.is_final
+    this.lastEventLabel = `voice:transcript(${message.voice_id},${message.is_final ? 'final' : 'partial'})`
+    this.emit()
+  }
+
+  /**
+   * Handles server `{type:'processing', voice_id}`.
+   * Stops active microphone capture immediately and ignores stale `voice_id`s.
+   */
+  handleVoiceProcessing(message: ProcessingMessage): void {
+    if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
+      return
+    }
+    this.stopNativeCaptureIfActive('processing')
+    this.clearVoiceTimers()
+    this.voice.phase = 'processing'
+    this.lastEventLabel = `voice:processing(${message.voice_id})`
+    this.emit()
+  }
+
+  /**
+   * Handles server `{type:'voice_metrics', voice_id, simulation, metrics}`.
+   * Ignores stale metrics belonging to older/discarded voice sessions.
+   */
+  handleVoiceMetrics(message: VoiceMetricsMessage): void {
+    const matchesActiveVoice = this.voice !== null && this.voice.voiceId === message.voice_id
+    const matchesCurrentDraft = this.draft !== null && this.draft.voice_id === message.voice_id
+    const matchesLastAccepted =
+      this.lastAcceptedVoiceId !== null && this.lastAcceptedVoiceId === message.voice_id
+
+    if (!matchesActiveVoice && !matchesCurrentDraft && !matchesLastAccepted) {
+      return
+    }
+
+    this.lastVoiceMetrics = {
+      voiceId: message.voice_id,
+      simulation: message.simulation,
+      metrics: { ...message.metrics },
+    }
+    this.lastEventLabel = `voice:metrics(${message.voice_id})`
+    this.emit()
+  }
+
+  /**
+   * Streams raw PCM audio frames ONLY between `listening` ACK and `listen_stop`.
+   * Enforces s16le even alignment, <= 64,000 bytes/frame, <= 960,000 total bytes,
+   * and 1.5s PCM silence-after-speech automatic capture stop.
+   */
+  sendVoiceAudioFrame(
+    pcm: Uint8Array,
+    options?: { source?: 'simulated' | 'native' },
+  ): SendVoiceAudioResult {
+    if (!this.voice || this.voice.phase !== 'listening' || !this.voice.voiceId) {
+      return {
+        sentBytes: 0,
+        framesSent: 0,
+        stopped: false,
+        rejectedReason: 'Cannot send PCM audio outside active listening ACK state',
+      }
+    }
+    if (options?.source === 'native' && this.voice.requestedSimulation) {
+      return {
+        sentBytes: 0,
+        framesSent: 0,
+        stopped: false,
+        rejectedReason: 'Native audio frames are ignored during simulated voice preview',
+      }
+    }
+
+    const remainingBytes = MAX_AUDIO_BYTES - this.voice.audioBytesSent
+    const split = splitAlignedPcmFrames(pcm, remainingBytes)
+    if (!split.ok) {
+      const reason = split.error ?? 'Invalid PCM audio frame'
+      this.abortVoiceSession('unaligned_pcm', this.connection === 'authenticated')
+      this.setVoiceError(reason)
+      this.lastEventLabel = 'voice:error(unaligned_pcm)'
+      this.emit()
+      return {
+        sentBytes: 0,
+        framesSent: 0,
+        stopped: true,
+        rejectedReason: reason,
+      }
+    }
+
+    let sentBytes = 0
+    let framesSent = 0
+    let hadSpeech = false
+    for (const frame of split.frames) {
+      const ok = this.sendBinaryAudio(frame)
+      if (!ok) {
+        this.abortVoiceSession('binary_send_failed', false)
+        this.setVoiceError('Audio send failed; repeat charge')
+        this.lastEventLabel = 'voice:error(binary_send_failed)'
+        this.emit()
+        return {
+          sentBytes,
+          framesSent,
+          stopped: true,
+          rejectedReason: 'WebSocket binary audio send failed',
+        }
+      }
+      sentBytes += frame.byteLength
+      framesSent += 1
+      this.voice.audioBytesSent += frame.byteLength
+      this.voice.audioFramesSent += 1
+      if (pcmHasSpeechEnergy(frame)) {
+        hadSpeech = true
+      }
+    }
+
+    let stopped = false
+    if (sentBytes > 0) {
+      if (hadSpeech) {
+        this.voice.speechDetected = true
+        this.voice.silenceAccumulatedMs = 0
+        this.scheduleVoiceSilenceTimer(this.voice.voiceId)
+      } else if (this.voice.speechDetected) {
+        this.voice.silenceAccumulatedMs += pcmByteLengthToDurationMs(sentBytes)
+        if (this.voice.silenceAccumulatedMs >= this.voiceSilenceStopMs) {
+          this.stopListeningInternal('silence_pcm')
+          stopped = true
+        }
+      }
+    }
+
+    if (!stopped && (this.voice.audioBytesSent >= MAX_AUDIO_BYTES || split.limitReached)) {
+      this.stopListeningInternal('max_bytes')
+      stopped = true
+    }
+
+    if (!stopped && framesSent > 0) {
+      this.lastEventLabel = `voice:pcm(${this.voice.audioBytesSent}B)`
+      this.emit()
+    }
+
+    return { sentBytes, framesSent, stopped }
+  }
+
+  /**
+   * Called by the native SDK bridge controller if `audioControl(true, Glasses)` fails or throws.
+   */
+  handleNativeAudioFailure(message: string): void {
+    const hadActiveVoice = this.voice !== null
+    this.abortVoiceSession('native_mic_error', hadActiveVoice && this.connection === 'authenticated')
+    this.setVoiceError(message || 'G2 microphone unavailable')
+    this.lastEventLabel = 'voice:native_mic_error'
+    this.emit()
+  }
+
   handleConfirmDraft(draft: ConfirmDraftMessage): void {
+    // Voice-scoped confirm frames MUST match the active voice_id (ignore stale/discarded voice results).
+    if (draft.voice_id !== undefined) {
+      if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== draft.voice_id) {
+        return
+      }
+      this.stopNativeCaptureIfActive('confirm')
+      this.clearVoiceTimers()
+      this.lastAcceptedVoiceId = draft.voice_id
+      this.voice = null
+      this.voiceError = null
+    }
+
     this.prepareInFlight = false
     this.clearConfirmRetryTimer()
     this.draft = {
@@ -790,6 +1262,35 @@ export class TillFlowStore {
   handleServerError(error: ServerErrorMessage): void {
     const msg = error.message || 'Backend error'
     const lower = msg.toLowerCase()
+
+    // Voice-scoped errors: ignore when stale, otherwise stop capture & surface safe repeat recovery.
+    if (error.voice_id !== undefined) {
+      if (!this.voice || this.voice.voiceId !== error.voice_id) {
+        return
+      }
+      this.abortVoiceSession('server_voice_error', false)
+      this.setVoiceError(msg)
+      this.lastEventLabel = `voice_error:${toAsciiSafe(msg)}`
+      this.emit()
+      return
+    }
+
+    if (error.stage === 'voice') {
+      if (!this.voice) {
+        return
+      }
+      this.abortVoiceSession('server_voice_error', false)
+      this.setVoiceError(msg)
+      this.lastEventLabel = `voice_error:${toAsciiSafe(msg)}`
+      this.emit()
+      return
+    }
+
+    // Non-voice error while a voice session is active (e.g. command rejected): stop capture cleanly.
+    if (this.voice !== null) {
+      this.abortVoiceSession('server_error', false)
+    }
+
     this.prepareInFlight = false
 
     if (this.confirmInFlight) {
@@ -830,10 +1331,12 @@ export class TillFlowStore {
       return
     }
 
-    if (state.screen === 'PAID') {
-      this.clearCelebrationTimer()
-      this.paidView = null
-      this.lastEventLabel = 'tap:dismiss_paid'
+    if (state.screen === 'LISTENING' && this.voice) {
+      if (this.voice.phase === 'listening') {
+        this.stopListeningInternal('tap')
+        return
+      }
+      this.lastEventLabel = `tap:ignored(voice_${this.voice.phase})`
       this.emit()
       return
     }
@@ -864,6 +1367,14 @@ export class TillFlowStore {
       return
     }
 
+    if (state.screen === 'PAID') {
+      this.clearCelebrationTimer()
+      this.paidView = null
+      this.lastEventLabel = 'tap:dismiss_paid'
+      this.emit()
+      return
+    }
+
     if (state.screen === 'PROBLEM' && state.activeProblems.length > 0) {
       const selected =
         state.activeProblems.find(p => p.key === this.selectedProblemKey) ??
@@ -877,6 +1388,9 @@ export class TillFlowStore {
       if (selected.kind === 'server_error') {
         this.transientError = null
       }
+      if (selected.kind === 'voice_error') {
+        this.voiceError = null
+      }
       this.lastEventLabel = `tap:dismiss(${selected.kind})`
       this.emit()
       return
@@ -888,19 +1402,55 @@ export class TillFlowStore {
         this.emit()
         return
       }
-      if (this.prepareInFlight) {
-        this.lastEventLabel = 'tap:ignored(prepare_in_flight)'
+
+      if (this.inputMode === 'hardcoded_m2') {
+        if (this.prepareInFlight) {
+          this.lastEventLabel = 'tap:ignored(prepare_in_flight)'
+          this.emit()
+          return
+        }
+        const sent = this.sendCommand({ type: 'prepare_charge' })
+        if (sent) {
+          this.prepareInFlight = true
+          this.lastEventLabel = 'prepare_charge'
+        } else {
+          this.lastEventLabel = 'prepare_charge:blocked(not_authenticated)'
+        }
         this.emit()
         return
       }
-      const sent = this.sendCommand({ type: 'prepare_charge' })
-      if (sent) {
-        this.prepareInFlight = true
-        this.lastEventLabel = 'prepare_charge'
-      } else {
-        this.lastEventLabel = 'prepare_charge:blocked(not_authenticated)'
+
+      const selectedCodeContext =
+        state.screen === 'WAITING' && this.selectedOrderCode ? this.selectedOrderCode : undefined
+
+      if (this.inputMode === 'voice_simulation') {
+        const text = this.simulationText.trim().slice(0, MAX_TRANSCRIPT_CHARS)
+        if (text.length === 0) {
+          this.setVoiceError('Enter simulated speech text')
+          this.lastEventLabel = 'voice:blocked(empty_simulation_text)'
+          this.emit()
+          return
+        }
+        this.startVoiceListen({
+          simulation: true,
+          simulationText: text,
+          selectedOrderCode: selectedCodeContext,
+        })
+        return
       }
-      this.emit()
+
+      // voice_native: strictly gated; refuse mock backend or unverified hardware PCM format.
+      const gate = this.canStartNativeVoice()
+      if (!gate.allowed) {
+        this.setVoiceError(gate.reason)
+        this.lastEventLabel = 'voice:blocked(native_gate)'
+        this.emit()
+        return
+      }
+      this.startVoiceListen({
+        simulation: false,
+        selectedOrderCode: selectedCodeContext,
+      })
     }
   }
 
@@ -934,14 +1484,39 @@ export class TillFlowStore {
   }
 
   /**
-   * Called on root double-tap BEFORE `bridge.shutDownPageContainer(1)`.
-   * Discards only transient unconfirmed draft; NEVER cancels persisted backend orders.
+   * Explicitly cancels active voice recording/parsing or discards an unconfirmed draft
+   * so the seller can repeat or correct a charge without mutating any persisted order.
    */
-  handleDoubleTapExit(): void {
-    const hadUnconfirmedDraft = this.draft !== null || this.prepareInFlight
-    if (hadUnconfirmedDraft && this.connection === 'authenticated') {
+  discardDraft(): void {
+    const hadTransient = this.voice !== null || this.draft !== null || this.prepareInFlight
+    this.stopNativeCaptureIfActive('discard_draft')
+    this.clearVoiceTimers()
+    if (hadTransient && this.connection === 'authenticated') {
       this.sendCommand({ type: 'discard_draft' })
     }
+    this.voice = null
+    this.lastAcceptedVoiceId = null
+    this.voiceError = null
+    this.discardLocalDraftOnly()
+    this.lastEventLabel = 'discard_draft'
+    this.emit()
+  }
+
+  /**
+   * Called on root double-tap BEFORE `bridge.shutDownPageContainer(1)`.
+   * Stops active recording first, discards transient voice/draft state only;
+   * NEVER cancels persisted backend orders.
+   */
+  handleDoubleTapExit(): void {
+    this.stopNativeCaptureIfActive('double_tap_exit')
+    this.clearVoiceTimers()
+    const hadTransient = this.draft !== null || this.prepareInFlight || this.voice !== null
+    if (hadTransient && this.connection === 'authenticated') {
+      this.sendCommand({ type: 'discard_draft' })
+    }
+    this.voice = null
+    this.lastAcceptedVoiceId = null
+    this.voiceError = null
     this.discardLocalDraftOnly()
     this.lastEventLabel = 'DOUBLE_CLICK_EVENT -> shutDownPageContainer(1)'
     this.emit()
@@ -986,8 +1561,11 @@ export class TillFlowStore {
   }
 
   markSystemExit(label: string): void {
+    this.abortVoiceSession(label, false)
     this.clearTimers()
     this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
     this.exited = true
     this.lastEventLabel = label
     this.emit()
@@ -1000,7 +1578,98 @@ export class TillFlowStore {
   }
 
   dispose(): void {
+    this.abortVoiceSession('dispose', false)
     this.clearTimers()
+    this.nativeAudioHooks = null
+  }
+
+  private startVoiceListen(params: {
+    simulation: boolean
+    simulationText?: string
+    selectedOrderCode?: string
+  }): void {
+    // New listen replaces any prior unconfirmed draft or voice error.
+    this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
+
+    const cmd: ListenStartCommand = {
+      type: 'listen_start',
+      simulation: params.simulation,
+      audio_format: { ...CANDIDATE_AUDIO_FORMAT },
+    }
+    if (params.simulation && params.simulationText !== undefined) {
+      cmd.simulation_text = params.simulationText
+    }
+    if (params.selectedOrderCode) {
+      cmd.selected_order_code = params.selectedOrderCode
+    }
+
+    const sent = this.sendCommand(cmd)
+    if (!sent) {
+      this.lastEventLabel = 'listen_start:blocked(not_authenticated)'
+      this.emit()
+      return
+    }
+
+    this.voice = {
+      phase: 'starting',
+      voiceId: null,
+      requestedSimulation: params.simulation,
+      simulation: params.simulation,
+      transcriptText: '',
+      isFinalTranscript: false,
+      audioBytesSent: 0,
+      audioFramesSent: 0,
+      speechDetected: false,
+      silenceAccumulatedMs: 0,
+      nativeMicActive: false,
+      selectedOrderCode: params.selectedOrderCode ?? null,
+    }
+    this.lastEventLabel = params.simulation ? 'listen_start:sim' : 'listen_start:native'
+    this.emit()
+  }
+
+  private stopListeningInternal(reason: string): void {
+    if (!this.voice || this.voice.phase !== 'listening') return
+    this.stopNativeCaptureIfActive(reason)
+    this.clearVoiceTimers()
+    const sent = this.sendCommand({ type: 'listen_stop' })
+    if (sent) {
+      this.voice.phase = 'stopping'
+      this.lastEventLabel = `listen_stop:${reason}`
+    } else {
+      this.voice = null
+      this.lastEventLabel = 'listen_stop:blocked(not_authenticated)'
+    }
+    this.emit()
+  }
+
+  private abortVoiceSession(reason: string, notifyServer: boolean): void {
+    const hadVoice = this.voice !== null
+    this.stopNativeCaptureIfActive(reason)
+    this.clearVoiceTimers()
+    this.voice = null
+    if (hadVoice && notifyServer && this.connection === 'authenticated') {
+      this.sendCommand({ type: 'discard_draft' })
+    }
+  }
+
+  private stopNativeCaptureIfActive(reason: string): void {
+    if (this.voice?.nativeMicActive) {
+      this.voice.nativeMicActive = false
+      this.nativeAudioHooks?.stopCapture(reason)
+    }
+  }
+
+  private setVoiceError(message: string): void {
+    this.transientErrorSeq += 1
+    const id = String(this.transientErrorSeq)
+    this.voiceError = {
+      id,
+      message: toAsciiSafe(message),
+    }
+    this.selectedProblemKey = `voice_error:${id}`
   }
 
   private deriveScreen(activeProblems: readonly ResolvedProblem[]): FrontendScreen {
@@ -1011,11 +1680,15 @@ export class TillFlowStore {
     ) {
       return 'OFFLINE'
     }
-    if (this.paidView !== null) {
-      return 'PAID'
+    // Active LISTENING / processing and CONFIRM take precedence over background snapshots & PAID celebrations.
+    if (this.voice !== null) {
+      return 'LISTENING'
     }
     if (this.draft !== null) {
       return 'CONFIRM'
+    }
+    if (this.paidView !== null) {
+      return 'PAID'
     }
     if (activeProblems.length > 0) {
       return 'PROBLEM'
@@ -1056,6 +1729,30 @@ export class TillFlowStore {
     }, this.confirmRetryTimeoutMs)
   }
 
+  private scheduleVoiceMaxDurationTimer(voiceId: string): void {
+    this.clearVoiceMaxDurationTimer()
+    this.voiceMaxDurationTimer = this.scheduler.setTimeout(() => {
+      this.voiceMaxDurationTimer = null
+      if (this.voice?.phase === 'listening' && this.voice.voiceId === voiceId) {
+        this.stopListeningInternal('max_duration')
+      }
+    }, this.maxVoiceDurationMs)
+  }
+
+  private scheduleVoiceSilenceTimer(voiceId: string): void {
+    this.clearVoiceSilenceTimer()
+    this.voiceSilenceTimer = this.scheduler.setTimeout(() => {
+      this.voiceSilenceTimer = null
+      if (
+        this.voice?.phase === 'listening' &&
+        this.voice.voiceId === voiceId &&
+        this.voice.speechDetected
+      ) {
+        this.stopListeningInternal('silence_timeout')
+      }
+    }, this.voiceSilenceStopMs)
+  }
+
   private discardLocalDraftOnly(): void {
     this.clearConfirmRetryTimer()
     this.draft = null
@@ -1080,9 +1777,29 @@ export class TillFlowStore {
     }
   }
 
+  private clearVoiceMaxDurationTimer(): void {
+    if (this.voiceMaxDurationTimer !== null) {
+      this.scheduler.clearTimeout(this.voiceMaxDurationTimer)
+      this.voiceMaxDurationTimer = null
+    }
+  }
+
+  private clearVoiceSilenceTimer(): void {
+    if (this.voiceSilenceTimer !== null) {
+      this.scheduler.clearTimeout(this.voiceSilenceTimer)
+      this.voiceSilenceTimer = null
+    }
+  }
+
+  private clearVoiceTimers(): void {
+    this.clearVoiceMaxDurationTimer()
+    this.clearVoiceSilenceTimer()
+  }
+
   private clearTimers(): void {
     this.clearCelebrationTimer()
     this.clearConfirmRetryTimer()
+    this.clearVoiceTimers()
   }
 
   private emit(): void {

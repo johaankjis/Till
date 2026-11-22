@@ -1,12 +1,16 @@
 /**
- * Till Milestone 2 G2 entrypoint.
+ * Till Milestone 2 & Milestone 3 G2 entrypoint.
  *
  * Modes:
- * - Default (no `?preview=1`): waits for the real Even Hub native bridge only. If unavailable,
+ * - Default charge input mode is M2 hardcoded `prepare_charge` for regression/demo safety.
+ * - Default runtime (no `?preview=1`): waits for the real Even Hub native bridge only. If unavailable,
  *   reports unavailability honestly without installing any mock transport or claiming hardware.
+ *   Native microphone capture remains gated OFF by default until physical G2 PCM cadence is verified
+ *   and a non-mock live voice backend is configured.
  * - Explicit `?preview=1`: installs the clearly labelled mock native transport so the real
  *   `@evenrealities/even_hub_sdk@0.0.16` runs in a desktop browser with simulated tap/scroll/exit
- *   controls and authenticated `/demo/*` mock controls (zero hidden auto-payment timers).
+ *   controls, explicit voice simulation selector/text/optional labelled simulated PCM frames,
+ *   and authenticated `/demo/*` mock controls (zero hidden auto-payment timers).
  */
 
 import { StartUpPageCreateResult, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
@@ -22,7 +26,8 @@ import {
   type TillG2Controller,
 } from './sdk-bridge'
 import { clearSession, loadSession, saveSession } from './storage'
-import type { DemoMessageEntry, StoredSession } from './types'
+import type { ChargeInputMode, DemoMessageEntry, StoredSession } from './types'
+import { createSimulatedPcmFrame, SIMULATED_PCM_LABEL } from './voice-audio'
 import { TillWsClient } from './ws-client'
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -62,6 +67,14 @@ async function bootstrap(): Promise<void> {
   const btnScrollDown = byId<HTMLButtonElement>('btn-scroll-down')
   const btnDoubleTap = byId<HTMLButtonElement>('btn-double-tap')
 
+  const voicePreviewPanel = byId<HTMLElement>('voice-preview-panel')
+  const inputModeSelect = byId<HTMLSelectElement>('input-mode-select')
+  const voiceSimControls = byId<HTMLDivElement>('voice-sim-controls')
+  const simVoiceTextInput = byId<HTMLInputElement>('sim-voice-text')
+  const btnSendSimPcm = byId<HTMLButtonElement>('btn-send-sim-pcm')
+  const chkAutoSimPcm = byId<HTMLInputElement>('chk-auto-sim-pcm')
+  const voiceStatusBox = byId<HTMLDivElement>('voice-status-box')
+
   const endpointInfo = byId<HTMLDivElement>('endpoint-info')
   const sessionStatus = byId<HTMLDivElement>('session-status')
   const pairForm = byId<HTMLFormElement>('pair-form')
@@ -72,7 +85,10 @@ async function bootstrap(): Promise<void> {
   const pairFeedback = byId<HTMLDivElement>('pair-feedback')
 
   const stateSummary = byId<HTMLDivElement>('state-summary')
+  const nativeVoiceStatus = byId<HTMLDivElement>('native-voice-status')
+  const voiceMetricsBox = byId<HTMLDivElement>('voice-metrics-box')
   const companionLensMirror = byId<HTMLDivElement>('companion-lens-mirror')
+  const btnDiscardDraft = byId<HTMLButtonElement>('btn-discard-draft')
   const btnRetryConfirm = byId<HTMLButtonElement>('btn-retry-confirm')
   const btnRestoreProblems = byId<HTMLButtonElement>('btn-restore-problems')
   const ordersContainer = byId<HTMLDivElement>('orders-container')
@@ -119,6 +135,16 @@ async function bootstrap(): Promise<void> {
       onConnecting: () => flow.setConnecting(),
       onAuthenticating: () => flow.setAuthenticating(),
       onAuthenticatedSnapshot: (snapshot, isFirst) => flow.applySnapshot(snapshot, isFirst),
+      onVoiceListening: msg => {
+        flow.handleVoiceListening(msg)
+        if (config.previewMode && msg.simulation && chkAutoSimPcm.checked) {
+          const simFrame = createSimulatedPcmFrame()
+          flow.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
+        }
+      },
+      onVoiceTranscript: msg => flow.handleVoiceTranscript(msg),
+      onVoiceProcessing: msg => flow.handleVoiceProcessing(msg),
+      onVoiceMetrics: msg => flow.handleVoiceMetrics(msg),
       onConfirmDraft: draft => flow.handleConfirmDraft(draft),
       onServerError: err => flow.handleServerError(err),
       onDisconnected: reason => flow.handleDisconnected(reason),
@@ -133,6 +159,8 @@ async function bootstrap(): Promise<void> {
 
   const flow = new TillFlowStore({
     sendCommand: cmd => wsClient.sendCommand(cmd),
+    sendBinaryAudio: pcm => wsClient.sendBinaryAudio(pcm),
+    initialInputMode: 'hardcoded_m2',
     onChange: state => {
       void g2Controller?.render(state.lensText)
       renderUi(state)
@@ -191,15 +219,39 @@ async function bootstrap(): Promise<void> {
 
     stateSummary.textContent = [
       `Screen: ${state.screen}${state.stale ? ' (STALE)' : ''}${simTag}`,
+      `Input mode: ${state.inputMode}`,
       `Connection: ${state.connection}${state.connectionMessage ? ` — ${state.connectionMessage}` : ''}`,
       `Watcher: ${watcherText}`,
       `Today: ${todayText}`,
       `Last event: ${state.lastEventLabel}`,
     ].join('\n')
 
+    nativeVoiceStatus.textContent =
+      `Native G2 mic gate: verifiedFormatGate=${state.nativeVoiceGate.verifiedFormatGate}, ` +
+      `liveBackendConfigured=${state.nativeVoiceGate.liveBackendConfigured} ` +
+      `(physical G2 PCM cadence unverified; default mock backend refuses native mic)`
+
+    if (state.lastVoiceMetrics) {
+      const m = state.lastVoiceMetrics
+      const label = m.simulation
+        ? '[OFFLINE INSTRUMENTATION — NOT vendor STT/LLM latency]'
+        : '[LIVE PROVIDER TIMINGS]'
+      const pairs = Object.entries(m.metrics)
+        .map(([k, v]) => `${k}=${v}ms`)
+        .join(', ')
+      voiceMetricsBox.textContent = `${label} voice_id=${m.voiceId}: ${pairs || 'no timings'}`
+      setVisible(voiceMetricsBox, true)
+    } else {
+      setVisible(voiceMetricsBox, false)
+    }
+
     companionLensMirror.textContent = `Lens mirror:\n${state.lensText}`
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
+    setVisible(
+      btnDiscardDraft,
+      state.voice !== null || state.draft !== null || state.prepareInFlight,
+    )
     setVisible(btnRetryConfirm, state.screen === 'CONFIRM' && state.draft !== null && state.confirmTimedOut)
     setVisible(btnRestoreProblems, state.dismissedProblemKeys.size > 0)
 
@@ -212,6 +264,26 @@ async function bootstrap(): Promise<void> {
       btnDoubleTap.disabled = controlsDisabled
       if (!demoCodeInput.value && state.selectedOrderCode) {
         demoCodeInput.value = state.selectedOrderCode
+      }
+
+      setVisible(voiceSimControls, state.inputMode === 'voice_simulation')
+      btnSendSimPcm.disabled =
+        controlsDisabled ||
+        state.inputMode !== 'voice_simulation' ||
+        state.voice?.phase !== 'listening'
+
+      if (state.voice) {
+        voiceStatusBox.textContent = [
+          `Voice phase: ${state.voice.phase} | voice_id: ${state.voice.voiceId ?? 'waiting ACK'} | simulation: ${state.voice.simulation}`,
+          `Transcript (${state.voice.isFinalTranscript ? 'final' : 'partial'}): ${state.voice.transcriptText || '(none yet)'}`,
+          `Simulated PCM sent: ${state.voice.audioFramesSent} frames / ${state.voice.audioBytesSent} bytes (${SIMULATED_PCM_LABEL})`,
+        ].join('\n')
+      } else if (state.inputMode === 'voice_simulation') {
+        voiceStatusBox.textContent =
+          `Ready for simulated voice preview: Tap sends listen_start (simulation:true, simulation_text="${state.simulationText}"), waits for listening ACK, then next Tap sends listen_stop.`
+      } else {
+        voiceStatusBox.textContent =
+          'M2 hardcoded fallback active: Tap sends prepare_charge (0.5 GRAM -> @alex). Switch selector above for M3 simulated voice preview.'
       }
     }
 
@@ -321,6 +393,7 @@ async function bootstrap(): Promise<void> {
     modeBanner.className = 'banner warn'
     modeBanner.textContent = MOCK_TRANSPORT_LABEL
     setVisible(previewLensCard, true)
+    setVisible(voicePreviewPanel, true)
     setVisible(demoPanel, true)
 
     mockTransport = installMockNativeTransport(window as unknown as Record<string, unknown>, {
@@ -335,6 +408,7 @@ async function bootstrap(): Promise<void> {
     const bridge = await waitForEvenAppBridge()
     g2Controller = createTillG2Controller(bridge, flow, {
       renderDebounceMs: 0,
+      allowNativeAudioHooks: false,
       onExit: () => {
         wsClient.disconnect()
       },
@@ -416,6 +490,10 @@ async function bootstrap(): Promise<void> {
     wsClient.sendCommand({ type: 'request_snapshot' })
   })
 
+  btnDiscardDraft.addEventListener('click', () => {
+    flow.discardDraft()
+  })
+
   btnRetryConfirm.addEventListener('click', () => {
     flow.retryConfirm()
   })
@@ -424,8 +502,41 @@ async function bootstrap(): Promise<void> {
     flow.restoreDismissedProblems()
   })
 
-  // Preview-only mock demo controls (strictly user-initiated; zero auto-payment timers).
+  // Preview-only mock demo & voice simulation controls (strictly user-initiated; zero auto-payment timers).
   if (config.previewMode) {
+    inputModeSelect.value = flow.getState().inputMode
+    simVoiceTextInput.value = flow.getState().simulationText
+
+    inputModeSelect.addEventListener('change', () => {
+      const selected = inputModeSelect.value
+      const mode: ChargeInputMode =
+        selected === 'voice_simulation' ? 'voice_simulation' : 'hardcoded_m2'
+      flow.setInputMode(mode)
+    })
+
+    simVoiceTextInput.addEventListener('input', () => {
+      flow.setSimulationText(simVoiceTextInput.value)
+    })
+
+    for (const voicePresetBtn of document.querySelectorAll<HTMLButtonElement>('.voice-preset')) {
+      voicePresetBtn.addEventListener('click', () => {
+        const text = voicePresetBtn.dataset.voiceText
+        if (text) {
+          simVoiceTextInput.value = text
+          flow.setSimulationText(text)
+          if (flow.getState().inputMode !== 'voice_simulation') {
+            inputModeSelect.value = 'voice_simulation'
+            flow.setInputMode('voice_simulation')
+          }
+        }
+      })
+    }
+
+    btnSendSimPcm.addEventListener('click', () => {
+      const simFrame = createSimulatedPcmFrame()
+      flow.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
+    })
+
     for (const presetBtn of document.querySelectorAll<HTMLButtonElement>('.demo-preset')) {
       presetBtn.addEventListener('click', () => {
         const nano = presetBtn.dataset.nano

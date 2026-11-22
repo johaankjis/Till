@@ -13,14 +13,20 @@
 
 import { isValidNanoString } from './money'
 import { isSessionExpired } from './storage'
-import type {
-  ClientCommandMessage,
-  ConfirmDraftMessage,
-  ServerErrorMessage,
-  ServerMessage,
-  SnapshotMessage,
-  StoredSession,
+import {
+  MAX_TRANSCRIPT_CHARS,
+  type ClientCommandMessage,
+  type ConfirmDraftMessage,
+  type ListeningMessage,
+  type ProcessingMessage,
+  type ServerErrorMessage,
+  type ServerMessage,
+  type SnapshotMessage,
+  type StoredSession,
+  type TranscriptMessage,
+  type VoiceMetricsMessage,
 } from './types'
+import { validateOutboundPcmFrame } from './voice-audio'
 
 export const WS_OPEN_READY_STATE = 1
 
@@ -30,7 +36,7 @@ export interface WebSocketLike {
   onmessage: ((ev: { data: unknown }) => void) | null
   onerror: ((ev: unknown) => void) | null
   onclose: ((ev: { code?: number; reason?: string }) => void) | null
-  send(data: string): void
+  send(data: string | Uint8Array): void
   close(code?: number, reason?: string): void
 }
 
@@ -49,6 +55,10 @@ export interface TillWsClientCallbacks {
   onServerError(error: ServerErrorMessage): void
   onDisconnected(reason: string): void
   onAuthRejected(reason: string): void
+  onVoiceListening?(message: ListeningMessage): void
+  onVoiceTranscript?(message: TranscriptMessage): void
+  onVoiceProcessing?(message: ProcessingMessage): void
+  onVoiceMetrics?(message: VoiceMetricsMessage): void
 }
 
 export interface TillWsClientOptions {
@@ -73,6 +83,10 @@ function looksLikeAuthFailure(message: string): boolean {
     lower.includes('auth') ||
     lower.includes('forbidden')
   )
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 export function parseServerMessage(rawData: unknown): ServerMessage | null {
@@ -109,17 +123,79 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
     return record as unknown as SnapshotMessage
   }
 
+  if (record.type === 'listening') {
+    if (!isNonEmptyString(record.voice_id) || typeof record.simulation !== 'boolean') {
+      return null
+    }
+    return {
+      type: 'listening',
+      voice_id: record.voice_id,
+      simulation: record.simulation,
+    }
+  }
+
+  if (record.type === 'transcript') {
+    if (
+      !isNonEmptyString(record.voice_id) ||
+      typeof record.text !== 'string' ||
+      typeof record.is_final !== 'boolean' ||
+      typeof record.simulation !== 'boolean'
+    ) {
+      return null
+    }
+    return {
+      type: 'transcript',
+      voice_id: record.voice_id,
+      text: record.text.slice(0, MAX_TRANSCRIPT_CHARS),
+      is_final: record.is_final,
+      simulation: record.simulation,
+    }
+  }
+
+  if (record.type === 'processing') {
+    if (!isNonEmptyString(record.voice_id)) {
+      return null
+    }
+    return {
+      type: 'processing',
+      voice_id: record.voice_id,
+    }
+  }
+
+  if (record.type === 'voice_metrics') {
+    if (
+      !isNonEmptyString(record.voice_id) ||
+      typeof record.simulation !== 'boolean' ||
+      !record.metrics ||
+      typeof record.metrics !== 'object' ||
+      Array.isArray(record.metrics)
+    ) {
+      return null
+    }
+    const sanitizedMetrics: Record<string, number> = {}
+    for (const [key, val] of Object.entries(record.metrics as Record<string, unknown>)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        sanitizedMetrics[key] = val
+      }
+    }
+    return {
+      type: 'voice_metrics',
+      voice_id: record.voice_id,
+      simulation: record.simulation,
+      metrics: sanitizedMetrics,
+    }
+  }
+
   if (record.type === 'confirm') {
     if (
-      typeof record.draft_id !== 'string' ||
-      record.draft_id.trim().length === 0 ||
+      !isNonEmptyString(record.draft_id) ||
       !isValidNanoString(record.amount_nano) ||
       typeof record.asset !== 'string' ||
       typeof record.customer !== 'string'
     ) {
       return null
     }
-    return {
+    const confirmMsg: ConfirmDraftMessage = {
       type: 'confirm',
       draft_id: record.draft_id,
       amount_nano: record.amount_nano,
@@ -129,6 +205,13 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
         ? record.alternatives.filter((item): item is string => typeof item === 'string')
         : [],
     }
+    if (isNonEmptyString(record.voice_id)) {
+      confirmMsg.voice_id = record.voice_id
+    }
+    if (typeof record.simulation === 'boolean') {
+      confirmMsg.simulation = record.simulation
+    }
+    return confirmMsg
   }
 
   if (record.type === 'error') {
@@ -136,11 +219,18 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
       typeof record.message === 'string' && record.message.trim().length > 0
         ? record.message.trim()
         : 'Backend error'
-    return {
+    const errorMsg: ServerErrorMessage = {
       type: 'error',
       message,
       code: typeof record.code === 'string' ? record.code : undefined,
     }
+    if (isNonEmptyString(record.stage)) {
+      errorMsg.stage = record.stage
+    }
+    if (isNonEmptyString(record.voice_id)) {
+      errorMsg.voice_id = record.voice_id
+    }
+    return errorMsg
   }
 
   return null
@@ -227,6 +317,21 @@ export class TillWsClient {
     return true
   }
 
+  /**
+   * Sends a raw binary PCM frame ONLY when authenticated, open, non-empty,
+   * even-byte aligned (s16le), and <= 64,000 bytes.
+   */
+  sendBinaryAudio(pcm: Uint8Array): boolean {
+    if (!this.socket || !this.authenticated || this.socket.readyState !== WS_OPEN_READY_STATE) {
+      return false
+    }
+    if (!validateOutboundPcmFrame(pcm).valid) {
+      return false
+    }
+    this.socket.send(pcm)
+    return true
+  }
+
   private openSocket(): void {
     if (this.stopped || !this.session) return
     if (isSessionExpired(this.session, this.now())) {
@@ -268,6 +373,30 @@ export class TillWsClient {
         this.authenticated = true
         this.reconnectAttempt = 0
         this.callbacks.onAuthenticatedSnapshot(msg, isFirst)
+        return
+      }
+
+      if (msg.type === 'listening') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceListening?.(msg)
+        return
+      }
+
+      if (msg.type === 'transcript') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceTranscript?.(msg)
+        return
+      }
+
+      if (msg.type === 'processing') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceProcessing?.(msg)
+        return
+      }
+
+      if (msg.type === 'voice_metrics') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceMetrics?.(msg)
         return
       }
 

@@ -26,6 +26,7 @@ export interface RecordedSdkWireCall {
 export interface MockNativeTransportListeners {
   onRenderText?: (content: string, method: 'createStartUpPageContainer' | 'textContainerUpgrade') => void
   onShutDownRequested?: (exitMode: number) => void
+  onAudioControl?: (isOpen: boolean, source: string) => void
 }
 
 export interface MockNativeTransport {
@@ -33,8 +34,11 @@ export interface MockNativeTransport {
   readonly label: string
   readonly calls: RecordedSdkWireCall[]
   startupReturnCode: number
+  audioControlReturnValue: boolean
   lastRenderedText: string
   lastShutDownExitMode: number | null
+  lastAudioControlOpen: boolean | null
+  lastAudioControlSource: string | null
   pushEvenHubEvent(type: string, jsonData: Record<string, unknown>): void
   emitTap(): void
   emitScrollUp(): void
@@ -42,7 +46,7 @@ export interface MockNativeTransport {
   emitDoubleTap(): void
   emitLongPress(): void
   emitLongPressRelease(): void
-  emitAudioFrame(byteLength?: number): void
+  emitAudioFrame(byteLengthOrPcm?: number | Uint8Array, source?: 'glasses' | 'phone'): void
   emitSystemExit(): void
   reset(): void
 }
@@ -62,8 +66,11 @@ export function installMockNativeTransport(
     label: MOCK_TRANSPORT_LABEL,
     calls,
     startupReturnCode: 0,
+    audioControlReturnValue: true,
     lastRenderedText: '',
     lastShutDownExitMode: null,
+    lastAudioControlOpen: null,
+    lastAudioControlSource: null,
 
     pushEvenHubEvent(type, jsonData) {
       const listenFn = targetWindow._listenEvenAppMessage as ((msg: unknown) => void) | undefined
@@ -121,10 +128,14 @@ export function installMockNativeTransport(
       })
     },
 
-    emitAudioFrame(byteLength = 3200) {
+    emitAudioFrame(byteLengthOrPcm = 3200, source = 'glasses') {
+      const audioPcm =
+        byteLengthOrPcm instanceof Uint8Array
+          ? Array.from(byteLengthOrPcm)
+          : new Array<number>(byteLengthOrPcm).fill(0)
       transport.pushEvenHubEvent('audioEvent', {
-        audioPcm: new Array<number>(byteLength).fill(0),
-        source: 'glasses',
+        audioPcm,
+        source,
       })
     },
 
@@ -138,8 +149,11 @@ export function installMockNativeTransport(
     reset() {
       calls.length = 0
       transport.startupReturnCode = 0
+      transport.audioControlReturnValue = true
       transport.lastRenderedText = ''
       transport.lastShutDownExitMode = null
+      transport.lastAudioControlOpen = null
+      transport.lastAudioControlSource = null
     },
   }
 
@@ -161,6 +175,15 @@ export function installMockNativeTransport(
         transport.lastRenderedText = content
         listeners?.onRenderText?.(content, 'textContainerUpgrade')
         return true
+      }
+
+      if (envelope.method === 'audioControl') {
+        const isOpen = Boolean(envelope.data?.isOpen)
+        const source = String(envelope.data?.source ?? 'glasses')
+        transport.lastAudioControlOpen = isOpen
+        transport.lastAudioControlSource = source
+        listeners?.onAudioControl?.(isOpen, source)
+        return transport.audioControlReturnValue
       }
 
       if (envelope.method === 'shutDownPageContainer') {

@@ -1,15 +1,20 @@
 /**
- * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for the Till M2 charge flow.
+ * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for the Till M2/M3 charge flow.
  *
  * Contract invariants:
  * - Single 576x288 text container (`containerID: 1`, `isEventCapture: 1`).
- * - Root double-tap ALWAYS calls `bridge.shutDownPageContainer(1)` (after discarding unconfirmed draft only).
- * - NO `audioControl`, NO voice capture, NO `menuObject`, NO `LONG_PRESS_EVENT` / `menuItemClickEvent` bindings.
+ * - Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST, then calls
+ *   `bridge.shutDownPageContainer(1)` (never cancels persisted orders).
+ * - Verified native microphone path uses `bridge.audioControl(true, AudioInputSource.Glasses)`
+ *   and `event.audioEvent.audioPcm` ONLY when explicitly unlocked by the verified-format gate
+ *   and live non-mock backend ACK; stopped on next tap, silence/byte/time bound, error, disconnect, or exit.
+ * - NO `menuObject`, NO `LONG_PRESS_EVENT` / `LONG_PRESS_RELEASE_EVENT` / `menuItemClickEvent` bindings.
  * - `CLICK_EVENT` (0) is resolved ONLY inside an existing `sysEvent` or `textEvent` envelope via `eventTypeOf`.
  * - Non-preview mode waits for the real Even Hub bridge and reports unavailability honestly rather than faking hardware.
  */
 
 import {
+  AudioInputSource,
   CreateStartUpPageContainer,
   OsEventTypeList,
   StartUpPageCreateResult,
@@ -29,13 +34,18 @@ export const DEFAULT_BRIDGE_WAIT_TIMEOUT_MS = 3000
 
 export type TillEvenBridge = Pick<
   EvenAppBridge,
-  'createStartUpPageContainer' | 'textContainerUpgrade' | 'shutDownPageContainer' | 'onEvenHubEvent'
+  | 'createStartUpPageContainer'
+  | 'textContainerUpgrade'
+  | 'shutDownPageContainer'
+  | 'onEvenHubEvent'
+  | 'audioControl'
 >
 
 export interface TillG2Controller {
   readonly started: boolean
   readonly startupResult: StartUpPageCreateResult | null
   readonly lastRenderedText: string | null
+  readonly micOpen: boolean
   start(): Promise<StartUpPageCreateResult>
   render(content: string): Promise<void>
   dispose(): void
@@ -44,6 +54,11 @@ export interface TillG2Controller {
 export interface TillG2ControllerOptions {
   renderDebounceMs?: number
   onExit?: (reason: string) => void
+  /**
+   * When false (e.g. browser `?preview=1` mock transport), does not attach native mic capture hooks
+   * so simulated preview cannot claim physical G2 microphone capture. Defaults to true.
+   */
+  allowNativeAudioHooks?: boolean
 }
 
 export function buildTillStartupContainer(initialContent: string): CreateStartUpPageContainer {
@@ -73,6 +88,7 @@ export function createTillG2Controller(
   options?: TillG2ControllerOptions,
 ): TillG2Controller {
   const debounceMs = options?.renderDebounceMs ?? 0
+  const allowNativeAudioHooks = options?.allowNativeAudioHooks ?? true
   let started = false
   let disposed = false
   let startupResult: StartUpPageCreateResult | null = null
@@ -80,6 +96,58 @@ export function createTillG2Controller(
   let lastRenderedText: string | null = null
   let pendingText: string | null = null
   let renderTimer: ReturnType<typeof setTimeout> | null = null
+  let micOpen = false
+  let micSessionVoiceId: string | null = null
+  let micOpenGeneration = 0
+
+  const stopNativeMic = (): void => {
+    micOpenGeneration += 1
+    const shouldClose = micOpen || micSessionVoiceId !== null
+    micOpen = false
+    micSessionVoiceId = null
+    if (shouldClose) {
+      void bridge.audioControl(false).catch(() => {
+        // Ignore host close errors during teardown.
+      })
+    }
+  }
+
+  const startNativeMic = (voiceId: string): void => {
+    if (disposed || !started) {
+      flow.handleNativeAudioFailure('G2 bridge not started')
+      return
+    }
+    const gen = ++micOpenGeneration
+    micSessionVoiceId = voiceId
+    micOpen = false
+
+    void bridge
+      .audioControl(true, AudioInputSource.Glasses)
+      .then(opened => {
+        if (disposed || gen !== micOpenGeneration || micSessionVoiceId !== voiceId) {
+          // Capture was aborted/stopped while audioControl(true) was still resolving.
+          if (opened) {
+            void bridge.audioControl(false).catch(() => {})
+          }
+          return
+        }
+        if (opened !== true) {
+          micOpen = false
+          micSessionVoiceId = null
+          flow.handleNativeAudioFailure('G2 microphone failed to open')
+          return
+        }
+        micOpen = true
+      })
+      .catch(() => {
+        if (disposed || gen !== micOpenGeneration || micSessionVoiceId !== voiceId) {
+          return
+        }
+        micOpen = false
+        micSessionVoiceId = null
+        flow.handleNativeAudioFailure('G2 microphone open error')
+      })
+  }
 
   const flushText = async (content: string): Promise<void> => {
     if (disposed || !started) return
@@ -115,15 +183,29 @@ export function createTillG2Controller(
   const handleEvent = (event: EvenHubEvent): void => {
     if (disposed) return
 
-    // Milestone 2: ignore audio frames and menu clicks completely (no voice capture, no menu bindings).
+    // Ignore menu clicks completely (no menu bindings until hardware gate passes).
     if (event.menuItemClickEvent) {
+      return
+    }
+
+    // Audio PCM events: forward ONLY Glasses frames while gated native mic is actively open;
+    // NEVER allow audio-only events to fall through to CLICK_EVENT.
+    if (event.audioEvent) {
+      if (
+        micOpen &&
+        micSessionVoiceId !== null &&
+        event.audioEvent.source === AudioInputSource.Glasses &&
+        event.audioEvent.audioPcm instanceof Uint8Array
+      ) {
+        flow.sendVoiceAudioFrame(event.audioEvent.audioPcm, { source: 'native' })
+      }
       return
     }
 
     const sysType = eventTypeOf(event.sysEvent)
     const textType = eventTypeOf(event.textEvent)
 
-    // No input envelope (e.g. audio-only event) MUST NEVER trigger tap or exit.
+    // No input envelope (e.g. non-input event) MUST NEVER trigger tap or exit.
     if (sysType === null && textType === null) {
       return
     }
@@ -138,12 +220,14 @@ export function createTillG2Controller(
       return
     }
 
-    // Root double-tap ALWAYS routes to OS exit confirmation mode 1 (checked BEFORE CLICK_EVENT).
+    // Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST,
+    // then routes to OS exit confirmation mode 1 (checked BEFORE CLICK_EVENT).
     if (
       sysType === OsEventTypeList.DOUBLE_CLICK_EVENT ||
       textType === OsEventTypeList.DOUBLE_CLICK_EVENT
     ) {
       flow.handleDoubleTapExit()
+      stopNativeMic()
       void bridge.shutDownPageContainer(1)
       return
     }
@@ -186,6 +270,10 @@ export function createTillG2Controller(
   const dispose = (): void => {
     if (disposed) return
     disposed = true
+    stopNativeMic()
+    if (allowNativeAudioHooks) {
+      flow.attachNativeAudioHooks(null)
+    }
     if (renderTimer !== null) {
       globalThis.clearTimeout(renderTimer)
       renderTimer = null
@@ -204,6 +292,12 @@ export function createTillG2Controller(
     if (result === StartUpPageCreateResult.success) {
       started = true
       lastRenderedText = initialContent
+      if (allowNativeAudioHooks) {
+        flow.attachNativeAudioHooks({
+          startCapture: startNativeMic,
+          stopCapture: () => stopNativeMic(),
+        })
+      }
       unsubscribe = bridge.onEvenHubEvent(handleEvent)
     }
     return result
@@ -218,6 +312,9 @@ export function createTillG2Controller(
     },
     get lastRenderedText() {
       return lastRenderedText
+    },
+    get micOpen() {
+      return micOpen
     },
     start,
     render,
