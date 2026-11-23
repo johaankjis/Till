@@ -1,8 +1,8 @@
 # 34. F1 recovery contract proposal: audited non-credit history
 
-**Status: PROPOSED — awaiting user approval. No implementation is authorized by this document.**
+**Status: APPROVED for Milestone 6B implementation by the user on November 23, 2026, referencing proposal commit `8df6f8d51574d985134e897e0c3632ad4c842250`. No new production transaction profile is approved.**
 
-Prepared directly by Codex on November 23, 2026, against M6A integration `68390f7e696fb96646f855d598a30b3488b156d2`. This proposal does not amend the approved contracts until explicitly accepted. No workers, Fable calls, credentials, live requests or wallet operations were used.
+Prepared directly by Codex on November 23, 2026, against M6A integration `68390f7e696fb96646f855d598a30b3488b156d2`. The user explicitly accepted this contract for M6B; the proposal text below records the approved design. No workers, Fable calls, credentials, live requests or wallet operations were used.
 
 ## 1. Decision and practical scope
 
