@@ -23,6 +23,7 @@ import {
   createTillG2Controller,
   DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
   DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
+  TILL_PRIMARY_CONTAINER_ID,
   waitForRealEvenBridge,
   type TillG2Controller,
 } from './sdk-bridge'
@@ -443,7 +444,7 @@ async function bootstrap(): Promise<void> {
       : ''
     const isConfirmCardStyle = state.lensView.styles.variant === 'confirm-card'
     companionLensMeta.textContent =
-      `Companion Lens Mirror (Illustrative 576x288 Compact 3-Region View-Model | variant: ${state.lensView.layoutVariant} | style: ${state.lensView.styles.variant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
+      `Companion Lens Mirror (Illustrative 576x288 Compact 3-Region View-Model | variant: ${state.lensView.layoutVariant} | requested style: ${state.lensView.styles.variant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
     companionLensStatus.textContent = state.lensView.regions.status
     companionLensPrimary.textContent = state.lensView.regions.primary
     companionLensPrimary.classList.toggle('confirm-card', isConfirmCardStyle)
@@ -464,16 +465,12 @@ async function bootstrap(): Promise<void> {
     setVisible(btnRestoreProblems, state.dismissedProblemKeys.size > 0)
 
     if (config.previewMode && mockTransport) {
-      simLensPrimary.classList.toggle(
-        'confirm-card',
-        g2Controller?.lastRenderedStyleVariant === 'confirm-card',
-      )
       const renderStats = g2Controller?.getRenderStats()
       const statsNote = renderStats
         ? ` | rebuilds: ${renderStats.rebuildCalls} (ok ${renderStats.successfulRebuilds}, fail ${renderStats.failedRebuilds}, fallback ${renderStats.styleFallbacks}) | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders})`
         : ''
       simMeta.textContent =
-        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | style: ${g2Controller?.lastRenderedStyleVariant ?? 'plain'} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | last delivered style: ${g2Controller?.lastRenderedStyleVariant ?? 'unknown'} | style fallback: ${g2Controller?.styleFallbackActive ? 'content-only' : 'off'} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
       const controlsDisabled = state.exited
       btnTap.disabled = controlsDisabled
       btnScrollUp.disabled = controlsDisabled
@@ -621,6 +618,12 @@ async function bootstrap(): Promise<void> {
         simLensStatus.textContent = regions.status
         simLensPrimary.textContent = regions.primary
         simLensFooter.textContent = regions.footer
+        // This preview represents delivered SDK payloads, not the desired state
+        // or bookkeeping that completes after the mock host callback returns.
+        simLensPrimary.classList.toggle(
+          'confirm-card',
+          (mockTransport?.containers.get(TILL_PRIMARY_CONTAINER_ID)?.borderWidth ?? 0) > 0,
+        )
       },
       onShutDownRequested: exitMode => {
         showSimulatedExitBanner(exitMode)

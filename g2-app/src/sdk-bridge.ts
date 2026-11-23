@@ -13,7 +13,7 @@
  *   - CONFIRM screen outlines `primary` (`borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 8`)
  *     via `bridge.rebuildPageContainer(new RebuildPageContainer(...))`, returning to `borderWidth: 0` on exit.
  *   - Graceful plain fallback: if styled startup or `rebuildPageContainer` returns false/throws or is unavailable,
- *     automatically switches to plain unstyled mode (`borderWidth: 0`, omitting `textColor`) and delivers content via
+ *     disables further style requests (omitting `textColor` on content updates) and delivers content via
  *     `textContainerUpgrade` without entering a rebuild loop.
  * - Serialized, latest-state-wins renderer with last-success bookkeeping across rebuilds and content upgrades:
  *   - Updates committed region text and style variant ONLY after `rebuildPageContainer` or `textContainerUpgrade` resolves `true`.
@@ -383,7 +383,9 @@ export function createTillG2Controller(
       styleFallbackActive = true
       stats.styleFallbacks += 1
     }
-    committedStyleVariant = 'plain'
+    // Fallback suppresses future style requests; it cannot prove that a failed
+    // rebuild removed a previously delivered border or brightness setting.
+    // Keep the last successful style until a successful page create/rebuild.
   }
 
   const stopNativeMic = (): void => {
@@ -476,7 +478,7 @@ export function createTillG2Controller(
 
         // If container border style changed (e.g. entering/leaving CONFIRM outlined card),
         // attempt a serialized `rebuildPageContainer` first. If unavailable, false, or rejected,
-        // degrade once to plain unstyled fallback and immediately deliver changed text via
+        // disable further style requests and immediately deliver changed text via
         // `textContainerUpgrade` in the same drain iteration (never looping rebuilds).
         if (styleChangeNeeded) {
           if (typeof bridge.rebuildPageContainer !== 'function') {

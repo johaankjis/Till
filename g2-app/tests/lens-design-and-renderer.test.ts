@@ -1722,3 +1722,31 @@ describe('Milestone 5B visual polish, style rebuilds, 8-cell progress bars, and 
   })
 })
 
+
+describe('M5B integration: style failure after a successful card', () => {
+  it('retains last-success style evidence when leaving the card fails but continues authoritative text', async () => {
+    const clock = new FakeClock()
+    const { flow, currentSocket } = createConnectedHarness(clock)
+    const sock = currentSocket()
+    sock.receive(makeSnapshot())
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, { now: clock.now, scheduler: clock.scheduler })
+    try {
+      await controller.start()
+      sock.receive({ type: 'confirm', draft_id: 'd-card-fallback-exit', customer: 'alice', amount_nano: '500000000', asset: 'GRAM', alternatives: [] })
+      await controller.render(flow.getState().lensView)
+      expect(controller.lastRenderedStyleVariant).toBe('confirm-card')
+      expect(transport.containers.get(bridgeModule.TILL_PRIMARY_CONTAINER_ID)?.borderWidth).toBe(1)
+      transport.rebuildReturnValue = false
+      flow.discardDraft()
+      await controller.render(flow.getState().lensView)
+      expect(controller.styleFallbackActive).toBe(true)
+      expect(controller.lastRenderedRegions?.status).toBe('[TILL] | MOCK')
+      // Failed rebuild is not evidence that native borders/brightness were reset.
+      expect(controller.lastRenderedStyleVariant).toBe('confirm-card')
+      expect(transport.containers.get(bridgeModule.TILL_PRIMARY_CONTAINER_ID)?.borderWidth).toBe(1)
+      const calls = controller.getRenderStats().rebuildCalls
+      await controller.render(flow.getState().lensView)
+      expect(controller.getRenderStats().rebuildCalls).toBe(calls)
+    } finally { controller.dispose() }
+  })
+})
