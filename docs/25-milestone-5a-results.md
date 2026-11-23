@@ -2,7 +2,7 @@
 
 Integration branch: `milestone-5a/glasses-design-system`. User-approved M4 base: `feadd3922d6e73cd8e797c46cecae9437180185e`. Shared handoff: `306590e286281fb35db4d3d990dc6a78eca12381`. Reviewed code reference: `58600a3f284348ed0c73b0bb60232956d530d984`; subsequent final documentation SHA is recorded in the manager handback. Evidence date: 2026-11-23.
 
-The supplied [design system](23-glasses-design-system.md) is preserved verbatim and implemented as a static presentation layer with [handoff reconciliations](24-milestone-5a-handoff.md). Backend/probes/locks/manifest are unchanged. M4 and Fable's exact review revision remain at the base SHA. No Fable, additional worker, push, deployment, main merge, credential access, paid API call, wallet action or system installation was performed in M5A.
+At the M5A integration SHA, the supplied design v1.0 was preserved verbatim and implemented as a static presentation layer (the current [design system](23-glasses-design-system.md) is updated to v1.1 for M5B) with [handoff reconciliations](24-milestone-5a-handoff.md). Backend/probes/locks/manifest are unchanged. M4 and Fable's exact review revision remain at the base SHA. No Fable, additional worker, push, deployment, main merge, credential access, paid API call, wallet action or system installation was performed in M5A.
 
 ## Worker provenance
 
@@ -117,3 +117,5 @@ Native simulator uses `/` without `?preview=1`. Separately open `http://localhos
 Optional native test data can be created through the existing engine only in the deliberately mock database, with `require_mock_seller` checked first. A real registered test username or caller-chosen random-looking mock username may be used for layout fixtures; never add fabricated identities to a live database. Numeric, long-identity and collision fixtures must be labelled mock, and should not be counted as live acceptance.
 
 The supplied design's prior Mac success is user-reported evidence for the earlier version. New M5A visuals, bridge load, glyph fit and shortage convergence remain pending this run. Physical G2 optics/input/audio and all previous live payment/provider prerequisites remain open. Optional motion stays deferred until native safety is demonstrated.
+
+Subsequent operator report for M5B: Mac native IDLE/CONFIRM/WAITING/UNDERPAID/OFFLINE rendered successfully, and PAID settlement succeeded. This updates the earlier pending M5A status as user-reported evidence; new M5B coordinates, brightness, outlines, progress and optional motion require their own checks. M5A was subsequently pushed only on explicit user instruction; the original no-push delivery statement above describes that handback.

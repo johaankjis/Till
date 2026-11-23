@@ -51,6 +51,9 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 24 | [Milestone 5A handoff](24-milestone-5a-handoff.md) | Ownership, preserved behavior and validation boundary |
 | 25 | [Milestone 5A results](25-milestone-5a-results.md) | Static renderer evidence, Mac sync and smoke checklist |
 
+| 26 | [Milestone 5B handoff](26-milestone-5b-handoff.md) | Argon ownership, compact hierarchy and motion bounds |
+| 27 | [Milestone 5B results](27-milestone-5b-results.md) | Final style/progress/fallback evidence and Mac checks |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place

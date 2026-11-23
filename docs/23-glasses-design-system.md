@@ -34,11 +34,17 @@ Coordinate origin is the upper-left. All values below are **proposed native cont
 | CONFIRM card outline | 1 px; proposed native borderColor 5; radius 8 | SDK-declared candidate, verify wire validation/ranges; no full-canvas frame |
 | Text brightness | Primary 4, header/footer 2 (range 0..4) | SDK-declared creation/rebuild textColor; fallback omits it, default brightness |
 
-Use the three stable text regions/IDs from M5A, with primary ID2 as the sole input capture. CONFIRM applies the primary outline; plain states omit its border, retaining the same padding/alignment. A style change may require one serialized rebuild on entry/exit (installed SDK exposes styles on create/rebuild, not content-only upgrades). If rejected/unsupported, use the plain layout and omit brightness/border settings; never loop rebuilds. Use the same complete view model/styles for native and browser mirror. No SDK font-size/alignment API is assumed.
+Use the three stable text regions/IDs from M5A, with primary ID2 as the sole input capture. CONFIRM applies the primary outline; plain states omit its border, retaining the same padding/alignment. Border changes require a serialized page rebuild on CONFIRM entry/exit. Installed SDK 0.0.16 exposes borders/padding on create/rebuild and textColor on create/rebuild **and** textContainerUpgrade. Startup rejection retries once with borderWidth0 and textColor omitted. Rebuild rejection/unavailability latches content-only fallback, omits textColor from future content updates and suppresses further rebuild attempts; it cannot prove an already drawn border/brightness was removed. Preserve last-success style telemetry and keep exact content current; relaunch with controller option enableNativeStyles=false if a fully plain startup is needed. Never loop rebuilds. Use the same complete view model/styles for native and browser mirror. No SDK font-size/alignment API is assumed.
 
 Use three text regions as the implementation target. Each contains one short line in its normal state, with explicit layout variants for long amounts or names. Keep native text left aligned unless the installed SDK proves alignment support. Do not simulate bigger font sizes in browser CSS and claim the native lens matches. Never render full wallet addresses.
 
 **Monochrome palette:** author preview assets in white/gray on black; optics present green light. Use bright text for essentials and dimmer strokes or text only where verified. Black is absence of light, not an opaque privacy panel. Never rely on red versus green to communicate a warning. Preview green is illustrative, not a calibrated hardware color.
+
+### Installed SDK validation and runtime boundary
+
+The pinned declarations document `textColor` brightness **0..4**, with device default4; use status/footer2 and primary4. `TextContainerUpgrade` includes `textColor`; no font-size, alignment or line-height field is present. Container validation accepts the chosen borderWidth1/borderColor5/borderRadius8/padding8 values. SDK field/serialization validation is source/mock evidence, not native visual validation. Do not interpret a generic numeric validator's wider accepted range as permission to exceed the documented text brightness range.
+
+`enableNativeStyles` defaults true for the candidate, so static hierarchy/card are attempted; its false option selects plain borders/default brightness at startup. Requested styles in the companion mirror and last-success styles in the SDK preview are labelled separately. The SDK preview applies card appearance on actual accepted mock-host create/rebuild callbacks, rather than waiting for the next financial state event. No arbitrary native font scaling is used.
 
 ## 3. Visual storyboard
 
@@ -46,7 +52,7 @@ Each table is a wireframe of the three regions from top to bottom (not a screens
 
 ### IDLE — Ready to charge
 
-| Till · MOCK |
+| [TILL] · MOCK |
 |:---|
 | **Tap to charge** |
 | Today: 2 sales · 1 GRAM |
@@ -91,7 +97,7 @@ The critical number is the remaining amount. An optional 8-cell paid-progress ba
 
 ### PAID — Settlement confirmation
 
-| ✓ PAID · MOCK |
+| [OK] PAID · MOCK |
 |:---|
 | **0.5 GRAM · @alex** |
 | Sale complete |
@@ -140,7 +146,7 @@ The contextual action menu (today's total, cancel, back) is a separate gated fea
 | Settlement | Immediate authoritative PAID/icon/amount; optional one-step accent reveal after 150ms | Off by default pending native validation; at most one additional text update, never hide/delay PAID or extend 4s |
 | Reconnect | OFFLINE → authoritative snapshot | Restore state without replaying stale success animations |
 
-Any optional 150ms accent reveal belongs to the shared presentation model, is non-financial and disabled by default. Cancel it on superseding state, disconnect, exit/disposal and reconnect hydration; reduced-motion selects the stable final state. Do not replay it for an already-paid snapshot. No delayed confirmation or settlement. A native style rebuild or effect must preserve latest-state-wins, last-success bookkeeping and the delivered-proposal confirmation guard from M5A.
+Any optional 150ms accent reveal belongs to the shared presentation model, is non-financial and disabled by default (`enablePaidAccentReveal=false`). The application entrypoint does not enable it. Constructor `reducedMotion=true` forces static output even if explicitly enabled. At t=0, `[OK] PAID`, exact amount/customer and `Sale complete`/exact extra are already visible; at t=150ms one optional footer-only `[OK]` accent appears (wrapping to two lines if needed). Cancel it on superseding state, disconnect, exit/disposal and reconnect hydration; reduced-motion selects the stable final state. Do not replay it for an already-paid snapshot. The four-second acknowledgement ends at t=4000ms from settlement observation, never t=4150ms. No delayed confirmation or settlement. A native style rebuild or effect must preserve latest-state-wins, last-success bookkeeping and the delivered-proposal confirmation guard from M5A.
 
 Do not use 60fps animation, scrolling marquees, full-screen flashes, CSS transforms on the lens, or repeated heavy image uploads. No motion is required for correctness. If an optional effect flickers, delays input, consumes excessive bridge calls, or is unsupported, ship the static variant. In browser preview, honor reduced-motion preference and identify any preview-only styling.
 
@@ -182,3 +188,5 @@ Manual test environment already verified by Johaan: macOS, Node 22.23.4, native 
 **Milestone 5B: Visual polish and bounded optional motion.** Codex manages design/docs/integration; one `antigravity / gemini-4-argon` worker owns `g2-app/` and frontend tests in a T3-created isolated worktree from a committed handoff descended from clean M5A SHA above. No backend/contracts/dependency/manifest changes without explicit approval; no Fable/substitution/additional agents/push/main merge/deploy/credentials/paid APIs/system installs. Read [M5A results](25-milestone-5a-results.md) and the M5B ownership handoff before editing.
 
 Implement static compact layout, native-supported hierarchy/card and shared-model text progress first. Preserve all M5A race fixes, exact financial data and existing payment/voice/input behavior. No unverified gesture or microphone activation. Build only SDK-declared/validated effects with deterministic static fallbacks; all new native visuals remain pending Mac smoke tests. If validation cannot justify an effect, ship the static variant and report the limitation. Return actual provider/model, thread/worktree/base/source commit, tests, capability evidence and pending native checks. Manager integrates accepted changes, reconciles exact final styles/timings/fallbacks and runs final-SHA regressions/typecheck/build/package.
+
+Final M5B implementation and validation are recorded in [Milestone 5B results](27-milestone-5b-results.md). All new native styling/progress/reveal checks remain pending the Mac run; M5A operator success does not establish M5B acceptance.
