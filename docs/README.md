@@ -47,6 +47,10 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 21 | [Live demo setup](21-live-demo-setup.md) | Consolidated operator setup and remaining gates |
 | 22 | [Milestone 4 results](22-milestone-4-results.md) | Worker provenance, combined tests and blocked visual/live gates |
 
+| 23 | [Glasses design system](23-glasses-design-system.md) | User-supplied static lens specification |
+| 24 | [Milestone 5A handoff](24-milestone-5a-handoff.md) | Ownership, preserved behavior and validation boundary |
+| 25 | [Milestone 5A results](25-milestone-5a-results.md) | Static renderer evidence, Mac sync and smoke checklist |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place

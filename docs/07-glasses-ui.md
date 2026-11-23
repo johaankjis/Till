@@ -1,8 +1,10 @@
 # 7. Glasses UI contract
 
-Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. Aim for three short lines, about 28 characters each. Use ASCII fallbacks if necessary.
+Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. M5A uses three text regions, normally one short line each, with explicit multiline variants for exact amounts/identities. About 28 characters is a normal-line target, not proof of native fit. ASCII is the default; verify long variants on the simulator.
 
 Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. M3 adds LISTENING, partial transcripts and processing/preview while retaining hardcoded 0.5-GRAM mode by default. Explicit browser voice simulation is implemented; physical capture remains gated. The menu design below remains future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
+
+M5A implements the static [design system](23-glasses-design-system.md) with status `(24,24,528,40)`, primary `(24,94,528,64)` and footer `(24,194,528,60)` containers. Primary is the sole input-capture container. Shared view-model/native/mirror details, synchronization corrections, regression evidence and pending Mac acceptance are in [M5A results](25-milestone-5a-results.md). No optional animation is enabled. Earlier screen sketches below are conceptual; the design system governs current region placement and wording.
 
 ## Screens (0.5 GRAM example)
 
@@ -18,9 +20,9 @@ Tap: send                @alex · …2M6R8X
 Swipe: next name         9:41 left · +1 more
 
 PAID                     PROBLEM
-PAID · …2M6R8X           Short 0.2 GRAM
-0.5 GRAM · @alex          @alex · …2M6R8X
-                         Requesting remainder
+PAID · …2M6R8X           Payment short | MOCK
+0.5 GRAM · @alex          0.2 GRAM remaining
+                         @alex | 0.3 / 0.5 paid
 ```
 
 Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display reference on the lens; preserve the full code internally and in every command. Extend suffixes on collisions as specified in [payment flow](05-payment-flow.md); a display reference is never an identifier. Wrap exceptional full-code display rather than truncate ambiguously.

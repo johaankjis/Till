@@ -62,8 +62,8 @@ npm --prefix g2-app run pack
 | `npm --prefix g2-app ci --ignore-scripts` | Passed (locked install reused) | `locally-executed` |
 | `npm --prefix g2-app run typecheck` | Passed (`tsc --noEmit`) | `locally-executed` |
 | `npm --prefix g2-app run build` | Passed (`dist/` built with Vite 8.3.8) | `locally-executed` |
-| `npm --prefix g2-app test` | Passed (66 unit/mock tests passed; 2 opt-in backend integration tests skipped by default — 8 preserved M1 probe, 23 M2 regression, 13 M3 voice, 10 M4 readiness, and 12 M5A visual/view-model/renderer tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, vendor STT/LLM, real simulator, or G2 hardware) |
-| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | Passed (10 test files / 68 tests passed against local mock backend via `backend/.venv`) | `localhost-integration` (mock chain, mock Telegram, offline simulated voice, mock SDK transport) |
+| `npm --prefix g2-app test` | Passed (71 unit/mock tests passed; 2 opt-in backend integration tests skipped by default — 8 preserved M1 probe, 23 M2 regression, 13 M3 voice, 10 M4 readiness, 12 worker M5A visual/view-model/renderer tests, and 5 manager race/expiry tests) | `offline/mock-tested` (mocked WS & `flutter_inappwebview` transport — **not** live backend, vendor STT/LLM, real simulator, or G2 hardware) |
+| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | Passed (10 test files / 73 tests passed against local mock backend via `backend/.venv`) | `localhost-integration` (mock chain, mock Telegram, offline simulated voice, mock SDK transport) |
 | `npm --prefix g2-app run pack` | Passed (`evenhub pack app.json dist`, `g2-microphone` declared, `min_app_version 2.2.10`, 0 warnings) | `locally-executed` |
 | `npm --prefix g2-app run simulate` | **Blocked** on headless Linux (11 desktop GTK3/WebKit2GTK-4.1/ALSA shared libraries missing; listed below) | `blocked` |
 | Headless browser preview (`preview_open` / Chromium) | **Blocked** on this headless Linux host (20 Chromium/X11/NSS/ATK/ALSA shared libraries missing; no system installation performed) | `blocked` |
@@ -170,3 +170,5 @@ Running `ldd g2-app/node_modules/@evenrealities/sim-linux-x64/bin/evenhub-simula
 Manager integration added `snapshot.voice.live_configured` as the explicit backend microphone capability, independent of simulated payment provenance. It defaults false and does not override the local verified-format/native-hook gates. Both localhost integration flags were run together after integration; see [M3 results](../docs/18-milestone-3-results.md).
 
 M4 manager integration: use [the consolidated setup](../docs/21-live-demo-setup.md) for testnet-demo, independently of SDK preview. [M4 results](../docs/22-milestone-4-results.md) record 56 combined frontend tests and the blocked browser/simulator gates; no visual/device pass is claimed.
+
+Manager M5A review added tests/corrections for canceled-retry liveness, cadence during an in-flight write, full-proposal delivery before native confirmation, exit queue termination and exact deadline presentation. Combined frontend total is now 73 (71 default plus two opt-in integrations). See [M5A results and Mac sync instructions](../docs/25-milestone-5a-results.md); backend and live-service contracts remain unchanged.

@@ -2,6 +2,8 @@
 
 Even G2 seller terminal with an **explicit offline voice-to-charge simulation** and the preserved M2 hardcoded fallback. Tap → scripted transcript → deterministic charge proposal → seller confirmation → durable order → mock Telegram request → fabricated testnet transaction → WebSocket payment state. Native microphone, Deepgram and Claude API integration have source/mock evidence and remain behind live-verification gates. No signing, custody, mainnet or production menu bindings. Milestone 4 adds an explicitly gated testnet payment entrypoint, separate receiver/database validation and readiness diagnostics; live acceptance remains pending operator checks.
 
+Milestone 5A adds a static three-region glasses design and serialized renderer. See [M5A results and Mac smoke instructions](docs/25-milestone-5a-results.md). New native visual acceptance remains pending; optional animation is disabled.
+
 ## Local setup
 
 Tested host: Linux x64, Python 3.11.2, Node 24.22.2, npm 11.19.1. Python dependencies are hash-locked in `backend/requirements.lock`; frontend dependencies use npm's lockfile.
