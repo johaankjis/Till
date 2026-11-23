@@ -364,6 +364,12 @@ class HistoryWindow:
     rows: tuple
     source: HistorySource
     anchor: Any = None
+    # Internal cancellation/deadline hook, excluded from financial identities.
+    check_continue: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+
+    def ensure_active(self) -> None:
+        if self.check_continue is not None:
+            self.check_continue()
 
 
 @dataclass(frozen=True)

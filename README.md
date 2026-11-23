@@ -5,7 +5,7 @@ Even G2 seller terminal with an **explicit offline voice-to-charge simulation** 
 Milestone 5C adds native-first parity cleanup and finite text feedback, especially immediate `[OK] PAID` with optional150/300ms accents. See [M5C results and Mac validation instructions](docs/29-milestone-5c-results.md) and [design v1.2](docs/23-glasses-design-system.md). The companion **Animations** checkbox defaults OFF, persists locally, and respects OS reduced-motion. Prior M5A native results were operator-reported; new typography/brightness/borders/motion require Mac calibration. No continuous animation or native image encoding is assumed.
 
 
-Milestone 6 currently records [review reconciliation and the gated live execution checklist](docs/30-milestone-6-execution-plan.md). Mac native simulator validation is operator-reported complete; animation timing and physical microphone remain unverified. No M6 live calls or implementation workers have run; receiver, phone/wallet, public route and direct API prerequisites remain pending.
+Milestone 6 currently records [review reconciliation and the gated live execution checklist](docs/30-milestone-6-execution-plan.md). Mac native simulator validation is operator-reported complete; animation timing and physical microphone remain unverified. M6A reliability corrections and M6B audited-history infrastructure have offline regression evidence; receiver, phone/wallet, public route and direct API prerequisites remain pending. No live calls have been made. [M6B results and migration procedure](docs/36-milestone-6b-results.md) cover schema v2 and the empty production non-credit allowlist.
 
 ## Local setup
 
@@ -27,6 +27,8 @@ Backend, from `backend/`:
 .venv/bin/python -m app.cli provision
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+**Existing schema-v1 database:** stop Till and take/verify a consistent whole-database backup before running the explicit offline migration from `backend/`: `.venv/bin/python -m app.cli migrate --database /absolute/path/till.db --backup-verified`. New databases start at v2. Migration preserves the ledger, orders and checkpoint; it does not fabricate historical evidence or reset recovery. See [migration details](docs/36-milestone-6b-results.md#migration-and-startup).
 
 The explicit provisioning command displays a one-use five-minute pairing code. Keep it private and enter it in the preview; only its hash is stored. To issue another, run `.venv/bin/python -m app.cli pair`. To revoke seller sessions, run `.venv/bin/python -m app.cli revoke`. All commands and the server must use the same `DATABASE_PATH` (default `./till.db` relative to the backend working directory). Preserve this database/code registry and its ignored `.mock-chain.json` / `.mock-telegram.json` sidecars across restarts. These sidecars contain fabricated demo service state, not real chain evidence; missing history with an existing checkpoint blocks new charges instead of resetting it.
 

@@ -31,7 +31,7 @@ M6A updates: F3–F6 have offline-verified corrections; F1 has bounded retry/rec
 
 | ID / review severity | Current evidence and status | Disposition before demonstration |
 |---|---|---|
-| F1 High | **Partially addressed:** retry from the same durable checkpoint; unsupported → restart → valid history applies exactly once. Permanently unsupported history still blocks batch/checkpoint/new charges | **Decision required:** durable audited non-credit disposition for specifically verified safe types or an explicit reviewed recovery contract. No skip/reset/bypass implemented |
+| F1 High | **Infrastructure implemented; availability remains partial:** v2 immutable journal, atomic whole-history reconciliation, durable blocked evidence and restart recovery. Production non-credit allowlist is empty; unsupported/zero/null history still blocks | Contract approved; enabling any non-credit family still requires verified semantic evidence, genuine fixtures, reviewed release and explicit approval. No skip/reset/bypass exists. See docs36 |
 | F2 High | `payments.py:101,253,265,275,299`: bounceable links/narrow success profile; live behavior of undeployed wallets/external-message null fields unverified | P0 require an already deployed active receiver; inspect authorized real history including outgoing records. Avoid receiver outgoing transfers during rehearsal as risk reduction, not as a fix |
 | F3 High for demo | **Fixed within approved scope (offline):** single poller, capped exponential backoff/reset, completed-poll freshness, no command polls | First failed poll still blocks immediately; freshness is `3 × interval + 15s`. No grace permits charging with unresolved history. See docs33 |
 | F4 Medium–High | **Fixed within approved scope (offline):** shared operation lock contains synchronous mutation only; external I/O outside it; serialized/coalesced Telegram and ordered per-socket delivery | Atomic ledger/checkpoint batch unchanged; late notification ack tested. Telegram total transport deadline remains outstanding, so no general service-latency guarantee |
@@ -44,7 +44,7 @@ M6A updates: F3–F6 have offline-verified corrections; F1 has bounded retry/rec
 | F11 Low / by design | `orders.py:662,745`: first processing at/after expiry is late; confirmed documented policy | Retain rule and disclose it; do not change credit semantics to mask outages |
 | F12 Low | `voice_connection.py:191`, `main.py:359`: drafts lack server-side TTL; confirmed | P2 optional bounded draft lifetime after reliability fixes; preserve explicit confirm/idempotency/revalidation |
 
-**F1 proposal prepared:** [audited history recovery contract](34-f1-recovery-contract-proposal.md) is pending user approval. Preparation was approved; the proposed schema/interface/profile changes are not implemented or approved. The F1 status above remains partial.
+**F1 contract approved and infrastructure implemented in M6B:** [contract](34-f1-recovery-contract-proposal.md), [results/migration](36-milestone-6b-results.md). Evidence and dispositions are append-only, and the journal is the only checkpoint advancement path. Production non-credit profiles remain disabled; no new transaction family has semantic approval. F1 availability therefore remains partial.
 
 ### Why the review recommendations are not automatic implementation contracts
 

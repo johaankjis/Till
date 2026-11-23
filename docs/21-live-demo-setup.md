@@ -38,6 +38,18 @@ From `backend/`:
 
 This reads only the public config. It performs no network/secret/database lookup. It reports missing Telegram setup and an uninitialized watcher until the application starts; `ready` means configured charge prerequisites, never live verification. Invalid configuration stops with a redacted message. Default `app.main:app` does not enable live payments from environment alone: it requires the explicit live startup procedure.
 
+### Existing schema-v1 database: explicit offline upgrade
+
+New M6B databases start at schema v2. Existing v1 databases refuse ordinary startup until migrated. Stop every Till process, take a consistent whole-database backup using SQLite's backup facility (or a verified clean offline backup including any required WAL state), and test restoring that backup to an isolated copy. Do not delete or recreate the live database.
+
+From `backend/`, the operator may then run:
+
+```sh
+.venv/bin/python -m app.cli migrate --database /absolute/path/existing-till.db --backup-verified
+```
+
+The flag acknowledges that shutdown/backup/restore verification was performed; it does not perform or verify the backup itself. The command makes no service calls. It preserves existing payments/orders/receiver/checkpoint and records an immutable legacy boundary; no historical evidence is invented. Interruption leaves the old or complete new schema. Older binaries refuse v2, so rollback requires a consistent whole backup rather than dropping journal tables. This implementation task has not migrated any operator database. See [M6B results](36-milestone-6b-results.md).
+
 ## 3. Capture the initial account boundary (approval required)
 
 Before creating orders or test payments, approve a read-only Toncenter **testnet** query. Then:

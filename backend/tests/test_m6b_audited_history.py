@@ -1228,3 +1228,45 @@ db.connect({str(target)!r}, migrate_legacy=True)
             assert origin == "migrated_v1"
         finally:
             eng.close()
+
+
+# Manager review: preserve M6A cancellation through engine assessment/commit.
+@pytest.mark.parametrize("mode", ["stop", "deadline"])
+@pytest.mark.parametrize("stage", ["assessment", "after_disposition", "after_checkpoint"])
+def test_watcher_cancellation_inside_engine_leaves_whole_boundary_unchanged(engine, monkeypatch, mode, stage):
+    mono = [100.0]
+    client = MockChainClient()
+    client.append_payment(WALLET, HALF, "TILL-23456789ABCD")
+    poller = Watcher(engine, client, clock=engine.now, monotonic=lambda: mono[0], max_poll_seconds=10)
+
+    def cancel():
+        if mode == "stop":
+            poller.request_stop()
+        else:
+            mono[0] += 11
+
+    if stage == "assessment":
+        original = journal.assess_row
+        def assess(*args):
+            result = original(*args)
+            cancel()
+            return result
+        monkeypatch.setattr(journal, "assess_row", assess)
+    else:
+        engine._history_fault = lambda step: cancel() if step == stage else None
+    before = journal_counts(engine)
+    assert poller.poll_once()["status"] == "error"
+    assert ("stopped" if mode == "stop" else "deadline") in poller.last_error
+    assert engine.get_checkpoint(1) == Checkpoint(None, None)
+    assert journal_counts(engine) == before
+
+
+def test_evidence_fetch_time_is_distinct_from_engine_processing_time(engine):
+    history_chain = chain()
+    history_chain.payment(HALF, "TILL-23456789ABCD")
+    fetched = "2026-11-23T07:59:59Z"
+    source = replace(SOURCE, fetched_at=fetched)
+    window = history_chain.window(Checkpoint(None, None), source=source)
+    engine.commit_verified_history_batch(window)
+    assert raw(engine, "SELECT first_fetched_at FROM history_evidence") == [(fetched,)]
+    assert raw(engine, "SELECT committed_at FROM history_batches") == [("2026-11-23T08:00:00Z",)]

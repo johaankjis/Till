@@ -808,6 +808,7 @@ class OrderEngine:
         with self._tx.transaction() as conn:
             receiver = self._require_seller(conn, sid)["wallet_address"]
         prepared = journal.prepare(window, receiver, self._registry)
+        window.ensure_active()
         failure: Exception | None = None
         with self._tx.transaction() as conn:
             stored = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
@@ -823,6 +824,7 @@ class OrderEngine:
                 raise history.StaleHistoryBatch("history window is stale: the stored checkpoint changed")
             conflicts = journal.find_conflicts(conn, receiver, prepared)
             now = self._now_ts()
+            window.ensure_active()
             if clean and not conflicts:
                 if prepared.anchor is not None:
                     journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
@@ -875,9 +877,11 @@ class OrderEngine:
     def _commit_history(self, conn: Any, sid: int, receiver: str, window: "history.HistoryWindow",
                         prepared: "journal.Prepared", manifest: dict, manifest_sha: str,
                         now: str) -> dict[str, Any]:
+        window.ensure_active()
         self._expire_due(conn, now, seller_id=sid)  # processing-time expiry before allocation
         stored_ids = []
         for item in prepared.rows:
+            window.ensure_active()
             evidence_id = journal.store_evidence(conn, sid, receiver, window.source, item.evidence, now)
             self._fault("after_evidence")
             assessment_id = journal.store_assessment(conn, evidence_id, item.evidence, item.assessment,
@@ -899,6 +903,7 @@ class OrderEngine:
         results: list[dict[str, Any]] = []
         non_credit = 0
         for position, (item, (evidence_id, assessment_id)) in enumerate(zip(prepared.rows, stored_ids)):
+            window.ensure_active()
             assessment = item.assessment
             payment_id = None
             if assessment.kind == history.PAYMENT_RECORDED:
@@ -924,9 +929,11 @@ class OrderEngine:
                  assessment.reason_code, self._approvals[(assessment.profile.profile_id,
                                                           assessment.profile.version)], now))
             self._fault("after_disposition")
+        window.ensure_active()
         conn.execute("UPDATE watcher_checkpoints SET tx_hash = ?, tx_lt = ?, updated_at = ? WHERE seller_id = ?",
                      (window.head.tx_hash, window.head.tx_lt, now, sid))
         self._fault("after_checkpoint")
+        window.ensure_active()
         return {"status": "committed", "batch_id": batch_id, "payments": results, "non_credit": non_credit}
 
     @_locked

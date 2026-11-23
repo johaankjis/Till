@@ -61,6 +61,9 @@ def validate_window(window: object) -> HistoryWindow:
     if not isinstance(window.source, HistorySource):
         raise DomainError("history window source must be a HistorySource")
     window.source.validate()
+    if window.check_continue is not None and not callable(window.check_continue):
+        raise DomainError("history continuation check must be callable")
+    window.ensure_active()
     return window
 
 
@@ -70,6 +73,7 @@ def prepare(window: HistoryWindow, receiver: str, registry: ProfileRegistry) -> 
     prepared: list[PreparedRow] = []
     aggregate = 0
     for index, row in enumerate(window.rows):
+        window.ensure_active()
         evidence = build_evidence(row, window.source, receiver)
         aggregate += evidence.raw_bytes
         if evidence.error is not None:
@@ -176,7 +180,8 @@ def store_evidence(conn: Any, sid: int, receiver: str, source: HistorySource, ev
         "first_fetched_at, tx_hash, tx_lt, prev_tx_hash, prev_tx_lt, encoding_version, raw_json, raw_bytes, "
         "raw_sha256, projection_version, projection_json, projection_sha256, adapter_version, evidence_digest) "
         "VALUES ('testnet', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (sid, receiver, source.provider, source.endpoint, int(source.simulated), now, identity[0], identity[1],
+        (sid, receiver, source.provider, source.endpoint, int(source.simulated),
+         db.format_ts(db.parse_external_ts(source.fetched_at)), identity[0], identity[1],
          predecessor[0], predecessor[1], ENCODING_VERSION, evidence.raw_text, evidence.raw_bytes,
          evidence.raw_sha256, PROJECTION_VERSION, evidence.projection_text, evidence.projection_sha256,
          ADAPTER_VERSION, evidence.evidence_digest))

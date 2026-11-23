@@ -581,7 +581,8 @@ class Watcher:
                 seller_id=self._seller_id, expected=checkpoint,
                 head=Checkpoint(tx_hash=head[0], tx_lt=head[1]),
                 rows=tuple(reversed(rows)),  # oldest first
-                source=self._source(observed_at, pages), anchor=anchor)
+                source=self._source(observed_at, pages), anchor=anchor,
+                check_continue=self._check_continue)
             self._check_continue()
             # The only checkpoint-advancing path: the engine re-validates and commits
             # the complete history atomically (no payment-only fallback).

@@ -29,7 +29,7 @@ flowchart LR
 
 ## SQLite schema contract
 
-This is the approved minimal schema contract. [Runtime schema](../backend/app/schema.sql) version 1 implements it with additional integrity checks, indexes and immutability triggers. Foreign keys are enabled. UTC timestamps are stored to whole-second precision. Individual nano values use signed 64-bit integers; aggregate received/sales totals use exact Python integers and JSON decimal strings so overpayment does not overflow SQLite SUM.
+This is the approved minimal schema contract. [Base schema](../backend/app/schema.sql) version1 implements it with additional integrity checks, indexes and immutability triggers. M6B layers the [schema-v2 history journal](../backend/app/schema_v2_journal.sql) onto that unchanged base, using an explicit additive migration for existing databases; see [M6B migration and results](36-milestone-6b-results.md). The SQL below remains the original financial schema contract. Foreign keys are enabled. UTC timestamps are stored to whole-second precision. Individual nano values use signed 64-bit integers; aggregate received/sales totals use exact Python integers and JSON decimal strings so overpayment does not overflow SQLite SUM.
 
 ```sql
 CREATE TABLE sellers (
