@@ -30,6 +30,14 @@ docs/05-payment-flow.md ("Watcher and recovery"). Handoff notes for the manager
   continuity verification over a supplied window with no engine access. The
   per-row verification moved from a private method to a module function;
   public watcher behaviour is unchanged.
+* Milestone 6A compatible additions (reported): ``ToncenterClient`` arms a
+  total per-request deadline (``total_timeout``, default twice the per-op
+  ``timeout``, at most 60 s) that shuts the socket down from a timer thread,
+  so a trickling response cannot hold a polling thread indefinitely.
+  ``Watcher`` accepts keyword-only ``max_poll_seconds`` and ``monotonic`` and
+  exposes ``request_stop()``: both are checked only between pages, before any
+  engine write, and fail closed exactly like any other collection failure
+  (ledger and checkpoint untouched). Defaults preserve previous behaviour.
 """
 
 from __future__ import annotations
@@ -43,6 +51,8 @@ import http.client
 import json
 import math
 import re
+import socket
+import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -201,9 +211,15 @@ class ToncenterClient:
     ENDPOINT = "https://testnet.toncenter.com/api/v3/transactions"
 
     def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
-                 api_key: str | None = None) -> None:
+                 api_key: str | None = None, total_timeout: float | None = None) -> None:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise ValueError("timeout must be a positive number")
+        if total_timeout is None:
+            total_timeout = 2 * float(timeout)
+        if isinstance(total_timeout, bool) or not isinstance(total_timeout, (int, float)) \
+                or not math.isfinite(total_timeout) or not timeout <= total_timeout <= 60:
+            raise ValueError("total_timeout must be between timeout and 60 seconds")
+        self._total_timeout = float(total_timeout)
         if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) \
                 or max_response_bytes <= 0:
             raise ValueError("max_response_bytes must be a positive integer")
@@ -230,6 +246,22 @@ class ToncenterClient:
         if self._api_key is not None:
             headers["X-API-Key"] = str(self._api_key)
         connection = http.client.HTTPSConnection(target.hostname, timeout=self._timeout)
+        expired = threading.Event()
+
+        def _expire() -> None:
+            # Per-operation socket timeouts do not bound a trickling response;
+            # shutting the socket down unblocks the reading thread promptly.
+            expired.set()
+            sock = getattr(connection, "sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except (OSError, AttributeError, TypeError):
+                    pass
+
+        watchdog = threading.Timer(self._total_timeout, _expire)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             connection.request("GET", target.path + "?" + urlencode(params), headers=headers)
             response = connection.getresponse()
@@ -255,8 +287,11 @@ class ToncenterClient:
         except WatcherNetworkError:
             raise
         except (http.client.HTTPException, OSError, ValueError) as exc:
+            if expired.is_set():
+                raise WatcherNetworkError("testnet request exceeded its total deadline") from None
             raise WatcherNetworkError(f"testnet request failed: {type(exc).__name__}") from None
         finally:
+            watchdog.cancel()
             connection.close()
 
 
@@ -390,11 +425,20 @@ class Watcher:
     """
 
     def __init__(self, engine: EnginePort, client, seller_id: int = 1,
-                 page_size: int = 20, max_pages: int = 100, *, clock=None) -> None:
+                 page_size: int = 20, max_pages: int = 100, *, clock=None,
+                 max_poll_seconds: float | None = None, monotonic=None) -> None:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
             raise ValueError("page_size must be an integer between 1 and 20")
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
             raise ValueError("max_pages must be a positive integer")
+        if max_poll_seconds is not None and (isinstance(max_poll_seconds, bool)
+                or not isinstance(max_poll_seconds, (int, float))
+                or not math.isfinite(max_poll_seconds) or max_poll_seconds <= 0):
+            raise ValueError("max_poll_seconds must be a positive finite number")
+        self._max_poll_seconds = None if max_poll_seconds is None else float(max_poll_seconds)
+        self._monotonic = monotonic or time.monotonic
+        self._stop = threading.Event()
+        self._poll_deadline: float | None = None
         self._engine = engine
         self._client = client
         self._seller_id = seller_id
@@ -416,6 +460,20 @@ class Watcher:
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    def request_stop(self) -> None:
+        """Ask an in-flight poll to stop at its next page boundary (thread-safe).
+
+        A stopped poll fails closed before any engine write; it never applies a
+        partial batch. Subsequent polls also refuse to start (shutdown only).
+        """
+        self._stop.set()
+
+    def _check_continue(self) -> None:
+        if self._stop.is_set():
+            raise WatcherError("poll stopped before completion; checkpoint unchanged")
+        if self._poll_deadline is not None and self._monotonic() > self._poll_deadline:
+            raise WatcherError("poll deadline exceeded before the stored checkpoint was verified")
 
     def poll_once(self) -> dict:
         """Run one bounded recovery poll. Never raises; returns a summary dict."""
@@ -449,6 +507,8 @@ class Watcher:
         if checkpoint is None:
             raise WatcherError("checkpoint is not provisioned; refusing to reset to the latest head")
         self._status = "catching_up"
+        self._poll_deadline = (None if self._max_poll_seconds is None
+                               else self._monotonic() + self._max_poll_seconds)
         observed_at = _utc(self._clock)
         rows, pages, head = self._collect(address, checkpoint)
         observations: list[PaymentObservation] = []
@@ -497,6 +557,7 @@ class Watcher:
         while True:
             if pages >= self._max_pages:
                 raise WatcherError("page bound exhausted before the stored checkpoint was verified")
+            self._check_continue()
             try:
                 page = self._client.fetch_page(
                     address, self._page_size, expected[1] if expected else None

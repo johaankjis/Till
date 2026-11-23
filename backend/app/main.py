@@ -1,10 +1,13 @@
 """Manager-owned composition: offline default, explicitly authorized testnet-demo."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 import json
+import logging
 import os
 import re
 import secrets
+import time
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,8 +19,14 @@ from .orders import OrderEngine
 from .provision import require_mock_seller
 from .config import AppConfig, TESTNET_DEMO
 from .readiness import readiness_report, check_database_alignment
+from .runtime_supervision import (CLOSE_AUTH, CLOSE_GOING_AWAY, CLOSE_INTERNAL, CLOSE_ORIGIN, CLOSE_TRY_AGAIN,
+                                  NOTIFY_WAIT, POLL_DEADLINE, SHUTDOWN_JOIN, ClientChannel, PollPolicy, SingleFlight,
+                                  is_transient)
+
+logger = logging.getLogger("till.runtime")
 
 
+HANDSHAKE_TIMEOUT = 5.0
 PUBLIC_FIELDS = ("code", "status", "amount_nano", "received_nano", "remaining_nano", "extra_nano", "expires_at")
 DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 
@@ -33,12 +42,22 @@ def public_order(engine, code, *, simulation=True):
 
 
 class Runtime:
-    def __init__(self, config, clock=None, *, chain_client=None, telegram_transport=None):
+    """Runtime composition with supervised, single-flight external work (docs/32).
+
+    ``operation_lock`` now guards only short synchronous engine command sections
+    and is never held across chain, Telegram, voice or socket awaits. The
+    engine's own lock/transactions serialize financial state; ``poll_lock`` and
+    a one-thread executor serialize chain polls; ``notifier`` serializes
+    Telegram delivery; each socket has its own ordered send channel.
+    """
+
+    def __init__(self, config, clock=None, *, chain_client=None, telegram_transport=None, monotonic=None):
         database, public_base_url = config.database_path, config.public_base_url
         self.config = config
         from .telegram import BotAdapter
         from .watcher import Watcher
         from .mock_state import PersistentMockChain, PersistentMockTelegram
+        self.monotonic = monotonic or time.monotonic
         self.engine = OrderEngine(database, clock=clock)
         try:
             if config.simulation:
@@ -47,7 +66,8 @@ class Runtime:
             self.auth = Auth(self.engine)
             self.chain = (PersistentMockChain(str(database) + ".mock-chain.json", self.engine.get_seller(1)["wallet_address"])
                           if config.simulation else chain_client)
-            self.watcher = Watcher(self.engine, self.chain, clock=self.engine.now)
+            self.watcher = Watcher(self.engine, self.chain, clock=self.engine.now,
+                                   max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic)
             self.transport = (PersistentMockTelegram(str(database) + ".mock-telegram.json")
                               if config.simulation else telegram_transport)
             self.bot = BotAdapter(self.transport, public_base_url)
@@ -55,14 +75,73 @@ class Runtime:
             self.engine.close()
             raise
         self.public_base_url = public_base_url
-        self.clients = {}  # socket -> (seller, token); never logs tokens
+        self.clients = {}  # socket -> ClientChannel; never logs tokens
         self.operation_lock = asyncio.Lock()
-        self.poll_error = False
+        self.poll_lock = asyncio.Lock()
+        self.policy = PollPolicy(config.poll_interval)
+        self.next_delay = self.policy.base
         self.verified_live_voice = False
+        self._last_poll_ok = None  # None until the first poll completes
+        self._last_success_at = None
+        self.last_poll_error = None
+        self.fault = None  # latched: storage/integrity/unknown runtime failure
+        self.last_iteration_error = None
+        self.last_notification_error = None
+        self.supervisor = None
+        self.stopping = False
+        self.engine_closed = False
+        self.shutdown_incomplete = False
+        self._poll_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="till-watcher")
+        self._poll_future = None
+        self._reported_error = None
+        self.notifier = SingleFlight(self._sync_notifications, on_error=self._record_notification_error)
+
+    # -- derived health -----------------------------------------------------
+
+    @property
+    def poll_error(self):
+        return self._last_poll_ok is False
 
     @property
     def watcher_status(self):
-        return "error" if self.poll_error else self.watcher.status
+        if self.fault is not None or self.stopping:
+            return "error"
+        if self.supervisor is not None and self.supervisor.done():
+            return "error"  # supervisor died: never keep reporting the last value
+        if self._last_poll_ok is None:
+            return "catching_up"
+        if not self._last_poll_ok:
+            return "error"  # known failed/invalid poll: no grace period
+        if self.monotonic() - self._last_success_at > self.policy.stale_after:
+            return "error"  # no verified success recently enough
+        return "healthy"
+
+    def watcher_diagnostics(self):
+        """Sanitized operator diagnostics; never includes credentials or customers."""
+        error = self.fault or self.last_poll_error
+        blocked = None
+        action = None
+        if self.fault is not None:
+            blocked, action = "runtime_fault", "Charges blocked; inspect server logs and restart after storage is verified."
+        elif self.last_poll_error is not None:
+            if self.last_poll_error.startswith(("unexpected watcher failure", "engine rejected", "runtime iteration")):
+                blocked = "watcher_internal"
+                action = "Charges blocked; checkpoint preserved. Inspect server logs; retrying with bounded backoff."
+            elif "unsupported transaction" in self.last_poll_error:
+                blocked = "unsupported_record"
+                action = ("Charges blocked; checkpoint preserved. Till retries from the same checkpoint; "
+                          "a record that stays unsupported needs operator review (no skip or reset exists).")
+            elif any(word in self.last_poll_error for word in ("gap", "checkpoint", "continuity", "link mismatch",
+                                                               "duplicate", "account", "malformed", "page bound")):
+                blocked = "history_unverified"
+                action = "Charges blocked; checkpoint preserved. Retrying; never reset the database or checkpoint."
+            else:
+                blocked = "provider_unavailable"
+                action = "Charges blocked; checkpoint preserved. Retrying with bounded backoff."
+        return {"status": self.watcher_status, "blocked": blocked, "error": error,
+                "consecutive_failures": self.policy.failures, "next_poll_seconds": self.next_delay,
+                "stale_after_seconds": self.policy.stale_after, "checkpoint_preserved": True,
+                "action": action}
 
     def snapshot(self, seller=1):
         data = self.engine.snapshot(seller)
@@ -72,31 +151,158 @@ class Runtime:
         data["voice"] = {"live_configured": self.verified_live_voice}
         return data
 
-    async def broadcast(self):
-        for socket, (seller, token) in list(self.clients.items()):
-            try:
-                self.auth.authenticate(token)
-                await asyncio.wait_for(socket.send_json(self.snapshot(seller)), timeout=2)
-            except (DomainError, RuntimeError, WebSocketDisconnect, asyncio.TimeoutError):
-                self.clients.pop(socket, None)
-                with suppress(Exception):
-                    await socket.close(code=4401)
+    # -- delivery -----------------------------------------------------------
 
-    async def cycle(self):
-        # Called with operation_lock held; async notification transport does not race commands.
+    async def _deliver(self, socket, channel):
+        """Send one fresh snapshot; never raises and never holds shared state."""
         try:
-            await asyncio.to_thread(self.watcher.poll_once)
-            self.poll_error = False
+            self.auth.authenticate(channel.token)
+            await channel.send(lambda: self.snapshot(channel.seller))
+            return
+        except DomainError:
+            code = CLOSE_AUTH if not self._authenticates(channel.token) else CLOSE_INTERNAL
+        except (asyncio.TimeoutError, OSError, WebSocketDisconnect):
+            code = CLOSE_TRY_AGAIN  # transient delivery failure keeps the stored session
         except Exception:
-            # Never advance/reset a checkpoint or expose provider details on failure.
-            self.poll_error = True
-        self.engine.expire_orders()
+            code = CLOSE_INTERNAL
+        self.clients.pop(socket, None)
+        with suppress(Exception):
+            await socket.close(code=code)
+
+    def _authenticates(self, token):
+        try:
+            self.auth.authenticate(token)
+            return True
+        except DomainError:
+            return False
+        except Exception:
+            return True  # storage failure is not an authorization decision
+
+    async def broadcast(self):
+        clients = list(self.clients.items())
+        if clients:
+            await asyncio.gather(*(self._deliver(socket, channel) for socket, channel in clients))
+
+    # -- notifications ------------------------------------------------------
+
+    async def _sync_notifications(self):
+        started = asyncio.get_running_loop().time()
         try:
             await self.bot.sync_pending(self.engine)
         except Exception:
             for order in self.engine.pending_notifications(1):
                 self.engine.fail_notification(order["code"], "Payment request synchronization failed; retrying")
+            raise
+        finally:
+            if asyncio.get_running_loop().time() - started >= NOTIFY_WAIT and not self.stopping:
+                # Waiters gave up before delivery finished: publish its outcome.
+                with suppress(Exception):
+                    await self.broadcast()
+
+    def _record_notification_error(self, exc):
+        self.last_notification_error = type(exc).__name__
+        if not is_transient(exc):
+            self._latch(exc)
+
+    async def notify(self, wait=None):
+        ticket = self.notifier.request()
+        await self.notifier.wait(ticket, NOTIFY_WAIT if wait is None else wait)
+
+    # -- polling ------------------------------------------------------------
+
+    async def poll(self):
+        """Run one serialized chain poll in the dedicated watcher thread."""
+        async with self.poll_lock:
+            if self.stopping:
+                return False
+            future = self._poll_executor.submit(self.watcher.poll_once)
+            self._poll_future = future
+            # Shield: cancelling this await never pretends the thread stopped.
+            summary = await asyncio.shield(asyncio.wrap_future(future))
+            ok = isinstance(summary, dict) and summary.get("status") == "healthy"
+            self._last_poll_ok = ok
+            if ok:
+                self._last_success_at = self.monotonic()
+                self.last_poll_error = None
+            else:
+                self.last_poll_error = self.watcher.last_error or "watcher poll failed"
+            self._report()
+            return ok
+
+    async def cycle(self):
+        """Poll, expire, deliver notifications (bounded wait) and broadcast."""
+        ok = await self.poll()
+        self.engine.expire_orders()
+        await self.notify()
         await self.broadcast()
+        return ok
+
+    def _latch(self, exc):
+        if self.fault is None:
+            self.fault = f"runtime fault: {type(exc).__name__}"
+            logger.error("Till runtime fault latched; charges blocked: %s", type(exc).__name__)
+
+    def record_iteration_error(self, exc):
+        self.last_iteration_error = type(exc).__name__
+        if is_transient(exc):
+            self._last_poll_ok = False
+            self.last_poll_error = self.last_poll_error or f"runtime iteration failed: {type(exc).__name__}"
+            self._report()
+        else:
+            self._latch(exc)
+
+    def _report(self):
+        current = self.last_poll_error
+        if current != self._reported_error:
+            self._reported_error = current
+            if current is None:
+                logger.info("Till watcher recovered from the preserved checkpoint")
+            else:
+                diag = self.watcher_diagnostics()
+                logger.warning("Till watcher blocked (%s): %s; %s", diag["blocked"], current, diag["action"])
+
+    async def supervise(self):
+        """Supervised background loop: errors are observed, cancellation propagates."""
+        while True:
+            await asyncio.sleep(self.next_delay)
+            try:
+                ok = await self.cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.record_iteration_error(exc)
+                ok = False
+                with suppress(Exception):
+                    await self.broadcast()
+            self.next_delay = self.policy.record(ok)
+
+    async def shutdown(self):
+        """Stop background work, join the poll thread, then (only then) close storage."""
+        self.stopping = True
+        self.watcher.request_stop()
+        task = self.supervisor
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        await self.notifier.cancel()
+        future = self._poll_future
+        joined = True
+        if future is not None and not future.done():
+            done, _ = await asyncio.wait([asyncio.wrap_future(future)], timeout=SHUTDOWN_JOIN)
+            joined = bool(done)
+        self._poll_executor.shutdown(wait=False)
+        for socket in list(self.clients):
+            with suppress(Exception):
+                await socket.close(code=CLOSE_GOING_AWAY)
+        self.clients.clear()
+        if joined:
+            self.engine.close()
+            self.engine_closed = True
+        else:
+            # Thread cancellation is not termination: never close SQLite under it.
+            self.shutdown_incomplete = True
+            logger.error("Till shutdown: watcher thread still running; storage left open for process exit")
 
 
 def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_origins=None,
@@ -145,26 +351,18 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         rt = Runtime(config, clock, chain_client=chain_client, telegram_transport=telegram_transport)
         rt.verified_live_voice = verified_live_voice
         app.state.runtime = rt
-        async with rt.operation_lock:
-            await rt.cycle()
-
-        async def background():
-            while True:
-                await asyncio.sleep(poll_interval)
-                async with rt.operation_lock:
-                    await rt.cycle()
-
-        task = asyncio.create_task(background())
         try:
+            # Initial catch-up completes (or fails closed) before serving.
+            try:
+                ok = await rt.cycle()
+            except Exception as exc:
+                rt.record_iteration_error(exc)
+                ok = False
+            rt.next_delay = rt.policy.record(ok)
+            rt.supervisor = asyncio.create_task(rt.supervise())
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            for socket in list(rt.clients):
-                with suppress(Exception):
-                    await socket.close(code=1001)
-            rt.engine.close()
+            await rt.shutdown()
 
     app = FastAPI(title="Till — " + config.mode + " testnet flow", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=list(origins), allow_methods=["GET", "POST"],
@@ -222,8 +420,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 chat.get("type") != "private" or chat.get("id") != sender.get("id")):
             return {"ok": True}
         rt = app.state.runtime
-        async with rt.operation_lock:
-            await rt.bot.handle_update(rt.engine, data)
+        # Engine upsert only (no network await); the engine serializes writes.
+        await rt.bot.handle_update(rt.engine, data)
         return {"ok": True}
 
     @app.post("/pair")
@@ -242,18 +440,17 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
 
     @app.get("/orders/{code}")
     async def order_status(code: str):
-        async with app.state.runtime.operation_lock:
-            return public_order(app.state.runtime.engine, code, simulation=config.simulation)
+        # Public reads never wait behind polls, notifications or commands.
+        return public_order(app.state.runtime.engine, code, simulation=config.simulation)
 
     @app.get("/pay/{code}", response_class=HTMLResponse)
     async def pay(code: str):
         from .payment_page import render_payment_page
         rt = app.state.runtime
-        async with rt.operation_lock:
-            public_order(rt.engine, code, simulation=config.simulation)  # validates existence and runs expiry
-            order = rt.engine.get_order(code)
-            seller = rt.engine.get_seller(order["seller_id"])
-            return render_payment_page(order, seller, rt.public_base_url, simulation=config.simulation)
+        public_order(rt.engine, code, simulation=config.simulation)  # validates existence and runs expiry
+        order = rt.engine.get_order(code)
+        seller = rt.engine.get_seller(order["seller_id"])
+        return render_payment_page(order, seller, rt.public_base_url, simulation=config.simulation)
 
     @app.get("/demo/messages")
     async def messages(request: Request):
@@ -275,28 +472,34 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         if not isinstance(amount, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", amount) or int(amount) > 2**63 - 1:
             raise HTTPException(400, "amount_nano must be a positive signed-64-bit decimal string")
         rt = app.state.runtime
-        async with rt.operation_lock:
-            order = rt.engine.get_order(data.get("code"), seller)
-            if order is None:
-                raise HTTPException(404, "Unknown order")
-            rt.chain.append_payment(rt.engine.get_seller(seller)["wallet_address"], int(amount), order["code"],
-                                    chain_time=int(rt.engine.now().timestamp()))
-            await rt.cycle()
-            return {"simulation": True, "order": public_order(rt.engine, order["code"])}
+        order = rt.engine.get_order(data.get("code"), seller)
+        if order is None:
+            raise HTTPException(404, "Unknown order")
+        rt.chain.append_payment(rt.engine.get_seller(seller)["wallet_address"], int(amount), order["code"],
+                                chain_time=int(rt.engine.now().timestamp()))
+        await rt.cycle()  # mock chain only; serialized with the background poller
+        return {"simulation": True, "order": public_order(rt.engine, order["code"])}
 
     @app.websocket("/ws")
     async def websocket(socket: WebSocket):
         origin = socket.headers.get("origin")
         if origin is not None and origin not in origins:
-            await socket.close(code=4403)
+            await socket.close(code=CLOSE_ORIGIN)
             return
         await socket.accept()
         rt = app.state.runtime
         draft = None
         draft_customer = None
         voice = None
+        channel = None
+        close_code = None
         try:
-            first = await asyncio.wait_for(socket.receive_json(), timeout=5)
+            try:
+                first = await asyncio.wait_for(socket.receive_json(), timeout=HANDSHAKE_TIMEOUT)
+            except asyncio.TimeoutError:
+                # Slow handshake is not an authorization failure.
+                close_code = CLOSE_TRY_AGAIN
+                return
             if not isinstance(first, dict) or first.get("type") != "authenticate":
                 raise DomainError("Authenticate first")
             token = first.get("token")
@@ -304,16 +507,16 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             if seller != 1:
                 raise DomainError("Session invalid for this demo")
             from .voice_connection import VoiceConnection
+            channel = ClientChannel(socket, seller, token)
 
             async def voice_send(frame):
                 rt.auth.authenticate(token)
-                await asyncio.wait_for(socket.send_json(frame), timeout=2)
+                await channel.send(frame)
 
             voice = VoiceConnection(rt.engine, seller, voice_send, parser=voice_parser,
                                     stt_factory=voice_stt_factory, verified_live_voice=verified_live_voice)
-            async with rt.operation_lock:
-                rt.clients[socket] = (seller, token)
-                await socket.send_json(rt.snapshot(seller))
+            rt.clients[socket] = channel
+            await channel.send(lambda: rt.snapshot(seller))
             while True:
                 message = await socket.receive()
                 if message["type"] == "websocket.disconnect":
@@ -326,7 +529,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 try:
                     seller = rt.auth.authenticate(token)
                 except DomainError:
-                    await socket.close(code=4401)
+                    close_code = CLOSE_AUTH
                     break
                 if pcm is not None:
                     try:
@@ -338,40 +541,42 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise DomainError("Expected JSON object")
-                    async with rt.operation_lock:
-                        kind = data.get("type")
-                        if kind == "listen_start":
-                            draft = None
-                            draft_customer = None
-                            await voice.discard()
-                            if rt.watcher_status != "healthy":
-                                raise DomainError("Watcher unavailable; charge disabled")
-                            try:
-                                await voice.start(data)
-                            except Exception:
-                                await voice.error("Voice unavailable or invalid audio; use offline voice simulation")
-                        elif kind == "listen_stop":
-                            await voice.stop()
-                        elif kind == "prepare_charge":
-                            await voice.discard()
-                            if rt.watcher_status != "healthy":
-                                raise DomainError("Watcher unavailable; charge disabled")
-                            if draft is None:
-                                if config.simulation:
-                                    draft_customer = {"customer_id": 1001, "username": "alex"}
-                                else:
-                                    with rt.engine.transaction() as conn:
-                                        customers = conn.execute("SELECT c.telegram_id AS customer_id, c.username FROM customers c JOIN seller_customers sc ON sc.customer_id=c.telegram_id WHERE sc.seller_id=? AND c.username IS NOT NULL", (seller,)).fetchall()
-                                    if len(customers) != 1:
-                                        raise DomainError("Hardcoded demo needs exactly one registered customer with a username; otherwise use an explicit voice proposal")
-                                    draft_customer = dict(customers[0])
-                                draft = secrets.token_urlsafe(18)
-                            await socket.send_json({"type": "confirm", "draft_id": draft, "amount_nano": "500000000",
-                                                    "asset": "GRAM", "customer": draft_customer["username"], "alternatives": []})
-                        elif kind == "confirm":
-                            did = data.get("draft_id")
-                            if not isinstance(did, str):
-                                raise DomainError("Unknown draft")
+                    kind = data.get("type")
+                    # Voice, socket, Telegram and chain awaits happen outside the
+                    # shared operation lock; it only guards engine command sections.
+                    if kind == "listen_start":
+                        draft = None
+                        draft_customer = None
+                        await voice.discard()
+                        if rt.watcher_status != "healthy":
+                            raise DomainError("Watcher unavailable; charge disabled")
+                        try:
+                            await voice.start(data)
+                        except Exception:
+                            await voice.error("Voice unavailable or invalid audio; use offline voice simulation")
+                    elif kind == "listen_stop":
+                        await voice.stop()
+                    elif kind == "prepare_charge":
+                        await voice.discard()
+                        if rt.watcher_status != "healthy":
+                            raise DomainError("Watcher unavailable; charge disabled")
+                        if draft is None:
+                            if config.simulation:
+                                draft_customer = {"customer_id": 1001, "username": "alex"}
+                            else:
+                                with rt.engine.transaction() as conn:
+                                    customers = conn.execute("SELECT c.telegram_id AS customer_id, c.username FROM customers c JOIN seller_customers sc ON sc.customer_id=c.telegram_id WHERE sc.seller_id=? AND c.username IS NOT NULL", (seller,)).fetchall()
+                                if len(customers) != 1:
+                                    raise DomainError("Hardcoded demo needs exactly one registered customer with a username; otherwise use an explicit voice proposal")
+                                draft_customer = dict(customers[0])
+                            draft = secrets.token_urlsafe(18)
+                        await channel.send({"type": "confirm", "draft_id": draft, "amount_nano": "500000000",
+                                            "asset": "GRAM", "customer": draft_customer["username"], "alternatives": []})
+                    elif kind == "confirm":
+                        did = data.get("draft_id")
+                        if not isinstance(did, str):
+                            raise DomainError("Unknown draft")
+                        async with rt.operation_lock:  # synchronous engine section only
                             with rt.engine.transaction() as conn:
                                 row = conn.execute("SELECT code FROM orders WHERE draft_id=? AND seller_id=?", (did, seller)).fetchone()
                             if row is None:
@@ -384,33 +589,47 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                                     proposal = voice.proposal(did)
                                     rt.engine.create_order(seller, proposal["customer_id"],
                                                            proposal["customer_username"], proposal["amount_nano"], did)
-                            draft = None
-                            draft_customer = None
-                            await voice.discard()
-                            await rt.cycle()
-                        elif kind == "cancel":
+                        draft = None
+                        draft_customer = None
+                        await voice.discard()
+                        # No chain poll from commands: the supervised poller owns it.
+                        await rt.notify()
+                        await rt.broadcast()
+                    elif kind == "cancel":
+                        async with rt.operation_lock:  # synchronous engine section only
                             rt.engine.cancel_order(seller, data.get("code"))
-                            await rt.cycle()
-                        elif kind == "discard_draft":
-                            draft = None
-                            draft_customer = None
-                            await voice.discard()
-                            await socket.send_json(rt.snapshot(seller))
-                        elif kind in ("request_snapshot", "request_total"):
-                            await socket.send_json(rt.snapshot(seller))
-                        else:
-                            raise DomainError("Unsupported command")
+                        await rt.notify()
+                        await rt.broadcast()
+                    elif kind == "discard_draft":
+                        draft = None
+                        draft_customer = None
+                        await voice.discard()
+                        await channel.send(lambda: rt.snapshot(seller))
+                    elif kind in ("request_snapshot", "request_total"):
+                        await channel.send(lambda: rt.snapshot(seller))
+                    else:
+                        raise DomainError("Unsupported command")
                 except (ValueError, DomainError) as exc:
-                    await socket.send_json({"type": "error", "message": str(exc) if isinstance(exc, DomainError) else "Invalid JSON"})
-        except (DomainError, ValueError, asyncio.TimeoutError):
-            with suppress(Exception):
-                await socket.close(code=4401)
-        except (WebSocketDisconnect, RuntimeError):
+                    await channel.send({"type": "error", "message": str(exc) if isinstance(exc, DomainError) else "Invalid JSON"})
+        except (DomainError, ValueError):
+            # Only reached for an invalid, missing, expired or revoked credential
+            # during the handshake (or a malformed authenticate frame).
+            close_code = CLOSE_AUTH
+        except asyncio.TimeoutError:
+            close_code = CLOSE_TRY_AGAIN  # transient send delay keeps the session
+        except WebSocketDisconnect:
             pass
+        except Exception:
+            # Runtime/socket failure is not an authorization decision.
+            close_code = CLOSE_INTERNAL
         finally:
-            if voice is not None:
-                await voice.close()
             rt.clients.pop(socket, None)
+            if voice is not None:
+                with suppress(Exception):
+                    await voice.close()
+            if close_code is not None:
+                with suppress(Exception):
+                    await socket.close(code=close_code)
 
     return app
 
