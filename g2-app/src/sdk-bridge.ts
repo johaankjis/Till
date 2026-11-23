@@ -43,6 +43,7 @@ import type { TillFlowStore } from './flow-state'
 import {
   LENS_CAPTURE_REGION,
   LENS_REGIONS,
+  STATIC_MOTION_STATE,
   buildPlainFallbackStyleModel,
   buildScreenStyleModel,
   sanitizeLensRegionText,
@@ -104,8 +105,12 @@ export interface TillRenderStats {
   skippedNoOpRenders: number
   throttledRenders: number
   retriesScheduled: number
+  lastUpgradePayloadBytes: number
+  maxUpgradePayloadBytes: number
+  totalPayloadBytes: number
   styleFallbackActive: boolean
   committedStyleVariant: LensStyleVariant | null
+  committedConfirmDeliveryIdentity: string | null
   inFlight: boolean
 }
 
@@ -150,6 +155,13 @@ export interface TillG2ControllerOptions {
   scheduler?: TimerScheduler
 }
 
+const utf8Encoder = new TextEncoder()
+
+function measureWirePayloadBytes(payload: { toJson?: () => unknown }): number {
+  const jsonObj = typeof payload.toJson === 'function' ? payload.toJson() : payload
+  return utf8Encoder.encode(JSON.stringify(jsonObj)).byteLength
+}
+
 function joinRegions(regions: LensRegionContent): string {
   return [regions.status, regions.primary, regions.footer]
     .filter(text => text.length > 0)
@@ -159,6 +171,15 @@ function joinRegions(regions: LensRegionContent): string {
 function regionsEqual(a: LensRegionContent | null, b: LensRegionContent | null): boolean {
   if (!a || !b) return false
   return a.status === b.status && a.primary === b.primary && a.footer === b.footer
+}
+
+function deriveConfirmIdentityFromRegions(
+  screen: FrontendScreen,
+  regions: LensRegionContent,
+): string | null {
+  if (screen !== 'CONFIRM') return null
+  const canonicalFooter = regions.footer.replace(/^>\s+/, '')
+  return `${regions.status}\n${regions.primary}\n${canonicalFooter}`
 }
 
 function normalizeToRegions(initial: LensViewModel | LensRegionContent | string): LensRegionContent {
@@ -202,6 +223,10 @@ function resolveStyleModel(
 function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
   if (typeof input !== 'string') {
     const regions = normalizeToRegions(input)
+    const confirmDeliveryIdentity =
+      input.confirmDeliveryIdentity !== undefined
+        ? input.confirmDeliveryIdentity
+        : deriveConfirmIdentityFromRegions(input.screen, regions)
     return {
       ...input,
       styles: input.styles ?? buildScreenStyleModel(input.screen),
@@ -212,6 +237,8 @@ function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
         includedInLayout: false,
       },
       accentPhase: input.accentPhase ?? 'static',
+      motion: input.motion ?? STATIC_MOTION_STATE,
+      confirmDeliveryIdentity,
       regions,
       combinedText: joinRegions(regions),
     }
@@ -230,6 +257,8 @@ function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
       includedInLayout: false,
     },
     accentPhase: 'static',
+    motion: STATIC_MOTION_STATE,
+    confirmDeliveryIdentity: null,
     combinedText: joinRegions(regions),
     confirmationBlocked: false,
     confirmationBlockedReason: null,
@@ -330,6 +359,7 @@ export function createTillG2Controller(
   let committedRegions: LensRegionContent | null = null
   let committedScreen: FrontendScreen | null = null
   let committedStyleVariant: LensStyleVariant | null = null
+  let committedConfirmDeliveryIdentity: string | null = null
   let styleFallbackActive = !enableNativeStyles
   let desiredView: LensViewModel | null = null
   let inFlight = false
@@ -357,6 +387,9 @@ export function createTillG2Controller(
     skippedNoOpRenders: 0,
     throttledRenders: 0,
     retriesScheduled: 0,
+    lastUpgradePayloadBytes: 0,
+    maxUpgradePayloadBytes: 0,
+    totalPayloadBytes: 0,
   }
 
   const clearCadenceTimer = (): void => {
@@ -469,6 +502,8 @@ export function createTillG2Controller(
 
         if (!styleChangeNeeded && diffKeys.length === 0) {
           committedScreen = targetView.screen
+          committedConfirmDeliveryIdentity =
+            targetView.screen === 'CONFIRM' ? targetView.confirmDeliveryIdentity : null
           retryAttempts = 0
           if (desiredView === targetView) {
             break
@@ -485,9 +520,11 @@ export function createTillG2Controller(
             activateStyleFallback()
           } else {
             stats.rebuildCalls += 1
+            const rebuildContainer = buildTillRebuildContainer(targetView)
+            stats.totalPayloadBytes += measureWirePayloadBytes(rebuildContainer)
             let rebuildOk = false
             try {
-              rebuildOk = await bridge.rebuildPageContainer(buildTillRebuildContainer(targetView))
+              rebuildOk = await bridge.rebuildPageContainer(rebuildContainer)
             } catch {
               rebuildOk = false
             }
@@ -499,6 +536,8 @@ export function createTillG2Controller(
               committedRegions = { ...targetRegions }
               committedScreen = targetView.screen
               committedStyleVariant = targetView.styles.variant
+              committedConfirmDeliveryIdentity =
+                targetView.screen === 'CONFIRM' ? targetView.confirmDeliveryIdentity : null
               retryAttempts = 0
               if (desiredView !== targetView) {
                 continue
@@ -518,6 +557,8 @@ export function createTillG2Controller(
 
           if (diffKeys.length === 0) {
             committedScreen = targetView.screen
+            committedConfirmDeliveryIdentity =
+              targetView.screen === 'CONFIRM' ? targetView.confirmDeliveryIdentity : null
             retryAttempts = 0
             if (desiredView === targetView) {
               break
@@ -586,9 +627,17 @@ export function createTillG2Controller(
             upgradePayload.textColor = regionStyle.textColor
           }
 
+          const upgradeInstance = new TextContainerUpgrade(upgradePayload)
+          const upgradeBytes = measureWirePayloadBytes(upgradeInstance)
+          stats.lastUpgradePayloadBytes = upgradeBytes
+          if (upgradeBytes > stats.maxUpgradePayloadBytes) {
+            stats.maxUpgradePayloadBytes = upgradeBytes
+          }
+          stats.totalPayloadBytes += upgradeBytes
+
           let ok = false
           try {
-            ok = await bridge.textContainerUpgrade(new TextContainerUpgrade(upgradePayload))
+            ok = await bridge.textContainerUpgrade(upgradeInstance)
           } catch {
             ok = false
           }
@@ -600,6 +649,15 @@ export function createTillG2Controller(
             committedRegions = {
               ...committedRegions,
               [role]: content,
+            }
+            // If we are partway through overwriting a previous CONFIRM proposal with a new proposal
+            // or non-CONFIRM screen, invalidate the old proposal's committed delivery identity
+            // until all regions of targetView have been delivered.
+            if (
+              targetView.screen !== 'CONFIRM' ||
+              targetView.confirmDeliveryIdentity !== committedConfirmDeliveryIdentity
+            ) {
+              committedConfirmDeliveryIdentity = null
             }
             stats.successfulUpgrades += 1
           } else {
@@ -628,6 +686,8 @@ export function createTillG2Controller(
 
         // All changed regions succeeded for targetView.
         committedScreen = targetView.screen
+        committedConfirmDeliveryIdentity =
+          targetView.screen === 'CONFIRM' ? targetView.confirmDeliveryIdentity : null
         retryAttempts = 0
         if (desiredView === targetView) {
           break
@@ -679,6 +739,8 @@ export function createTillG2Controller(
       cadenceTimer === null
     ) {
       committedScreen = nextView.screen
+      committedConfirmDeliveryIdentity =
+        nextView.screen === 'CONFIRM' ? nextView.confirmDeliveryIdentity : null
       stats.skippedNoOpRenders += 1
       return
     }
@@ -828,15 +890,20 @@ export function createTillG2Controller(
 
     if (sysType === OsEventTypeList.CLICK_EVENT || textType === OsEventTypeList.CLICK_EVENT) {
       const current = flow.getState()
-      // A multi-region proposal is confirmable only after every region and its
-      // CONFIRM container layout (or active plain fallback) have actually arrived.
-      // Never accept a tap against the preceding lens view or while a CONFIRM rebuild is still in flight.
+      // A multi-region proposal is confirmable as soon as its financial proposal,
+      // action prompt, and CONFIRM container layout (or active plain fallback) have
+      // been delivered. Pending decorative frames (e.g. 150ms `> Tap to send`) must
+      // NOT block confirmation, whereas a new/different undelivered proposal MUST block.
       const styleCommittedForConfirm =
         styleFallbackActive || committedStyleVariant === current.lensView.styles.variant
+      const confirmProposalDelivered =
+        current.lensView.confirmDeliveryIdentity !== null
+          ? committedConfirmDeliveryIdentity === current.lensView.confirmDeliveryIdentity
+          : regionsEqual(committedRegions, current.lensView.regions)
       if (
         current.screen === 'CONFIRM' &&
         (committedScreen !== 'CONFIRM' ||
-          !regionsEqual(committedRegions, current.lensView.regions) ||
+          !confirmProposalDelivered ||
           !styleCommittedForConfirm)
       ) {
         return
@@ -861,11 +928,13 @@ export function createTillG2Controller(
   const start = async (): Promise<StartUpPageCreateResult> => {
     const initialView = flow.getState().lensView
     stats.startupCalls += 1
+    const startupContainer = buildTillStartupContainer(initialView, {
+      plainFallback: styleFallbackActive,
+    })
+    stats.totalPayloadBytes += measureWirePayloadBytes(startupContainer)
     let result: StartUpPageCreateResult
     try {
-      result = await bridge.createStartUpPageContainer(
-        buildTillStartupContainer(initialView, { plainFallback: styleFallbackActive }),
-      )
+      result = await bridge.createStartUpPageContainer(startupContainer)
     } catch {
       result = StartUpPageCreateResult.invalid
     }
@@ -874,10 +943,10 @@ export function createTillG2Controller(
     if (result !== StartUpPageCreateResult.success && !styleFallbackActive && !disposed) {
       activateStyleFallback()
       stats.startupCalls += 1
+      const fallbackContainer = buildTillStartupContainer(initialView, { plainFallback: true })
+      stats.totalPayloadBytes += measureWirePayloadBytes(fallbackContainer)
       try {
-        result = await bridge.createStartUpPageContainer(
-          buildTillStartupContainer(initialView, { plainFallback: true }),
-        )
+        result = await bridge.createStartUpPageContainer(fallbackContainer)
       } catch {
         result = StartUpPageCreateResult.invalid
       }
@@ -892,6 +961,8 @@ export function createTillG2Controller(
       committedRegions = { ...initialView.regions }
       committedScreen = initialView.screen
       committedStyleVariant = styleFallbackActive ? 'plain' : initialView.styles.variant
+      committedConfirmDeliveryIdentity =
+        initialView.screen === 'CONFIRM' ? initialView.confirmDeliveryIdentity : null
       if (allowNativeAudioHooks) {
         flow.attachNativeAudioHooks({
           startCapture: startNativeMic,
@@ -939,6 +1010,7 @@ export function createTillG2Controller(
         ...stats,
         styleFallbackActive,
         committedStyleVariant,
+        committedConfirmDeliveryIdentity,
         inFlight,
       }
     },

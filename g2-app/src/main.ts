@@ -27,7 +27,13 @@ import {
   waitForRealEvenBridge,
   type TillG2Controller,
 } from './sdk-bridge'
-import { clearSession, loadSession, saveSession } from './storage'
+import {
+  clearSession,
+  loadAnimationsPreference,
+  loadSession,
+  saveAnimationsPreference,
+  saveSession,
+} from './storage'
 import type { ChargeInputMode, DemoMessageEntry, StoredSession } from './types'
 import { createSimulatedPcmFrame, SIMULATED_PCM_LABEL } from './voice-audio'
 import { TillWsClient } from './ws-client'
@@ -101,6 +107,8 @@ async function bootstrap(): Promise<void> {
   const stateSummary = byId<HTMLDivElement>('state-summary')
   const nativeVoiceStatus = byId<HTMLDivElement>('native-voice-status')
   const voiceMetricsBox = byId<HTMLDivElement>('voice-metrics-box')
+  const chkAnimationsEnabled = byId<HTMLInputElement>('chk-animations-enabled')
+  const animationsStatusText = byId<HTMLDivElement>('animations-status-text')
   const companionLensMeta = byId<HTMLDivElement>('companion-lens-meta')
   const companionLensStatus = byId<HTMLPreElement>('companion-lens-status')
   const companionLensPrimary = byId<HTMLPreElement>('companion-lens-primary')
@@ -150,6 +158,14 @@ async function bootstrap(): Promise<void> {
   }
 
   let activeSession: StoredSession | null = loadSession(config.apiBaseUrl)
+  const initialAnimationsEnabled = loadAnimationsPreference(config.apiBaseUrl)
+  const reducedMotionQuery =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
+  const initialReducedMotion = reducedMotionQuery?.matches === true
+  chkAnimationsEnabled.checked = initialAnimationsEnabled
+
   let g2Controller: TillG2Controller | null = null
   let mockTransport: MockNativeTransport | null = null
   let latestDemoMessages: DemoMessageEntry[] = []
@@ -197,6 +213,8 @@ async function bootstrap(): Promise<void> {
     sendCommand: cmd => wsClient.sendCommand(cmd),
     sendBinaryAudio: pcm => wsClient.sendBinaryAudio(pcm),
     initialInputMode: 'hardcoded_m2',
+    animationsEnabled: initialAnimationsEnabled,
+    reducedMotion: initialReducedMotion,
     onChange: state => {
       void g2Controller?.render(state.lensView)
       renderUi(state)
@@ -442,13 +460,33 @@ async function bootstrap(): Promise<void> {
     const blockedSuffix = state.lensView.confirmationBlocked
       ? ` | CONFIRM BLOCKED: ${state.lensView.confirmationBlockedReason ?? 'identity unreadable'}`
       : ''
-    const isConfirmCardStyle = state.lensView.styles.variant === 'confirm-card'
+    const fallbackActive = g2Controller?.styleFallbackActive === true
+    const deliveredStyle = g2Controller?.lastRenderedStyleVariant ?? (fallbackActive ? 'plain' : 'pending')
+    const isConfirmCardStyle = !fallbackActive && state.lensView.styles.variant === 'confirm-card'
+    const motionDesc =
+      state.motion.transition !== 'none'
+        ? `${state.motion.transition} (frame ${state.motion.frameIndex + 1}/${state.motion.totalFrames}, gen ${state.motion.generation}, ${state.motion.active ? 'in-progress' : 'settled'})`
+        : 'static'
+
+    chkAnimationsEnabled.checked = state.animationsEnabled
+    animationsStatusText.textContent =
+      `Animations preference: ${state.animationsEnabled ? 'ON' : 'OFF (default)'} | ` +
+      `OS prefers-reduced-motion: ${state.reducedMotion ? 'reduce (overrides to OFF)' : 'no-preference'} | ` +
+      `Effective motion: ${state.effectiveAnimationsEnabled ? 'ENABLED' : 'STATIC FALLBACK'} | ` +
+      `Transition phase: ${motionDesc}`
+
     companionLensMeta.textContent =
-      `Companion Lens Mirror (Illustrative 576x288 Compact 3-Region View-Model | variant: ${state.lensView.layoutVariant} | requested style: ${state.lensView.styles.variant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
+      `Companion Lens Mirror (576x288 Shared Model | variant: ${state.lensView.layoutVariant} | ` +
+      `requested style: ${state.lensView.styles.variant} | delivered style: ${deliveredStyle} | ` +
+      `fallback: ${fallbackActive ? 'plain-content-only' : 'off'} | phase: ${motionDesc}${blockedSuffix} — ` +
+      `Font/Brightness Metrics Uncalibrated Until Mac Native Simulator)`
     companionLensStatus.textContent = state.lensView.regions.status
     companionLensPrimary.textContent = state.lensView.regions.primary
-    companionLensPrimary.classList.toggle('confirm-card', isConfirmCardStyle)
     companionLensFooter.textContent = state.lensView.regions.footer
+    companionLensPrimary.classList.toggle('confirm-card', isConfirmCardStyle)
+    companionLensStatus.classList.toggle('plain-fallback', fallbackActive)
+    companionLensPrimary.classList.toggle('plain-fallback', fallbackActive)
+    companionLensFooter.classList.toggle('plain-fallback', fallbackActive)
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
     setVisible(
@@ -467,10 +505,13 @@ async function bootstrap(): Promise<void> {
     if (config.previewMode && mockTransport) {
       const renderStats = g2Controller?.getRenderStats()
       const statsNote = renderStats
-        ? ` | rebuilds: ${renderStats.rebuildCalls} (ok ${renderStats.successfulRebuilds}, fail ${renderStats.failedRebuilds}, fallback ${renderStats.styleFallbacks}) | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders})`
+        ? ` | rebuilds: ${renderStats.rebuildCalls} (ok ${renderStats.successfulRebuilds}, fail ${renderStats.failedRebuilds}, fallback ${renderStats.styleFallbacks}) | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders}, maxPayload ${renderStats.maxUpgradePayloadBytes}B)`
         : ''
       simMeta.textContent =
-        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | last delivered style: ${g2Controller?.lastRenderedStyleVariant ?? 'unknown'} | style fallback: ${g2Controller?.styleFallbackActive ? 'content-only' : 'off'} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | requested style: ${state.lensView.styles.variant} | last delivered style: ${g2Controller?.lastRenderedStyleVariant ?? 'unknown'} | style fallback: ${g2Controller?.styleFallbackActive ? 'content-only' : 'off'} | motion: ${motionDesc} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+      simLensStatus.classList.toggle('plain-fallback', fallbackActive)
+      simLensPrimary.classList.toggle('plain-fallback', fallbackActive)
+      simLensFooter.classList.toggle('plain-fallback', fallbackActive)
       const controlsDisabled = state.exited
       btnTap.disabled = controlsDisabled
       btnScrollUp.disabled = controlsDisabled
@@ -690,6 +731,24 @@ async function bootstrap(): Promise<void> {
         modeBanner.className = 'banner err'
         modeBanner.textContent = `Even Hub bridge startup container failed (code ${startResult}). Native glasses display unavailable.`
       }
+    }
+  }
+
+  // Companion Animations on/off preference (usable in both native companion and ?preview=1; local-only, never sent to backend).
+  chkAnimationsEnabled.addEventListener('change', () => {
+    const enabled = chkAnimationsEnabled.checked
+    saveAnimationsPreference(config.apiBaseUrl, enabled)
+    flow.setAnimationsEnabled(enabled)
+  })
+
+  if (reducedMotionQuery) {
+    const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
+      flow.setReducedMotion(ev.matches)
+    }
+    if (typeof reducedMotionQuery.addEventListener === 'function') {
+      reducedMotionQuery.addEventListener('change', onReducedMotionChange)
+    } else if (typeof reducedMotionQuery.addListener === 'function') {
+      reducedMotionQuery.addListener(onReducedMotionChange)
     }
   }
 

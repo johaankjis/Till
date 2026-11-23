@@ -11,8 +11,10 @@
         --border: #343a3d;
         --text: #e7ecea;
         --muted: #9aa6a1;
-        --lens-bg: #050a05;
-        --lens-fg: #59ff7a;
+        --lens-bg: #000000;
+        --lens-fg: #f2f5f3;
+        --lens-fg-dim: #9aa49e;
+        --lens-border: #383e42;
         --warn-bg: #3b2a10;
         --warn-border: #c58a2b;
         --warn-text: #ffe0a3;
@@ -141,8 +143,8 @@
         color: var(--muted);
       }
       .lens-frame {
-        background: var(--lens-bg);
-        border: 2px solid #204a29;
+        background: #0b0d0e;
+        border: 1px solid var(--border);
         border-radius: 6px;
         padding: 12px 14px 14px;
         display: flex;
@@ -151,18 +153,18 @@
       }
       .lens-caption {
         font-size: 11px;
-        color: #6ab57a;
+        color: var(--muted);
         text-transform: uppercase;
         letter-spacing: 0.05em;
       }
-      /* Proportional 576x288 browser mirror (illustrative styling only; NOT calibrated optical or LVGL parity). */
+      /* Proportional 576x288 browser mirror: shared geometry/padding/style model at uniform logical scale (font/brightness metrics uncalibrated until Mac native simulator). */
       .lens-canvas {
         position: relative;
         width: 100%;
         max-width: 576px;
         aspect-ratio: 576 / 288;
-        background: #020602;
-        border: 1px solid #1d4425;
+        background: var(--lens-bg);
+        border: 1px solid var(--lens-border);
         border-radius: 4px;
         overflow: hidden;
       }
@@ -170,50 +172,52 @@
         position: absolute;
         margin: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: clamp(11px, 2.4vw, 14px);
+        line-height: 1.28;
+        font-weight: 400;
         color: var(--lens-fg);
         white-space: pre-wrap;
         word-break: break-word;
         overflow: hidden;
-        border: 1px dashed rgba(89, 255, 122, 0.14);
+        border: none;
+        background: transparent;
       }
-      /* status: x32 y20 w512 h36 inside 576x288 (textColor=2) */
+      /* status: x32 y20 w512 h36 paddingLength=0 inside 576x288 (requested textColor=2) */
       .lens-region-status {
         left: 5.5556%;
         top: 6.9444%;
         width: 88.8889%;
         height: 12.5%;
         padding: 0;
-        font-size: clamp(11px, 2.2vw, 15px);
-        line-height: 1.25;
-        color: #7ee392;
+        color: var(--lens-fg-dim);
       }
-      /* primary: x24 y68 w528 h88 paddingLength=8 inside 576x288 (textColor=4, effective text x=32) */
+      /* primary: x24 y68 w528 h88 paddingLength=8 inside 576x288 (requested textColor=4, effective text x=32) */
       .lens-region-primary {
         left: 4.1667%;
         top: 23.6111%;
         width: 91.6667%;
         height: 30.5556%;
-        padding: 4px 1.3889%;
-        font-size: clamp(14px, 3vw, 20px);
-        line-height: 1.28;
-        font-weight: 600;
+        padding: 0 1.3889%;
         color: var(--lens-fg);
       }
       .lens-region-primary.confirm-card {
-        border: 1px solid rgba(89, 255, 122, 0.55);
+        border: 1px solid var(--lens-fg);
         border-radius: 8px;
-        background: rgba(89, 255, 122, 0.04);
+        background: transparent;
       }
-      /* footer: x32 y168 w512 h76 inside 576x288 (textColor=2) */
+      /* footer: x32 y168 w512 h76 paddingLength=0 inside 576x288 (requested textColor=2) */
       .lens-region-footer {
         left: 5.5556%;
         top: 58.3333%;
         width: 88.8889%;
         height: 26.3889%;
         padding: 0;
-        font-size: clamp(11px, 2.2vw, 15px);
-        line-height: 1.28;
-        color: #7ee392;
+        color: var(--lens-fg-dim);
+      }
+      .lens-region.plain-fallback {
+        color: var(--lens-fg);
+        border: none;
+        border-radius: 0;
       }
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after {
@@ -456,9 +460,18 @@
         <div id="state-summary" class="mono pre-wrap"></div>
         <div id="native-voice-status" class="mono muted"></div>
         <div id="voice-metrics-box" class="list-item mono hidden"></div>
+        <div class="list-item">
+          <div class="row">
+            <label class="checkbox-row" for="chk-animations-enabled">
+              <input id="chk-animations-enabled" type="checkbox" />
+              <strong>Companion Lens Animations (On/Off)</strong> — default OFF pending Mac native validation (local-only preference; overridden by OS <code>prefers-reduced-motion: reduce</code>)
+            </label>
+          </div>
+          <div id="animations-status-text" class="mono muted" style="margin-top: 4px;"></div>
+        </div>
         <div id="companion-lens-mirror" class="lens-frame">
           <div id="companion-lens-meta" class="lens-caption">
-            Companion Lens Mirror (Illustrative 576x288 3-Region View-Model — NOT Calibrated Optical/LVGL Parity)
+            Companion Lens Mirror (576x288 3-Region Shared Geometry/Padding/Style Model — Font/Brightness Metrics Uncalibrated Until Mac Native Simulator)
           </div>
           <div class="lens-canvas" role="img" aria-label="Companion illustrative 576 by 288 three-region lens mirror">
             <pre id="companion-lens-status" class="lens-region lens-region-status" data-container-id="1" data-region="status"></pre>

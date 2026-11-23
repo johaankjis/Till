@@ -3,6 +3,8 @@
  * and serialized native SDK 0.0.16 renderer correctness tests.
  */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { computeDisplayRefs } from '../src/codes'
 import { TillFlowStore } from '../src/flow-state'
@@ -20,6 +22,12 @@ import {
   type LensViewStateInput,
 } from '../src/lens-view-model'
 import type { MockNativeTransport } from '../src/mock-transport'
+import {
+  animationsStorageKey,
+  loadAnimationsPreference,
+  saveAnimationsPreference,
+  type StorageLike,
+} from '../src/storage'
 import type { OrderSnapshot, SnapshotMessage } from '../src/types'
 import {
   TillWsClient,
@@ -1750,3 +1758,688 @@ describe('M5B integration: style failure after a successful card', () => {
     } finally { controller.dispose() }
   })
 })
+
+describe('Milestone 5C native visual parity, all 7 finite transitions, confirmation safety separation, and motion controls', () => {
+  it('enforces browser-to-native parity CSS cleanup and exposes the companion Animations on/off control in index.html', () => {
+    const htmlPath = resolve(__dirname, '../index.html')
+    const html = readFileSync(htmlPath, 'utf8')
+
+    // Companion Animations on/off control is present in the main companion view
+    expect(html).toContain('id="chk-animations-enabled"')
+    expect(html).toContain('id="animations-status-text"')
+
+    // Extract .lens-region CSS rules and verify removal of browser-only hero font weights, green fills, and dashed borders
+    const lensFrameIndex = html.indexOf('.lens-frame')
+    const mediaQueryIndex = html.indexOf('@media (prefers-reduced-motion: reduce)')
+    expect(lensFrameIndex).toBeGreaterThan(0)
+    expect(mediaQueryIndex).toBeGreaterThan(lensFrameIndex)
+    const lensCssSlice = html.slice(lensFrameIndex, mediaQueryIndex)
+
+    expect(lensCssSlice).not.toContain('font-weight: 600')
+    expect(lensCssSlice).not.toContain('1px dashed')
+    expect(lensCssSlice).not.toContain('rgba(89, 255, 122')
+    expect(lensCssSlice).toContain('font-weight: 400')
+    expect(lensCssSlice).toContain('padding: 0 1.3889%')
+    expect(html).toContain('--lens-bg: #000000')
+    expect(html).toContain('Uncalibrated Until Mac Native Simulator')
+  })
+
+  it('persists companion Animations preference locally per API origin with default OFF (false) and never sends it to backend', () => {
+    const map = new Map<string, string>()
+    const memStorage: StorageLike = {
+      getItem: k => map.get(k) ?? null,
+      setItem: (k, v) => map.set(k, v),
+      removeItem: k => map.delete(k),
+    }
+
+    const originA = 'http://127.0.0.1:8000'
+    const originB = 'https://till.example.com'
+
+    // Defaults to false when absent or malformed
+    expect(loadAnimationsPreference(originA, memStorage)).toBe(false)
+    map.set(animationsStorageKey(originA), '{malformed')
+    expect(loadAnimationsPreference(originA, memStorage)).toBe(false)
+
+    // Saves per API origin independently
+    saveAnimationsPreference(originA, true, memStorage)
+    expect(loadAnimationsPreference(originA, memStorage)).toBe(true)
+    expect(loadAnimationsPreference(originB, memStorage)).toBe(false)
+
+    saveAnimationsPreference(originA, false, memStorage)
+    expect(loadAnimationsPreference(originA, memStorage)).toBe(false)
+
+    // Toggling animations in TillFlowStore never sends any WebSocket command to backend
+    const clock = new FakeClock()
+    const sentCommands: unknown[] = []
+    const flow = new TillFlowStore({
+      sendCommand: cmd => {
+        sentCommands.push(cmd)
+        return true
+      },
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+    expect(flow.getState().animationsEnabled).toBe(false)
+    expect(flow.getState().effectiveAnimationsEnabled).toBe(false)
+
+    flow.setAnimationsEnabled(true)
+    expect(flow.getState().animationsEnabled).toBe(true)
+    expect(flow.getState().effectiveAnimationsEnabled).toBe(true)
+    expect(sentCommands).toHaveLength(0)
+    flow.dispose()
+  })
+
+  it('executes all 7 design v1.2 transitions within <= 300ms, <= 2 decorative SDK updates, and <= 500B per upgrade / <= 2500B total', async () => {
+    const clock = new FakeClock()
+    const sentCommands: unknown[] = []
+    const flow = new TillFlowStore({
+      sendCommand: cmd => {
+        sentCommands.push(cmd)
+        return true
+      },
+      now: clock.now,
+      scheduler: clock.scheduler,
+      animationsEnabled: true,
+    })
+
+    flow.applySnapshot(makeSnapshot(), true)
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+
+    try {
+      await controller.start()
+
+      // 1. Transition 1: IDLE -> CONFIRM (0ms proposal + 150ms '> Tap to send', 1 decorative update)
+      const callsBeforeT1 = transport.calls.length
+      const bytesBeforeT1 = controller.getRenderStats().totalPayloadBytes
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        draft_id: 'd-m5c-1',
+        customer: 'alex',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'idle_to_confirm',
+        frameIndex: 0,
+        totalFrames: 2,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.status).toBe('Confirm | MOCK')
+      expect(flow.getState().lensView.regions.primary).toBe('0.5 GRAM -> @alex')
+      expect(flow.getState().lensView.regions.footer).toBe('Tap to send')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT1Frame0 = transport.calls.length
+
+      clock.advance(150)
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'idle_to_confirm',
+        frameIndex: 1,
+        totalFrames: 2,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('> Tap to send')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT1 = transport.calls.length - callsAfterT1Frame0
+      expect(decorativeCallsT1).toBe(1)
+      expect(decorativeCallsT1).toBeLessThanOrEqual(2)
+      expect(controller.getRenderStats().totalPayloadBytes - bytesBeforeT1).toBeLessThanOrEqual(2500)
+      expect(transport.calls.length - callsBeforeT1).toBeGreaterThanOrEqual(2)
+
+      // 2. Transition 2: IDLE -> LISTENING (0ms 'Wait for ready', 150ms '[.]', 300ms '[..]', 2 decorative updates)
+      flow.discardDraft()
+      await controller.render(flow.getState().lensView)
+      flow.setInputMode('voice_simulation')
+      flow.setSimulationText('Half a gram to at Alex')
+
+      const bytesBeforeT2 = controller.getRenderStats().totalPayloadBytes
+      flow.handleTap() // starts voice_simulation listen_start
+      expect(flow.getState().screen).toBe('LISTENING')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'idle_to_listening',
+        frameIndex: 0,
+        totalFrames: 3,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('Wait for ready')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT2Frame0 = transport.calls.length
+
+      clock.advance(150)
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'idle_to_listening',
+        frameIndex: 1,
+        totalFrames: 3,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('Wait for ready [.]')
+      await controller.render(flow.getState().lensView)
+
+      clock.advance(150) // t=300ms
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'idle_to_listening',
+        frameIndex: 2,
+        totalFrames: 3,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('Wait for ready [..]')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT2 = transport.calls.length - callsAfterT2Frame0
+      expect(decorativeCallsT2).toBe(2)
+      expect(decorativeCallsT2).toBeLessThanOrEqual(2)
+      expect(controller.getRenderStats().totalPayloadBytes - bytesBeforeT2).toBeLessThanOrEqual(2500)
+
+      // Server listening ACK + transcript immediately replaces decorative listening cue
+      flow.handleVoiceListening({ type: 'listening', voice_id: 'v-m5c-1', simulation: true })
+      flow.handleVoiceTranscript({
+        type: 'transcript',
+        voice_id: 'v-m5c-1',
+        text: '0.5 GRAM to @alex',
+        is_final: true,
+        simulation: true,
+      })
+      expect(flow.getState().motion.transition).toBe('none')
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        voice_id: 'v-m5c-1',
+        draft_id: 'd-m5c-2',
+        customer: 'alex',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      await controller.render(flow.getState().lensView)
+
+      // 3. Transition 3: CONFIRM -> WAITING (0ms 'Waiting | MOCK', 180ms 'Waiting [+] | MOCK', no Telegram claim)
+      flow.handleTap() // sends confirm for d-m5c-2
+      const pendingOrder = makeOrder({
+        code: 'TILL-M5CW01',
+        display_ref: '...M5CW01',
+        customer: 'alex',
+        amount_nano: '500000000',
+        received_nano: '0',
+        remaining_nano: '500000000',
+        status: 'pending',
+        created_at: new Date(clock.now()).toISOString(),
+        expires_at: new Date(clock.now() + 900_000).toISOString(),
+      })
+      const bytesBeforeT3 = controller.getRenderStats().totalPayloadBytes
+      flow.applySnapshot(
+        makeSnapshot({
+          server_time: new Date(clock.now()).toISOString(),
+          open_orders: [pendingOrder],
+        }),
+        false,
+      )
+      expect(flow.getState().screen).toBe('WAITING')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'confirm_to_waiting',
+        frameIndex: 0,
+        totalFrames: 2,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.status).toBe('Waiting | MOCK')
+      expect(flow.getState().lensView.combinedText.toLowerCase()).not.toContain('telegram')
+      expect(flow.getState().lensView.combinedText.toLowerCase()).not.toContain('invoice sent')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT3Frame0 = transport.calls.length
+
+      clock.advance(180)
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'confirm_to_waiting',
+        frameIndex: 1,
+        totalFrames: 2,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.status).toBe('Waiting [+] | MOCK')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT3 = transport.calls.length - callsAfterT3Frame0
+      expect(decorativeCallsT3).toBeGreaterThanOrEqual(1)
+      expect(decorativeCallsT3).toBeLessThanOrEqual(2)
+      expect(controller.getRenderStats().totalPayloadBytes - bytesBeforeT3).toBeLessThanOrEqual(2500)
+
+      // 4. Transition 4: WAITING countdown / progress refresh (<= 1Hz whole-second countdown & 8-cell bar)
+      const callsBeforeTick = transport.calls.length
+      clock.advance(1000)
+      flow.refreshCountdown()
+      await controller.render(flow.getState().lensView)
+      expect(flow.getState().lensView.regions.footer).toContain('[#######-]')
+      expect(transport.calls.length - callsBeforeTick).toBe(1)
+
+      // 5. Transition 5: WAITING -> PROBLEM (underpaid) (0ms 'Payment short | MOCK' + 150ms '! Payment short | MOCK')
+      const underpaidOrder: OrderSnapshot = {
+        ...pendingOrder,
+        status: 'underpaid',
+        received_nano: '300000000',
+        remaining_nano: '200000000',
+      }
+      const bytesBeforeT5 = controller.getRenderStats().totalPayloadBytes
+      flow.applySnapshot(
+        makeSnapshot({
+          server_time: new Date(clock.now()).toISOString(),
+          open_orders: [underpaidOrder],
+        }),
+        false,
+      )
+      expect(flow.getState().screen).toBe('PROBLEM')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'underpaid_update',
+        frameIndex: 0,
+        totalFrames: 2,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.status).toBe('Payment short | MOCK')
+      expect(flow.getState().lensView.regions.primary).toBe('0.2 GRAM remaining')
+      expect(flow.getState().lensView.regions.footer).toContain('[####----]')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT5Frame0 = transport.calls.length
+
+      clock.advance(150)
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'underpaid_update',
+        frameIndex: 1,
+        totalFrames: 2,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.status).toBe('! Payment short | MOCK')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT5 = transport.calls.length - callsAfterT5Frame0
+      expect(decorativeCallsT5).toBeGreaterThanOrEqual(1)
+      expect(decorativeCallsT5).toBeLessThanOrEqual(2)
+      expect(controller.getRenderStats().totalPayloadBytes - bytesBeforeT5).toBeLessThanOrEqual(2500)
+
+      // 6. Transition 6: WAITING -> PAID (0ms '[OK] PAID | MOCK' + 'Sale complete', 150ms '[+] Sale complete', 300ms '[OK] Sale complete')
+      const paidOrder: OrderSnapshot = {
+        ...underpaidOrder,
+        status: 'paid',
+        received_nano: '500000000',
+        remaining_nano: '0',
+        paid_at: new Date(clock.now()).toISOString(),
+        terminal_at: new Date(clock.now()).toISOString(),
+      }
+      const bytesBeforeT6 = controller.getRenderStats().totalPayloadBytes
+      flow.applySnapshot(
+        makeSnapshot({
+          server_time: new Date(clock.now()).toISOString(),
+          open_orders: [],
+          recent_terminal_orders: [paidOrder],
+        }),
+        false,
+      )
+      expect(flow.getState().screen).toBe('PAID')
+      expect(flow.getState().lensView.accentPhase).toBe('initial')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'waiting_to_paid',
+        frameIndex: 0,
+        totalFrames: 3,
+        active: true,
+      })
+      // At t=0ms, financial state, exact amount, customer, and mode are already visible!
+      expect(flow.getState().lensView.regions.status).toBe('[OK] PAID | MOCK')
+      expect(flow.getState().lensView.regions.primary).toBe('0.5 GRAM | @alex')
+      expect(flow.getState().lensView.regions.footer).toBe('Sale complete')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT6Frame0 = transport.calls.length
+
+      clock.advance(150) // t=150ms step1
+      expect(flow.getState().lensView.accentPhase).toBe('step1')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'waiting_to_paid',
+        frameIndex: 1,
+        totalFrames: 3,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('[+] Sale complete')
+      await controller.render(flow.getState().lensView)
+
+      clock.advance(150) // t=300ms final revealed
+      expect(flow.getState().lensView.accentPhase).toBe('revealed')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'waiting_to_paid',
+        frameIndex: 2,
+        totalFrames: 3,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.footer).toBe('[OK] Sale complete')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT6 = transport.calls.length - callsAfterT6Frame0
+      expect(decorativeCallsT6).toBe(2)
+      expect(decorativeCallsT6).toBeLessThanOrEqual(2)
+      expect(controller.getRenderStats().totalPayloadBytes - bytesBeforeT6).toBeLessThanOrEqual(2500)
+
+      // 7. Transition 7: PAID -> IDLE at t=4000ms (3700ms after 300ms reveal; never extends 4s ack window)
+      clock.advance(3699)
+      expect(flow.getState().screen).toBe('PAID')
+      clock.advance(1) // t=4000ms exact
+      expect(flow.getState().screen).toBe('IDLE')
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'paid_to_target',
+        frameIndex: 0,
+        totalFrames: 2,
+        active: true,
+      })
+      expect(flow.getState().lensView.regions.primary).toBe('Tap to speak (SIM)')
+      await controller.render(flow.getState().lensView)
+      const callsAfterT7Frame0 = transport.calls.length
+
+      clock.advance(150) // t=4150ms single settling frame on IDLE
+      expect(flow.getState().motion).toMatchObject({
+        transition: 'paid_to_target',
+        frameIndex: 1,
+        totalFrames: 2,
+        active: false,
+      })
+      expect(flow.getState().lensView.regions.primary).toBe('> Tap to speak (SIM)')
+      await controller.render(flow.getState().lensView)
+      const decorativeCallsT7 = transport.calls.length - callsAfterT7Frame0
+      expect(decorativeCallsT7).toBeGreaterThanOrEqual(1)
+      expect(decorativeCallsT7).toBeLessThanOrEqual(2)
+
+      // Every single textContainerUpgrade stayed well within the <= 500B budget
+      expect(controller.getRenderStats().maxUpgradePayloadBytes).toBeGreaterThan(0)
+      expect(controller.getRenderStats().maxUpgradePayloadBytes).toBeLessThanOrEqual(500)
+    } finally {
+      controller.dispose()
+      flow.dispose()
+    }
+  })
+
+  it('does NOT block tap confirmation during pending or in-flight decorative CONFIRM frames once the t=0 proposal is delivered, but DOES block tap confirmation on a new/different undelivered proposal', async () => {
+    const clock = new FakeClock()
+    const confirmedDraftIds: string[] = []
+    const flow = new TillFlowStore({
+      sendCommand: cmd => {
+        if (cmd.type === 'confirm') {
+          confirmedDraftIds.push(cmd.draft_id)
+        }
+        return true
+      },
+      now: clock.now,
+      scheduler: clock.scheduler,
+      animationsEnabled: true,
+    })
+
+    flow.applySnapshot(makeSnapshot(), true)
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+
+    try {
+      await controller.start()
+
+      // Case A: Initial proposal d-1 arrives, and t=0 rebuild is still in flight -> Tap MUST be blocked
+      let resolveInitialRebuild: ((ok: boolean) => void) | null = null
+      transport.rebuildHandler = () =>
+        new Promise<boolean>(resolve => {
+          resolveInitialRebuild = resolve
+        })
+
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        draft_id: 'd-1',
+        customer: 'alex',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      const initialRenderPromise = controller.render(flow.getState().lensView)
+
+      // Tap while initial t=0 proposal d-1 is still in flight -> blocked!
+      transport.emitTap()
+      expect(confirmedDraftIds).toHaveLength(0)
+
+      // Complete initial t=0 delivery of proposal d-1
+      transport.rebuildHandler = null
+      ;(resolveInitialRebuild as ((ok: boolean) => void) | null)?.(true)
+      await initialRenderPromise
+      expect(controller.getRenderStats().committedConfirmDeliveryIdentity).toBe(
+        'd-1|500000000|GRAM|@alex|0.5 GRAM -> @alex|Tap to send|MOCK',
+      )
+
+      // Case B: At t=150ms, decorative frame ('> Tap to send') fires and its textContainerUpgrade is delayed in flight.
+      // Because financial proposal, action prompt, and CONFIRM card layout are already delivered, Tap MUST NOT be blocked!
+      let resolveDecorativeUpgrade: ((ok: boolean) => void) | null = null
+      transport.upgradeHandler = () =>
+        new Promise<boolean>(resolve => {
+          resolveDecorativeUpgrade = resolve
+        })
+
+      clock.advance(150)
+      expect(flow.getState().lensView.regions.footer).toBe('> Tap to send')
+      const decorativeRenderPromise = controller.render(flow.getState().lensView)
+
+      // Footer upgrade to '> Tap to send' is still in flight (committedRegions.footer is still 'Tap to send'),
+      // yet confirmDeliveryIdentity matches -> Tap confirms d-1 immediately!
+      transport.emitTap()
+      expect(confirmedDraftIds).toEqual(['d-1'])
+
+      transport.upgradeHandler = null
+      ;(resolveDecorativeUpgrade as ((ok: boolean) => void) | null)?.(true)
+      await decorativeRenderPromise
+
+      // Case C: Now a NEW / DIFFERENT proposal d-2 ('12 GRAM -> @bob') replaces d-1 while already on CONFIRM.
+      // Until d-2's textContainerUpgrade completes, Tap MUST be blocked so the seller cannot confirm d-2 blind!
+      let resolveNewProposalUpgrade: ((ok: boolean) => void) | null = null
+      transport.upgradeHandler = () =>
+        new Promise<boolean>(resolve => {
+          resolveNewProposalUpgrade = resolve
+        })
+
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        draft_id: 'd-2',
+        customer: 'bob',
+        amount_nano: '12000000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      const newProposalPromise = controller.render(flow.getState().lensView)
+
+      // Tap while new proposal d-2 is still in flight -> blocked!
+      transport.emitTap()
+      expect(confirmedDraftIds).toEqual(['d-1'])
+
+      // Complete delivery of new proposal d-2 (at frame 0, while 150ms decorative timer for d-2 is still pending)
+      transport.upgradeHandler = null
+      ;(resolveNewProposalUpgrade as ((ok: boolean) => void) | null)?.(true)
+      await newProposalPromise
+      expect(controller.getRenderStats().committedConfirmDeliveryIdentity).toBe(
+        'd-2|12000000000|GRAM|@bob|12 GRAM -> @bob|Tap to send|MOCK',
+      )
+
+      // Tap at t=50ms (while d-2's 150ms decorative timer is pending) -> NOT blocked! Confirms d-2 and cancels timer!
+      clock.advance(50)
+      expect(clock.pendingTimerCount).toBeGreaterThan(0)
+      transport.emitTap()
+      expect(confirmedDraftIds).toEqual(['d-1', 'd-2'])
+      expect(flow.getState().motion.transition).toBe('none')
+    } finally {
+      transport.rebuildHandler = null
+      transport.upgradeHandler = null
+      controller.dispose()
+      flow.dispose()
+    }
+  })
+
+  it('cancels remaining decorative frames immediately when animations are toggled OFF or OS prefers-reduced-motion becomes true, or on rapid state replacement and exit', () => {
+    const clock = new FakeClock()
+    const flow = new TillFlowStore({
+      sendCommand: () => true,
+      now: clock.now,
+      scheduler: clock.scheduler,
+      animationsEnabled: true,
+    })
+
+    flow.applySnapshot(makeSnapshot(), true)
+
+    // 1. Start WAITING -> PAID 3-step sequence, then disable animations at t=100ms (before 150ms step1)
+    const paidA = makeOrder({
+      code: 'TILL-M5CP1',
+      display_ref: '...M5CP1',
+      status: 'paid',
+      amount_nano: '500000000',
+      received_nano: '500000000',
+      remaining_nano: '0',
+    })
+    flow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [paidA] }),
+      false,
+    )
+    expect(flow.getState().lensView.accentPhase).toBe('initial')
+    expect(flow.getState().lensView.regions.footer).toBe('Sale complete')
+
+    clock.advance(100)
+    flow.setAnimationsEnabled(false)
+    expect(flow.getState().motion.transition).toBe('none')
+    expect(flow.getState().lensView.accentPhase).toBe('static')
+    // Advancing past 150ms and 300ms does not fire cancelled decorative frames
+    clock.advance(250)
+    expect(flow.getState().lensView.accentPhase).toBe('static')
+    expect(flow.getState().lensView.regions.footer).toBe('Sale complete')
+
+    // 2. Re-enable animations, start WAITING -> PAID for paidB, then trigger OS reduced-motion at t=160ms (after step1, before 300ms)
+    flow.handleTap() // dismiss paidA
+    flow.setAnimationsEnabled(true)
+    const paidB = makeOrder({
+      code: 'TILL-M5CP2',
+      display_ref: '...M5CP2',
+      status: 'paid',
+      amount_nano: '12000000000',
+      received_nano: '12000000000',
+      remaining_nano: '0',
+    })
+    flow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [paidB, paidA] }),
+      false,
+    )
+    clock.advance(150)
+    expect(flow.getState().lensView.accentPhase).toBe('step1')
+    expect(flow.getState().lensView.regions.footer).toBe('[+] Sale complete')
+
+    clock.advance(10)
+    flow.setReducedMotion(true)
+    expect(flow.getState().effectiveAnimationsEnabled).toBe(false)
+    expect(flow.getState().motion.transition).toBe('none')
+    expect(flow.getState().lensView.accentPhase).toBe('static')
+    expect(flow.getState().lensView.regions.footer).toBe('Sale complete')
+
+    // 3. Clear reducedMotion, verify rapid draft replacement cancels previous draft generation
+    flow.setReducedMotion(false)
+    flow.handleConfirmDraft({
+      type: 'confirm',
+      draft_id: 'd-gen-1',
+      customer: 'alice',
+      amount_nano: '500000000',
+      asset: 'GRAM',
+      alternatives: [],
+    })
+    const gen1 = flow.getState().motion.generation
+    clock.advance(100)
+    flow.handleConfirmDraft({
+      type: 'confirm',
+      draft_id: 'd-gen-2',
+      customer: 'bob',
+      amount_nano: '1000000000',
+      asset: 'GRAM',
+      alternatives: [],
+    })
+    const gen2 = flow.getState().motion.generation
+    expect(gen2).toBeGreaterThan(gen1)
+    expect(flow.getState().lensView.regions.footer).toBe('Tap to send')
+
+    // At +50ms (when gen1 would have fired at 150ms), gen2 is only at 50ms -> still frame 0!
+    clock.advance(50)
+    expect(flow.getState().motion.frameIndex).toBe(0)
+    expect(flow.getState().lensView.regions.footer).toBe('Tap to send')
+
+    // At +100ms (150ms for gen2), gen2 fires frame 1
+    clock.advance(100)
+    expect(flow.getState().motion.frameIndex).toBe(1)
+    expect(flow.getState().lensView.regions.footer).toBe('> Tap to send')
+
+    // 4. Double-tap exit during active transition cancels all decorative timers
+    flow.handleConfirmDraft({
+      type: 'confirm',
+      draft_id: 'd-gen-3',
+      customer: 'charlie',
+      amount_nano: '2000000000',
+      asset: 'GRAM',
+      alternatives: [],
+    })
+    expect(flow.getState().motion.active).toBe(true)
+    flow.handleDoubleTapExit()
+    expect(flow.getState().motion.transition).toBe('none')
+    flow.dispose()
+  })
+
+  it('preserves exact min/max nano amounts and maximum 32-character @customer handles across animated frames without clipping', () => {
+    const clock = new FakeClock()
+    const longCustomer = 'alex_merchant_32_chars_handle_ok' // 32 chars
+    expect(longCustomer.length).toBe(32)
+
+    const flow = new TillFlowStore({
+      sendCommand: () => true,
+      now: clock.now,
+      scheduler: clock.scheduler,
+      animationsEnabled: true,
+    })
+    flow.applySnapshot(makeSnapshot(), true)
+
+    // 1. Minimum nano (0.000000001 GRAM) + 32-char handle across IDLE -> CONFIRM frames
+    flow.handleConfirmDraft({
+      type: 'confirm',
+      draft_id: 'd-min-long',
+      customer: longCustomer,
+      amount_nano: '1',
+      asset: 'GRAM',
+      alternatives: [],
+    })
+    expect(flow.getState().lensView.confirmationBlocked).toBe(false)
+    expect(flow.getState().lensView.regions.primary).toBe(`0.000000001 GRAM\n@${longCustomer}`)
+    expect(flow.getState().lensView.regions.footer).toBe('Tap to send')
+    clock.advance(150)
+    expect(flow.getState().lensView.regions.primary).toBe(`0.000000001 GRAM\n@${longCustomer}`)
+    expect(flow.getState().lensView.regions.footer).toBe('> Tap to send')
+
+    // 2. Maximum nano (20 GRAM) + 32-char handle across WAITING -> PAID 3-step frames (wrapped customer on primary line 2)
+    flow.discardDraft()
+    const maxPaidOrder = makeOrder({
+      code: 'TILL-MAXLONG1',
+      display_ref: '...MAXLONG1',
+      customer: longCustomer,
+      amount_nano: '20000000000',
+      received_nano: '20000000000',
+      remaining_nano: '0',
+      status: 'paid',
+    })
+    flow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [maxPaidOrder] }),
+      false,
+    )
+    // Frame 0 (0ms)
+    expect(flow.getState().lensView.regions.status).toBe('[OK] PAID | MOCK')
+    expect(flow.getState().lensView.regions.primary).toBe(`20 GRAM\n@${longCustomer}`)
+    expect(flow.getState().lensView.regions.footer).toBe('Sale complete')
+
+    // Frame 1 (150ms)
+    clock.advance(150)
+    expect(flow.getState().lensView.regions.primary).toBe(`20 GRAM\n@${longCustomer}`)
+    expect(flow.getState().lensView.regions.footer).toBe('[+] Sale complete')
+
+    // Frame 2 (300ms)
+    clock.advance(150)
+    expect(flow.getState().lensView.regions.primary).toBe(`20 GRAM\n@${longCustomer}`)
+    expect(flow.getState().lensView.regions.footer).toBe('[OK] Sale complete')
+
+    for (const regionText of Object.values(flow.getState().lensView.regions)) {
+      expect(regionText).toMatch(PRINTABLE_ASCII_WITH_NEWLINE_RE)
+      expect(new TextEncoder().encode(regionText).byteLength).toBeLessThanOrEqual(LENS_TEXT_MAX_BYTES)
+    }
+    flow.dispose()
+  })
+})
+

@@ -110,3 +110,45 @@ export function clearSession(
     // Ignore storage removal errors in restricted WebViews.
   }
 }
+
+const ANIMATIONS_KEY_PREFIX = 'till.g2.animations.v1::'
+
+export function animationsStorageKey(apiOrigin: string): string {
+  return `${ANIMATIONS_KEY_PREFIX}${normalizeApiBaseUrl(apiOrigin)}`
+}
+
+export function loadAnimationsPreference(
+  apiOrigin: string,
+  storage: StorageLike | null = defaultStorage(),
+): boolean {
+  if (!storage) return false
+  try {
+    const raw = storage.getItem(animationsStorageKey(apiOrigin))
+    if (raw === 'true' || raw === '1') return true
+    if (raw === 'false' || raw === '0') return false
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as { enabled?: unknown } | boolean
+    if (typeof parsed === 'boolean') return parsed
+    return parsed?.enabled === true
+  } catch {
+    return false
+  }
+}
+
+export function saveAnimationsPreference(
+  apiOrigin: string,
+  enabled: boolean,
+  storage: StorageLike | null = defaultStorage(),
+): boolean {
+  if (!storage) return false
+  try {
+    storage.setItem(
+      animationsStorageKey(apiOrigin),
+      JSON.stringify({ enabled: enabled === true }),
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+

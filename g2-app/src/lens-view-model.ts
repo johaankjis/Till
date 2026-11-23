@@ -169,7 +169,25 @@ export interface LensProgressIndicator {
   readonly includedInLayout: boolean
 }
 
-export type LensPaidAccentPhase = 'static' | 'initial' | 'revealed'
+export type LensPaidAccentPhase = 'static' | 'initial' | 'step1' | 'revealed'
+
+export type LensTransitionKind =
+  | 'none'
+  | 'idle_to_confirm'
+  | 'idle_to_listening'
+  | 'confirm_to_waiting'
+  | 'waiting_tick'
+  | 'underpaid_update'
+  | 'waiting_to_paid'
+  | 'paid_to_target'
+
+export interface LensMotionState {
+  readonly transition: LensTransitionKind
+  readonly generation: number
+  readonly frameIndex: number
+  readonly totalFrames: number
+  readonly active: boolean
+}
 
 export type LensLayoutVariant =
   | 'idle-standard'
@@ -206,6 +224,14 @@ export interface LensViewModel {
   readonly styles: LensStyleModel
   readonly progress: LensProgressIndicator
   readonly accentPhase: LensPaidAccentPhase
+  readonly motion: LensMotionState
+  /**
+   * Authoritative financial proposal & action identity for CONFIRM screens,
+   * independent of decorative transition frames so a delivered proposal remains
+   * immediately confirmable while an accent is pending or in flight, whereas a
+   * new/different undelivered proposal remains blocked until delivered.
+   */
+  readonly confirmDeliveryIdentity: string | null
   readonly combinedText: string
   readonly confirmationBlocked: boolean
   readonly confirmationBlockedReason: string | null
@@ -224,7 +250,7 @@ export interface LensVoiceInput {
 export interface LensPaidViewInput {
   readonly order: OrderSnapshot
   readonly isCelebration: boolean
-  /** Optional one-shot 150ms accent reveal phase (`'static'` when disabled or settled). */
+  /** Optional finite PAID sequence phase (`'static'` when disabled or settled; `'initial' -> 'step1' -> 'revealed'` when enabled). */
   readonly accentPhase?: LensPaidAccentPhase
 }
 
@@ -255,6 +281,7 @@ export interface LensViewStateInput {
   readonly paidView: LensPaidViewInput | null
   readonly activeProblems: readonly ResolvedProblem[]
   readonly selectedProblemKey: string | null
+  readonly motion?: LensMotionState
 }
 
 export interface CustomerIdentityValidation {
@@ -277,6 +304,15 @@ const NO_PROGRESS: LensProgressIndicator = Object.freeze({
   bar: null,
   includedInLayout: false,
 })
+
+export const STATIC_MOTION_STATE: LensMotionState = Object.freeze({
+  transition: 'none',
+  generation: 0,
+  frameIndex: 0,
+  totalFrames: 1,
+  active: false,
+})
+
 
 const PLAIN_STYLE_MODEL: LensStyleModel = Object.freeze({
   variant: 'plain',
@@ -565,6 +601,8 @@ function buildViewModel(params: {
   styles?: LensStyleModel
   progress?: LensProgressIndicator
   accentPhase?: LensPaidAccentPhase
+  motion?: LensMotionState
+  confirmDeliveryIdentity?: string | null
   confirmationBlocked?: boolean
   confirmationBlockedReason?: string | null
   cadenceHint?: 'immediate' | 'transcript' | 'countdown'
@@ -574,6 +612,7 @@ function buildViewModel(params: {
   const footer = sanitizeLensRegionText(params.footer)
   const regions: LensRegionContent = Object.freeze({ status, primary, footer })
   const combinedText = [status, primary, footer].filter(part => part.length > 0).join('\n')
+  const motion = params.motion ? Object.freeze({ ...params.motion }) : STATIC_MOTION_STATE
 
   return Object.freeze({
     screen: params.screen,
@@ -583,6 +622,8 @@ function buildViewModel(params: {
     styles: params.styles ?? buildScreenStyleModel(params.screen),
     progress: params.progress ?? NO_PROGRESS,
     accentPhase: params.accentPhase ?? 'static',
+    motion,
+    confirmDeliveryIdentity: params.confirmDeliveryIdentity ?? null,
     combinedText,
     confirmationBlocked: params.confirmationBlocked === true,
     confirmationBlockedReason: params.confirmationBlockedReason ?? null,
@@ -698,14 +739,27 @@ function buildOfflineView(state: LensViewStateInput): LensViewModel {
 
 function buildListeningView(state: LensViewStateInput, voice: LensVoiceInput): LensViewModel {
   const mode = modeBadgeLabel(state.paymentMode)
+  const motion =
+    state.motion && state.motion.transition === 'idle_to_listening'
+      ? state.motion
+      : STATIC_MOTION_STATE
+  const listeningStep = motion.transition === 'idle_to_listening' ? motion.frameIndex : 0
 
   if (voice.phase === 'starting') {
+    const baseFooter = 'Wait for ready'
+    const footer =
+      listeningStep === 1
+        ? `${baseFooter} [.]`
+        : listeningStep >= 2
+          ? `${baseFooter} [..]`
+          : baseFooter
     return buildViewModel({
       screen: 'LISTENING',
       layoutVariant: 'listening-starting',
       status: voice.requestedSimulation ? `Sim voice | ${mode}` : `Starting mic | ${mode}`,
       primary: voice.requestedSimulation ? 'Starting sim voice...' : 'Starting microphone...',
-      footer: 'Wait for ready',
+      footer,
+      motion,
       cadenceHint: 'immediate',
     })
   }
@@ -718,6 +772,7 @@ function buildListeningView(state: LensViewStateInput, voice: LensVoiceInput): L
       status: voice.simulation ? `Sim voice | ${mode}` : `Processing | ${mode}`,
       primary: transcript || 'Processing...',
       footer: transcript ? 'Processing...' : 'Please wait',
+      motion: STATIC_MOTION_STATE,
       cadenceHint: 'immediate',
     })
   }
@@ -730,6 +785,13 @@ function buildListeningView(state: LensViewStateInput, voice: LensVoiceInput): L
       : `Listening | ${mode}`
   const transcript = formatBoundedTranscript(voice.transcriptText)
   const primary = transcript || (voice.simulation ? 'Sim voice ready' : 'Speak charge...')
+  const baseFooter = 'Tap to stop'
+  const footer =
+    listeningStep === 1
+      ? `${baseFooter} [.]`
+      : listeningStep >= 2
+        ? `${baseFooter} [..]`
+        : baseFooter
   const cadenceHint: 'immediate' | 'transcript' =
     voice.transcriptText.length > 0 && !voice.isFinalTranscript ? 'transcript' : 'immediate'
 
@@ -738,7 +800,8 @@ function buildListeningView(state: LensViewStateInput, voice: LensVoiceInput): L
     layoutVariant: 'listening-active',
     status,
     primary,
-    footer: 'Tap to stop',
+    footer,
+    motion,
     cadenceHint,
   })
 }
@@ -750,13 +813,17 @@ function buildConfirmView(state: LensViewStateInput, draft: ConfirmDraftMessage)
   const identity = validateConfirmCustomerIdentity(draft.customer)
 
   if (!identity.valid) {
+    const blockedPrimary = sanitizeLensRegionText(`${amountLabel}\nCheck customer on phone`)
+    const blockedFooter = sanitizeLensRegionText('Confirm blocked | Use phone')
     return buildViewModel({
       screen: 'CONFIRM',
       layoutVariant: 'confirm-ambiguous-identity',
       status: `Check phone | ${mode}`,
-      primary: `${amountLabel}\nCheck customer on phone`,
-      footer: 'Confirm blocked | Use phone',
+      primary: blockedPrimary,
+      footer: blockedFooter,
       styles: CONFIRM_CARD_STYLE_MODEL,
+      motion: STATIC_MOTION_STATE,
+      confirmDeliveryIdentity: `blocked:${draft.draft_id}:${blockedPrimary}:${blockedFooter}`,
       confirmationBlocked: true,
       confirmationBlockedReason: identity.reason,
       cadenceHint: 'immediate',
@@ -791,14 +858,52 @@ function buildConfirmView(state: LensViewStateInput, draft: ConfirmDraftMessage)
         ? 'Live voice'
         : null
 
-  let footer = actionText
+  let baseFooter = actionText
   if (voiceTag) {
     const combinedFooter = `${actionText} | ${voiceTag}`
-    footer =
+    baseFooter =
       combinedFooter.length <= LENS_SINGLE_LINE_BUDGET
         ? combinedFooter
         : `${actionText}\n${voiceTag}`
   }
+
+  const motion =
+    state.motion && state.motion.transition === 'idle_to_confirm'
+      ? state.motion
+      : STATIC_MOTION_STATE
+  const showConfirmAccent =
+    motion.transition === 'idle_to_confirm' &&
+    motion.frameIndex >= 1 &&
+    !state.confirmInFlight &&
+    !state.confirmTimedOut &&
+    state.confirmAttempts === 0
+
+  let footer = baseFooter
+  if (showConfirmAccent) {
+    const accentedSingle = `> ${baseFooter}`
+    if (!baseFooter.includes('\n') && accentedSingle.length <= LENS_SINGLE_LINE_BUDGET) {
+      footer = accentedSingle
+    } else if (baseFooter.includes('\n')) {
+      const [line1, line2] = baseFooter.split('\n')
+      const accentedLine1 = `> ${line1}`
+      footer =
+        accentedLine1.length <= LENS_SINGLE_LINE_BUDGET
+          ? `${accentedLine1}\n${line2}`
+          : baseFooter
+    }
+  }
+
+  const sanitizedPrimary = sanitizeLensRegionText(primary)
+  const sanitizedAction = sanitizeLensRegionText(actionText)
+  const confirmDeliveryIdentity = [
+    draft.draft_id,
+    draft.amount_nano,
+    draft.asset,
+    identity.handle,
+    sanitizedPrimary,
+    sanitizedAction,
+    mode,
+  ].join('|')
 
   return buildViewModel({
     screen: 'CONFIRM',
@@ -807,6 +912,8 @@ function buildConfirmView(state: LensViewStateInput, draft: ConfirmDraftMessage)
     primary,
     footer,
     styles: CONFIRM_CARD_STYLE_MODEL,
+    motion,
+    confirmDeliveryIdentity,
     confirmationBlocked: false,
     confirmationBlockedReason: null,
     cadenceHint: 'immediate',
@@ -833,13 +940,25 @@ function buildPaidView(state: LensViewStateInput, paidView: LensPaidViewInput): 
   if (paidView.isCelebration) {
     const accentPhase: LensPaidAccentPhase = paidView.accentPhase ?? 'static'
     const baseFooter = extraLabel ?? 'Sale complete'
+    const step1Footer = `[+] ${baseFooter}`
     const revealedFooter = `[OK] ${baseFooter}`
-    const footer =
-      accentPhase === 'revealed'
-        ? revealedFooter.length <= LENS_SINGLE_LINE_BUDGET
+    let footer = baseFooter
+    if (accentPhase === 'step1') {
+      footer =
+        step1Footer.length <= LENS_SINGLE_LINE_BUDGET
+          ? step1Footer
+          : `${baseFooter}\n[+] Settled`
+    } else if (accentPhase === 'revealed') {
+      footer =
+        revealedFooter.length <= LENS_SINGLE_LINE_BUDGET
           ? revealedFooter
           : `${baseFooter}\n[OK] Confirmed`
-        : baseFooter
+    }
+
+    const motion =
+      state.motion && state.motion.transition === 'waiting_to_paid'
+        ? state.motion
+        : STATIC_MOTION_STATE
 
     return buildViewModel({
       screen: 'PAID',
@@ -848,6 +967,7 @@ function buildPaidView(state: LensViewStateInput, paidView: LensPaidViewInput): 
       primary,
       footer,
       accentPhase,
+      motion,
       cadenceHint: 'immediate',
     })
   }
@@ -864,6 +984,7 @@ function buildPaidView(state: LensViewStateInput, paidView: LensPaidViewInput): 
     primary,
     footer,
     accentPhase: 'static',
+    motion: STATIC_MOTION_STATE,
     cadenceHint: 'immediate',
   })
 }
@@ -876,10 +997,19 @@ function buildUnderpaidShortageView(params: {
   customer: string | null
   displayRef: string | null
   moreCount: number
+  motion: LensMotionState
 }): LensViewModel {
-  const { mode, remainingNano, receivedNano, amountNano, customer, displayRef, moreCount } = params
-  const status =
+  const { mode, remainingNano, receivedNano, amountNano, customer, displayRef, moreCount, motion } =
+    params
+  const baseStatus =
     moreCount > 0 ? `Short (+${moreCount} more) | ${mode}` : `Payment short | ${mode}`
+  const showShortageAccent =
+    motion.transition === 'underpaid_update' && motion.frameIndex >= 1
+  const accentedStatus = `! ${baseStatus}`
+  const status =
+    showShortageAccent && accentedStatus.length <= LENS_SINGLE_LINE_BUDGET
+      ? accentedStatus
+      : baseStatus
 
   const remainingLabel = safeFormatNano(remainingNano)
   let primary: string
@@ -969,6 +1099,7 @@ function buildUnderpaidShortageView(params: {
     primary,
     footer,
     progress,
+    motion,
     cadenceHint: 'immediate',
   })
 }
@@ -995,6 +1126,12 @@ function buildProblemView(state: LensViewStateInput, referenceNowMs: number): Le
         footer: formatRefFooter(selected.displayRef, 'Check phone'),
       })
     }
+    const motion =
+      state.motion &&
+      (state.motion.transition === 'underpaid_update' ||
+        state.motion.transition === 'paid_to_target')
+        ? state.motion
+        : STATIC_MOTION_STATE
     return buildUnderpaidShortageView({
       mode,
       remainingNano: selected.remainingNano ?? matchingOrder?.remaining_nano ?? null,
@@ -1003,6 +1140,7 @@ function buildProblemView(state: LensViewStateInput, referenceNowMs: number): Le
       customer: selected.customer ?? matchingOrder?.customer ?? null,
       displayRef: selected.displayRef,
       moreCount,
+      motion,
     })
   }
 
@@ -1114,6 +1252,13 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
     displayRefForCode(selected.code, state.displayRefs, selected.display_ref) ?? selected.code
   const moreCount = Math.max(0, state.openOrders.length - 1)
   const countdown = formatCountdownText(selected.expires_at, referenceNowMs)
+  const motion =
+    state.motion &&
+    (state.motion.transition === 'confirm_to_waiting' ||
+      state.motion.transition === 'paid_to_target' ||
+      state.motion.transition === 'waiting_tick')
+      ? state.motion
+      : STATIC_MOTION_STATE
 
   // If the selected order is underpaid (e.g. after locally dismissing the PROBLEM overlay),
   // keep remaining & paid amounts clearly visible without claiming a remainder request was sent.
@@ -1155,6 +1300,7 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
       primary,
       footer: `${line1}\n${line2}`,
       progress,
+      motion,
       cadenceHint: 'countdown',
     })
   }
@@ -1165,11 +1311,30 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
   const isStacked = singlePrimary.length > LENS_SINGLE_LINE_BUDGET
   const primary = isStacked ? `${amountLabel}\n${customerHandle}` : singlePrimary
 
-  const status = countdown.expired
+  const baseStatus = countdown.expired
     ? `Order expired | ${mode}`
     : moreCount > 0
       ? `Waiting (+${moreCount} more) | ${mode}`
       : `Waiting | ${mode}`
+
+  let status = baseStatus
+  if (!countdown.expired && motion.frameIndex >= 1) {
+    if (motion.transition === 'confirm_to_waiting') {
+      // Honest order-created acknowledgement accent without claiming Telegram delivery.
+      const createdAccent =
+        moreCount > 0
+          ? `Waiting [+] (+${moreCount}) | ${mode}`
+          : `Waiting [+] | ${mode}`
+      if (createdAccent.length <= LENS_SINGLE_LINE_BUDGET) {
+        status = createdAccent
+      }
+    } else if (motion.transition === 'paid_to_target') {
+      const settledAccent = `> ${baseStatus}`
+      if (settledAccent.length <= LENS_SINGLE_LINE_BUDGET) {
+        status = settledAccent
+      }
+    }
+  }
 
   const countdownBucket = countdown.expired
     ? null
@@ -1216,15 +1381,23 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
     primary,
     footer,
     progress,
-    cadenceHint: 'countdown',
+    motion,
+    cadenceHint:
+      motion.transition === 'confirm_to_waiting' || motion.transition === 'paid_to_target'
+        ? 'immediate'
+        : 'countdown',
   })
 }
 
 function buildIdleView(state: LensViewStateInput): LensViewModel {
   const mode = modeBadgeLabel(state.paymentMode)
+  const motion =
+    state.motion && state.motion.transition === 'paid_to_target'
+      ? state.motion
+      : STATIC_MOTION_STATE
   const status = `[TILL] | ${mode}`
 
-  const primary =
+  const basePrimary =
     state.inputMode === 'voice_simulation'
       ? 'Tap to speak (SIM)'
       : state.inputMode === 'voice_native'
@@ -1232,6 +1405,15 @@ function buildIdleView(state: LensViewStateInput): LensViewModel {
         : state.prepareInFlight
           ? 'Preparing charge...'
           : 'Tap to charge'
+
+  const accentedPrimary = `> ${basePrimary}`
+  const primary =
+    motion.transition === 'paid_to_target' &&
+    motion.frameIndex >= 1 &&
+    !state.prepareInFlight &&
+    accentedPrimary.length <= LENS_SINGLE_LINE_BUDGET
+      ? accentedPrimary
+      : basePrimary
 
   const salesLabel = state.snapshot ? pluralSales(state.snapshot.today.count) : '0 sales'
   const totalLabel = state.snapshot
@@ -1247,6 +1429,7 @@ function buildIdleView(state: LensViewStateInput): LensViewModel {
     status,
     primary,
     footer,
+    motion,
     cadenceHint: 'immediate',
   })
 }
@@ -1278,3 +1461,4 @@ export function buildLensViewModel(
   }
   return buildIdleView(state)
 }
+

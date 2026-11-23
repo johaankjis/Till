@@ -14,8 +14,11 @@
 
 import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
 import {
+  STATIC_MOTION_STATE,
   buildLensViewModel,
+  type LensMotionState,
   type LensPaidAccentPhase,
+  type LensTransitionKind,
   type LensViewModel,
 } from './lens-view-model'
 import {
@@ -53,6 +56,13 @@ import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
 
 export const DEFAULT_CELEBRATION_DURATION_MS = 4000
 export const DEFAULT_PAID_ACCENT_REVEAL_DELAY_MS = 150
+export const DEFAULT_PAID_FINAL_REVEAL_DELAY_MS = 300
+export const DEFAULT_CONFIRM_ACCENT_DELAY_MS = 150
+export const DEFAULT_LISTENING_STEP1_DELAY_MS = 150
+export const DEFAULT_LISTENING_STEP2_DELAY_MS = 300
+export const DEFAULT_WAITING_CREATED_ACCENT_DELAY_MS = 180
+export const DEFAULT_UNDERPAID_ACCENT_DELAY_MS = 150
+export const DEFAULT_TARGET_SETTLING_DELAY_MS = 150
 export const DEFAULT_CONFIRM_RETRY_TIMEOUT_MS = 5000
 export const DEFAULT_MAX_VOICE_DURATION_MS = MAX_VOICE_SECONDS * 1000
 export const DEFAULT_VOICE_SILENCE_STOP_MS = VOICE_SILENCE_STOP_MS
@@ -157,6 +167,10 @@ export interface TillFlowState {
   voice: VoiceSessionState | null
   lastVoiceMetrics: VoiceMetricsState | null
   paidView: PaidViewState | null
+  animationsEnabled: boolean
+  reducedMotion: boolean
+  effectiveAnimationsEnabled: boolean
+  motion: LensMotionState
   allProblems: ResolvedProblem[]
   activeProblems: ResolvedProblem[]
   selectedProblemKey: string | null
@@ -176,15 +190,25 @@ export interface TillFlowOptions {
   scheduler?: TimerScheduler
   celebrationDurationMs?: number
   /**
-   * Optional one-shot 150ms PAID accent reveal (off by default pending native verification).
-   * When enabled (`true`) and `reducedMotion` is `false`, performs at most one extra content-only
-   * accent update 150ms after PAID settlement while keeping `[OK] PAID`, exact amount, and customer
-   * immediately visible at 0ms.
+   * Explicit companion Animations on/off setting (default `false` pending Mac native validation).
+   * Applies to all 7 design v1.2 transitions when `reducedMotion` is `false`.
+   */
+  animationsEnabled?: boolean
+  /**
+   * Optional PAID accent reveal flag (retained for M5B compatibility; when `animationsEnabled`
+   * is omitted, enables PAID accent sequence if true).
    */
   enablePaidAccentReveal?: boolean
-  /** When true, forces immediate static PAID celebration even if `enablePaidAccentReveal` is true. */
+  /**
+   * When true (default in M5C when animations are enabled), WAITING -> PAID emits 3 discrete frames
+   * (`0ms` initial, `150ms` step1 `[+]`, `300ms` final `[OK]`). When false (legacy M5B `enablePaidAccentReveal` only),
+   * emits 2 discrete frames (`0ms` initial, `150ms` revealed `[OK]`).
+   */
+  enableThreeStepPaidReveal?: boolean
+  /** When true (OS `prefers-reduced-motion: reduce`), overrides animationsEnabled and forces static final frames. */
   reducedMotion?: boolean
   paidAccentRevealDelayMs?: number
+  paidFinalRevealDelayMs?: number
   confirmRetryTimeoutMs?: number
   maxVoiceDurationMs?: number
   voiceSilenceStopMs?: number
@@ -402,11 +426,18 @@ export class TillFlowStore {
   private readonly scheduler: TimerScheduler
   private readonly celebrationDurationMs: number
   private readonly enablePaidAccentReveal: boolean
-  private readonly reducedMotion: boolean
+  private readonly enableThreeStepPaidRevealOption: boolean | undefined
   private readonly paidAccentRevealDelayMs: number
+  private readonly paidFinalRevealDelayMs: number
   private readonly confirmRetryTimeoutMs: number
   private readonly maxVoiceDurationMs: number
   private readonly voiceSilenceStopMs: number
+
+  private animationsEnabled: boolean
+  private reducedMotion: boolean
+  private motion: LensMotionState = STATIC_MOTION_STATE
+  private motionGeneration = 0
+  private motionTimers: Array<ReturnType<typeof setTimeout>> = []
 
   private connection: ConnectionState = 'unpaired'
   private connectionMessage: string | null = null
@@ -435,6 +466,7 @@ export class TillFlowStore {
   private celebratedPaidCodes = new Set<string>()
   private previousOpenOrderCodes = new Set<string>()
   private previousTerminalPaidCodes = new Set<string>()
+  private previousUnderpaidReceivedByCode = new Map<string, string>()
   private dismissedProblemKeys = new Set<string>()
   private selectedProblemKey: string | null = null
   private transientError: { id: string; message: string } | null = null
@@ -461,11 +493,17 @@ export class TillFlowStore {
       clearTimeout: handle => globalThis.clearTimeout(handle),
     }
     this.celebrationDurationMs = options.celebrationDurationMs ?? DEFAULT_CELEBRATION_DURATION_MS
+    this.animationsEnabled = options.animationsEnabled === true
     this.enablePaidAccentReveal = options.enablePaidAccentReveal === true
+    this.enableThreeStepPaidRevealOption = options.enableThreeStepPaidReveal
     this.reducedMotion = options.reducedMotion === true
     this.paidAccentRevealDelayMs = Math.max(
       0,
       options.paidAccentRevealDelayMs ?? DEFAULT_PAID_ACCENT_REVEAL_DELAY_MS,
+    )
+    this.paidFinalRevealDelayMs = Math.max(
+      this.paidAccentRevealDelayMs,
+      options.paidFinalRevealDelayMs ?? DEFAULT_PAID_FINAL_REVEAL_DELAY_MS,
     )
     this.confirmRetryTimeoutMs = options.confirmRetryTimeoutMs ?? DEFAULT_CONFIRM_RETRY_TIMEOUT_MS
     this.maxVoiceDurationMs = options.maxVoiceDurationMs ?? DEFAULT_MAX_VOICE_DURATION_MS
@@ -485,6 +523,55 @@ export class TillFlowStore {
       this.stopNativeCaptureIfActive('hooks_replaced')
     }
     this.nativeAudioHooks = hooks
+  }
+
+  private isEffectiveAllMotionEnabled(): boolean {
+    return this.animationsEnabled && !this.reducedMotion
+  }
+
+  private isEffectivePaidMotionEnabled(): boolean {
+    return (this.animationsEnabled || this.enablePaidAccentReveal) && !this.reducedMotion
+  }
+
+  private useThreeStepPaidReveal(): boolean {
+    if (this.enableThreeStepPaidRevealOption !== undefined) {
+      return this.enableThreeStepPaidRevealOption
+    }
+    return this.animationsEnabled
+  }
+
+  setAnimationsEnabled(enabled: boolean): void {
+    const next = enabled === true
+    if (this.animationsEnabled === next) return
+    this.animationsEnabled = next
+    if (!this.isEffectiveAllMotionEnabled()) {
+      this.cancelMotionSequence()
+      if (this.paidView?.isCelebration && !this.isEffectivePaidMotionEnabled()) {
+        this.paidView = {
+          ...this.paidView,
+          accentPhase: 'static',
+        }
+      }
+    }
+    this.lastEventLabel = `animations:${this.animationsEnabled ? 'on' : 'off'}`
+    this.emit()
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    const next = reduced === true
+    if (this.reducedMotion === next) return
+    this.reducedMotion = next
+    if (this.reducedMotion) {
+      this.cancelMotionSequence()
+      if (this.paidView?.isCelebration) {
+        this.paidView = {
+          ...this.paidView,
+          accentPhase: 'static',
+        }
+      }
+    }
+    this.lastEventLabel = `reduced_motion:${this.reducedMotion ? 'reduce' : 'no-preference'}`
+    this.emit()
   }
 
   getState(): TillFlowState {
@@ -518,6 +605,7 @@ export class TillFlowStore {
     }
 
     const screen = this.deriveScreen(activeProblems)
+    const effectiveAnimationsEnabled = this.isEffectiveAllMotionEnabled()
     const baseState: Omit<TillFlowState, 'lensText' | 'lensView'> = {
       connection: this.connection,
       connectionMessage: this.connectionMessage,
@@ -548,6 +636,10 @@ export class TillFlowStore {
           }
         : null,
       paidView: this.paidView ? { ...this.paidView } : null,
+      animationsEnabled: this.animationsEnabled,
+      reducedMotion: this.reducedMotion,
+      effectiveAnimationsEnabled,
+      motion: { ...this.motion },
       allProblems,
       activeProblems,
       selectedProblemKey: this.selectedProblemKey,
@@ -671,6 +763,7 @@ export class TillFlowStore {
   }
 
   setConnecting(): void {
+    this.cancelMotionSequence()
     this.connection = this.snapshot ? 'offline' : 'connecting'
     this.connectionMessage = this.snapshot ? 'Offline; reconnecting...' : 'Connecting...'
     this.hydratedOnCurrentConnection = false
@@ -679,6 +772,7 @@ export class TillFlowStore {
   }
 
   setAuthenticating(): void {
+    this.cancelMotionSequence()
     this.connection = this.snapshot ? 'offline' : 'authenticating'
     this.connectionMessage = 'Authenticating session...'
     this.lastEventLabel = 'ws:authenticating'
@@ -780,10 +874,15 @@ export class TillFlowStore {
           )?.received_nano ?? null)
         : null
 
+    let newlyCreatedCode: string | null = null
+    let newlyPaid: OrderSnapshot | undefined
+    let updatedUnderpaidOrder: OrderSnapshot | undefined
+
     if (isFirstOnConnection || !this.hydratedOnCurrentConnection) {
-      // Fresh connection / reconnect hydration: NEVER replay 4s PAID celebration.
+      // Fresh connection / reconnect hydration: NEVER replay 4s PAID celebration or motion reveal.
       this.abortVoiceSession('hydrated', false)
       this.clearCelebrationTimer()
+      this.cancelMotionSequence()
       this.paidView = null
       this.discardLocalDraftOnly()
       this.voiceError = null
@@ -819,8 +918,6 @@ export class TillFlowStore {
       this.lastEventLabel = 'ws:hydrated'
     } else {
       // Live update on current connection: resolve confirm-in-flight & detect newly observed PAID transitions.
-      let newlyCreatedCode: string | null = null
-
       if (this.confirmInFlight && this.draft) {
         const allCurrentCodes = [
           ...sortedOpen.map(o => o.code),
@@ -843,12 +940,19 @@ export class TillFlowStore {
       }
 
       // Detect newly observed PAID transition during this live connection.
-      const newlyPaid = terminalPaidOrders.find(
+      newlyPaid = terminalPaidOrders.find(
         order =>
           !this.celebratedPaidCodes.has(order.code) &&
           (!this.previousTerminalPaidCodes.has(order.code) ||
             this.previousOpenOrderCodes.has(order.code) ||
             order.code === newlyCreatedCode),
+      )
+
+      // Detect newly observed or updated underpaid shortage on this live connection.
+      updatedUnderpaidOrder = sortedOpen.find(
+        order =>
+          order.status === 'underpaid' &&
+          this.previousUnderpaidReceivedByCode.get(order.code) !== order.received_nano,
       )
 
       if (newlyPaid) {
@@ -875,6 +979,9 @@ export class TillFlowStore {
     if (this.selectedOrderCode && openCodes.has(this.selectedOrderCode)) {
       // keep existing full-code selection
     } else {
+      if (this.motion.transition === 'confirm_to_waiting') {
+        this.cancelMotionSequence()
+      }
       this.selectedOrderCode = sortedOpen[0]?.code ?? null
     }
 
@@ -889,16 +996,87 @@ export class TillFlowStore {
       this.selectedProblemKey = null
     }
 
+    const nextUnderpaidByCode = new Map<string, string>()
+    for (const order of sortedOpen) {
+      if (order.status === 'underpaid') {
+        nextUnderpaidByCode.set(order.code, order.received_nano)
+      }
+    }
+    this.previousUnderpaidReceivedByCode = nextUnderpaidByCode
     this.previousOpenOrderCodes = openCodes
     this.previousTerminalPaidCodes = new Set(terminalPaidOrders.map(o => o.code))
 
     // If watcher is no longer healthy, stop active voice capture and drop unconfirmed draft.
     if (snapshot.watcher.status !== 'healthy') {
+      this.cancelMotionSequence()
       if (this.voice !== null) {
         this.abortVoiceSession('watcher_unhealthy', false)
       }
       if (this.draft !== null) {
         this.discardLocalDraftOnly()
+      }
+    } else if (!isFirstOnConnection && this.hydratedOnCurrentConnection && !newlyPaid) {
+      // Schedule live CONFIRM -> WAITING or WAITING -> PROBLEM (underpaid) transitions when enabled.
+      if (
+        updatedUnderpaidOrder &&
+        this.voice === null &&
+        this.draft === null &&
+        this.paidView === null
+      ) {
+        const current = this.getState()
+        const activeProblem =
+          current.activeProblems.find(p => p.key === current.selectedProblemKey) ??
+          current.activeProblems[0]
+        if (current.screen === 'PROBLEM' && activeProblem?.kind === 'underpaid') {
+          if (this.isEffectiveAllMotionEnabled()) {
+            const targetCode = updatedUnderpaidOrder.code
+            this.startMotionSequence(
+              'underpaid_update',
+              [DEFAULT_UNDERPAID_ACCENT_DELAY_MS],
+              () => {
+                const s = this.getState()
+                const prob =
+                  s.activeProblems.find(p => p.key === s.selectedProblemKey) ?? s.activeProblems[0]
+                if (s.screen !== 'PROBLEM' || prob?.kind !== 'underpaid') {
+                  return false
+                }
+                this.lastEventLabel = `underpaid_accent:${targetCode}`
+                return true
+              },
+            )
+          } else {
+            this.cancelMotionSequence()
+          }
+        }
+      } else if (
+        newlyCreatedCode &&
+        openCodes.has(newlyCreatedCode) &&
+        this.voice === null &&
+        this.draft === null &&
+        this.paidView === null
+      ) {
+        const current = this.getState()
+        if (current.screen === 'WAITING') {
+          if (this.isEffectiveAllMotionEnabled()) {
+            const createdCode = newlyCreatedCode
+            this.startMotionSequence(
+              'confirm_to_waiting',
+              [DEFAULT_WAITING_CREATED_ACCENT_DELAY_MS],
+              () => {
+                if (
+                  this.selectedOrderCode !== createdCode ||
+                  this.getState().screen !== 'WAITING'
+                ) {
+                  return false
+                }
+                this.lastEventLabel = `waiting_created_accent:${createdCode}`
+                return true
+              },
+            )
+          } else {
+            this.cancelMotionSequence()
+          }
+        }
       }
     }
 
@@ -944,6 +1122,9 @@ export class TillFlowStore {
     if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
       return
     }
+    if (this.motion.transition === 'idle_to_listening') {
+      this.cancelMotionSequence()
+    }
     this.voice.transcriptText = message.text.slice(0, MAX_TRANSCRIPT_CHARS)
     this.voice.isFinalTranscript = message.is_final
     this.lastEventLabel = `voice:transcript(${message.voice_id},${message.is_final ? 'final' : 'partial'})`
@@ -958,6 +1139,7 @@ export class TillFlowStore {
     if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
       return
     }
+    this.cancelMotionSequence()
     this.stopNativeCaptureIfActive('processing')
     this.clearVoiceTimers()
     this.voice.phase = 'processing'
@@ -1108,7 +1290,7 @@ export class TillFlowStore {
       this.voiceError = null
     }
 
-    this.clearPaidAccentTimer()
+    this.cancelMotionSequence()
     this.prepareInFlight = false
     this.clearConfirmRetryTimer()
     this.draft = {
@@ -1123,6 +1305,22 @@ export class TillFlowStore {
       ...this.recentTerminalOrders.map(o => o.code),
     ])
     this.lastEventLabel = `confirm_draft:${draft.draft_id}`
+
+    if (this.isEffectiveAllMotionEnabled() && !this.getState().lensView.confirmationBlocked) {
+      const targetDraftId = draft.draft_id
+      this.startMotionSequence('idle_to_confirm', [DEFAULT_CONFIRM_ACCENT_DELAY_MS], () => {
+        if (
+          this.draft?.draft_id !== targetDraftId ||
+          this.confirmInFlight ||
+          this.getState().screen !== 'CONFIRM'
+        ) {
+          return false
+        }
+        this.lastEventLabel = `confirm_accent:${targetDraftId}`
+        return true
+      })
+    }
+
     this.emit()
   }
 
@@ -1136,6 +1334,7 @@ export class TillFlowStore {
       if (!this.voice || (!matchesStarting && this.voice.voiceId !== error.voice_id)) {
         return
       }
+      this.cancelMotionSequence()
       this.abortVoiceSession('server_voice_error', false)
       this.setVoiceError(msg)
       this.lastEventLabel = `voice_error:${toAsciiSafe(msg)}`
@@ -1147,12 +1346,15 @@ export class TillFlowStore {
       if (!this.voice) {
         return
       }
+      this.cancelMotionSequence()
       this.abortVoiceSession('server_voice_error', false)
       this.setVoiceError(msg)
       this.lastEventLabel = `voice_error:${toAsciiSafe(msg)}`
       this.emit()
       return
     }
+
+    this.cancelMotionSequence()
 
     // Non-voice error while a voice session is active (e.g. command rejected): stop capture cleanly.
     if (this.voice !== null) {
@@ -1226,6 +1428,7 @@ export class TillFlowStore {
         this.emit()
         return
       }
+      this.cancelMotionSequence()
       const sent = this.sendCommand({ type: 'confirm', draft_id: this.draft.draft_id })
       if (sent) {
         this.confirmInFlight = true
@@ -1242,6 +1445,7 @@ export class TillFlowStore {
 
     if (state.screen === 'PAID') {
       this.clearCelebrationTimer()
+      this.cancelMotionSequence()
       this.paidView = null
       this.lastEventLabel = 'tap:dismiss_paid'
       this.emit()
@@ -1257,6 +1461,7 @@ export class TillFlowStore {
         this.emit()
         return
       }
+      this.cancelMotionSequence()
       this.dismissedProblemKeys.add(selected.key)
       if (selected.kind === 'server_error') {
         this.transientError = null
@@ -1282,6 +1487,7 @@ export class TillFlowStore {
           this.emit()
           return
         }
+        this.cancelMotionSequence()
         const sent = this.sendCommand({ type: 'prepare_charge' })
         if (sent) {
           this.prepareInFlight = true
@@ -1299,6 +1505,7 @@ export class TillFlowStore {
       if (this.inputMode === 'voice_simulation') {
         const text = this.simulationText.trim().slice(0, MAX_TRANSCRIPT_CHARS)
         if (text.length === 0) {
+          this.cancelMotionSequence()
           this.setVoiceError('Enter simulated speech text')
           this.lastEventLabel = 'voice:blocked(empty_simulation_text)'
           this.emit()
@@ -1315,6 +1522,7 @@ export class TillFlowStore {
       // voice_native: strictly gated; refuse mock backend or unverified hardware PCM format.
       const gate = this.canStartNativeVoice()
       if (!gate.allowed) {
+        this.cancelMotionSequence()
         this.setVoiceError(gate.reason)
         this.lastEventLabel = 'voice:blocked(native_gate)'
         this.emit()
@@ -1332,6 +1540,7 @@ export class TillFlowStore {
     const state = this.getState()
 
     if (state.screen === 'WAITING' && this.openOrders.length > 1) {
+      this.cancelMotionSequence()
       const currentIdx = Math.max(
         0,
         this.openOrders.findIndex(o => o.code === this.selectedOrderCode),
@@ -1344,6 +1553,7 @@ export class TillFlowStore {
     }
 
     if (state.screen === 'PROBLEM' && state.activeProblems.length > 1) {
+      this.cancelMotionSequence()
       const currentIdx = Math.max(
         0,
         state.activeProblems.findIndex(p => p.key === this.selectedProblemKey),
@@ -1364,6 +1574,7 @@ export class TillFlowStore {
     const hadTransient = this.voice !== null || this.draft !== null || this.prepareInFlight
     this.stopNativeCaptureIfActive('discard_draft')
     this.clearVoiceTimers()
+    this.cancelMotionSequence()
     if (hadTransient && this.connection === 'authenticated') {
       this.sendCommand({ type: 'discard_draft' })
     }
@@ -1383,7 +1594,7 @@ export class TillFlowStore {
   handleDoubleTapExit(): void {
     this.stopNativeCaptureIfActive('double_tap_exit')
     this.clearVoiceTimers()
-    this.clearPaidAccentTimer()
+    this.cancelMotionSequence()
     const hadTransient = this.draft !== null || this.prepareInFlight || this.voice !== null
     if (hadTransient && this.connection === 'authenticated') {
       this.sendCommand({ type: 'discard_draft' })
@@ -1403,6 +1614,7 @@ export class TillFlowStore {
   retryConfirm(): boolean {
     if (!this.draft || !this.isHealthyForNewCharge()) return false
     if (this.getState().lensView.confirmationBlocked) return false
+    this.cancelMotionSequence()
     const sent = this.sendCommand({ type: 'confirm', draft_id: this.draft.draft_id })
     if (sent) {
       this.confirmInFlight = true
@@ -1419,6 +1631,7 @@ export class TillFlowStore {
    * Explicit helper to re-show locally dismissed problems (proving local dismissal never deletes ledger evidence).
    */
   restoreDismissedProblems(): void {
+    this.cancelMotionSequence()
     this.dismissedProblemKeys.clear()
     this.lastEventLabel = 'problems:restored'
     this.emit()
@@ -1429,6 +1642,7 @@ export class TillFlowStore {
    */
   selectOrderByFullCode(fullCode: string): void {
     if (this.openOrders.some(o => o.code === fullCode)) {
+      this.cancelMotionSequence()
       this.selectedOrderCode = fullCode
       this.lastEventLabel = `select:${fullCode}`
       this.emit()
@@ -1472,8 +1686,8 @@ export class TillFlowStore {
     simulationText?: string
     selectedOrderCode?: string
   }): void {
-    // New listen replaces any prior unconfirmed draft or voice error, and cancels any pending PAID accent reveal.
-    this.clearPaidAccentTimer()
+    // New listen replaces any prior unconfirmed draft or voice error, and cancels any pending motion sequence.
+    this.cancelMotionSequence()
     this.discardLocalDraftOnly()
     this.voiceError = null
     this.lastAcceptedVoiceId = null
@@ -1512,11 +1726,31 @@ export class TillFlowStore {
       selectedOrderCode: params.selectedOrderCode ?? null,
     }
     this.lastEventLabel = params.simulation ? 'listen_start:sim' : 'listen_start:native'
+
+    if (this.isEffectiveAllMotionEnabled()) {
+      this.startMotionSequence(
+        'idle_to_listening',
+        [DEFAULT_LISTENING_STEP1_DELAY_MS, DEFAULT_LISTENING_STEP2_DELAY_MS],
+        stepIdx => {
+          if (
+            !this.voice ||
+            (this.voice.phase !== 'starting' && this.voice.phase !== 'listening') ||
+            this.voice.transcriptText.trim().length > 0
+          ) {
+            return false
+          }
+          this.lastEventLabel = `listening_accent:step${stepIdx}`
+          return true
+        },
+      )
+    }
+
     this.emit()
   }
 
   private stopListeningInternal(reason: string): void {
     if (!this.voice || this.voice.phase !== 'listening') return
+    this.cancelMotionSequence()
     this.stopNativeCaptureIfActive(reason)
     this.clearVoiceTimers()
     const sent = this.sendCommand({ type: 'listen_stop' })
@@ -1532,6 +1766,9 @@ export class TillFlowStore {
 
   private abortVoiceSession(reason: string, notifyServer: boolean): void {
     const hadVoice = this.voice !== null
+    if (this.motion.transition === 'idle_to_listening') {
+      this.cancelMotionSequence()
+    }
     this.stopNativeCaptureIfActive(reason)
     this.clearVoiceTimers()
     this.voice = null
@@ -1586,12 +1823,17 @@ export class TillFlowStore {
 
   private startPaidCelebration(order: OrderSnapshot): void {
     this.clearCelebrationTimer()
+    this.cancelMotionSequence()
     const expiresAtMs = this.now() + this.celebrationDurationMs
     const shouldRevealAccent =
-      this.enablePaidAccentReveal &&
-      !this.reducedMotion &&
+      this.isEffectivePaidMotionEnabled() &&
       this.paidAccentRevealDelayMs > 0 &&
       this.paidAccentRevealDelayMs < this.celebrationDurationMs
+    const useThreeStep =
+      shouldRevealAccent &&
+      this.useThreeStepPaidReveal() &&
+      this.paidFinalRevealDelayMs > this.paidAccentRevealDelayMs &&
+      this.paidFinalRevealDelayMs < this.celebrationDurationMs
 
     this.paidView = {
       order,
@@ -1600,40 +1842,132 @@ export class TillFlowStore {
       accentPhase: shouldRevealAccent ? 'initial' : 'static',
     }
 
-    if (shouldRevealAccent) {
-      this.paidAccentTimer = this.scheduler.setTimeout(() => {
-        this.paidAccentTimer = null
+    if (useThreeStep) {
+      this.startMotionSequence(
+        'waiting_to_paid',
+        [this.paidAccentRevealDelayMs, this.paidFinalRevealDelayMs],
+        stepIdx => {
+          if (
+            this.exited ||
+            !this.paidView?.isCelebration ||
+            this.paidView.order.code !== order.code
+          ) {
+            return false
+          }
+          const current = this.getState()
+          if (current.screen !== 'PAID') {
+            return false
+          }
+          const nextPhase: LensPaidAccentPhase = stepIdx === 1 ? 'step1' : 'revealed'
+          this.paidView = {
+            ...this.paidView,
+            accentPhase: nextPhase,
+          }
+          this.lastEventLabel =
+            stepIdx === 1
+              ? `paid_accent_step1:${order.code}`
+              : `paid_accent_reveal:${order.code}`
+          return true
+        },
+      )
+    } else if (shouldRevealAccent) {
+      this.startMotionSequence('waiting_to_paid', [this.paidAccentRevealDelayMs], () => {
         if (
           this.exited ||
           !this.paidView?.isCelebration ||
           this.paidView.order.code !== order.code ||
           this.paidView.accentPhase !== 'initial'
         ) {
-          return
+          return false
         }
-        // Only reveal if PAID is still the active screen (never fire after superseding state).
         const current = this.getState()
         if (current.screen !== 'PAID') {
-          return
+          return false
         }
         this.paidView = {
           ...this.paidView,
           accentPhase: 'revealed',
         }
         this.lastEventLabel = `paid_accent_reveal:${order.code}`
-        this.emit()
-      }, this.paidAccentRevealDelayMs)
+        return true
+      })
     }
 
     this.celebrationTimer = this.scheduler.setTimeout(() => {
       this.celebrationTimer = null
-      this.clearPaidAccentTimer()
+      this.cancelMotionSequence()
       if (this.paidView?.isCelebration && this.paidView.order.code === order.code) {
         this.paidView = null
         this.lastEventLabel = `paid_celebration_end:${order.code}`
+        const targetScreen = this.getState().screen
+        if (
+          this.isEffectiveAllMotionEnabled() &&
+          (targetScreen === 'IDLE' || targetScreen === 'WAITING')
+        ) {
+          this.startMotionSequence('paid_to_target', [DEFAULT_TARGET_SETTLING_DELAY_MS], () => {
+            if (this.getState().screen !== targetScreen) {
+              return false
+            }
+            this.lastEventLabel = `paid_return_settled:${order.code}`
+            return true
+          })
+        }
         this.emit()
       }
     }, this.celebrationDurationMs)
+  }
+
+  private startMotionSequence(
+    transition: LensTransitionKind,
+    stepDelaysMs: readonly number[],
+    onStep?: (stepIndex: number) => boolean,
+  ): void {
+    this.cancelMotionSequence()
+    if (stepDelaysMs.length === 0) {
+      return
+    }
+    const gen = this.motionGeneration
+    const totalFrames = stepDelaysMs.length + 1
+    this.motion = {
+      transition,
+      generation: gen,
+      frameIndex: 0,
+      totalFrames,
+      active: true,
+    }
+
+    stepDelaysMs.forEach((delayMs, idx) => {
+      const frameIndex = idx + 1
+      const isLast = frameIndex === stepDelaysMs.length
+      const handle = this.scheduler.setTimeout(() => {
+        if (this.exited || this.motionGeneration !== gen) {
+          return
+        }
+        if (onStep && !onStep(frameIndex)) {
+          this.cancelMotionSequence()
+          return
+        }
+        this.motion = {
+          transition,
+          generation: gen,
+          frameIndex,
+          totalFrames,
+          active: !isLast,
+        }
+        this.emit()
+      }, Math.max(0, delayMs))
+      this.motionTimers.push(handle)
+    })
+  }
+
+  private cancelMotionSequence(): void {
+    this.motionGeneration += 1
+    for (const handle of this.motionTimers) {
+      this.scheduler.clearTimeout(handle)
+    }
+    this.motionTimers = []
+    this.clearPaidAccentTimer()
+    this.motion = STATIC_MOTION_STATE
   }
 
   private scheduleConfirmRetryTimeout(draftId: string): void {
@@ -1674,6 +2008,9 @@ export class TillFlowStore {
 
   private discardLocalDraftOnly(): void {
     this.clearConfirmRetryTimer()
+    if (this.motion.transition === 'idle_to_confirm') {
+      this.cancelMotionSequence()
+    }
     this.draft = null
     this.prepareInFlight = false
     this.confirmInFlight = false
@@ -1724,6 +2061,7 @@ export class TillFlowStore {
   }
 
   private clearTimers(): void {
+    this.cancelMotionSequence()
     this.clearCelebrationTimer()
     this.clearConfirmRetryTimer()
     this.clearVoiceTimers()
