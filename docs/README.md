@@ -57,6 +57,9 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 28 | [Milestone 5C handoff](28-milestone-5c-handoff.md) | Native parity, one Argon worker and bounded motion contract |
 | 29 | [Milestone 5C results](29-milestone-5c-results.md) | Integrated evidence, supported transitions and Mac acceptance |
 
+| 30 | [Milestone 6 execution plan](30-milestone-6-execution-plan.md) | Review reconciliation, latest operator readiness, ordered live gates and proposed worker scopes |
+| 31 | [Archived Fable review](31-fable-review-archive.md) | Unedited historical read-only report at exact M4 review SHA; recommendations are not implemented fixes |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place

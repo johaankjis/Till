@@ -4,6 +4,9 @@ Even G2 seller terminal with an **explicit offline voice-to-charge simulation** 
 
 Milestone 5C adds native-first parity cleanup and finite text feedback, especially immediate `[OK] PAID` with optional150/300ms accents. See [M5C results and Mac validation instructions](docs/29-milestone-5c-results.md) and [design v1.2](docs/23-glasses-design-system.md). The companion **Animations** checkbox defaults OFF, persists locally, and respects OS reduced-motion. Prior M5A native results were operator-reported; new typography/brightness/borders/motion require Mac calibration. No continuous animation or native image encoding is assumed.
 
+
+Milestone 6 currently records [review reconciliation and the gated live execution checklist](docs/30-milestone-6-execution-plan.md). Mac native simulator validation is operator-reported complete; animation timing and physical microphone remain unverified. No M6 live calls or implementation workers have run; receiver, phone/wallet, public route and direct API prerequisites remain pending.
+
 ## Local setup
 
 Tested host: Linux x64, Python 3.11.2, Node 24.22.2, npm 11.19.1. Python dependencies are hash-locked in `backend/requirements.lock`; frontend dependencies use npm's lockfile.

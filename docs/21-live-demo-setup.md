@@ -2,6 +2,9 @@
 
 M4 adds an explicit operator entrypoint and isolated testnet payment composition. **Offline is the default.** A passing build, configured provider or mock test is not live acceptance. No live API call, wallet transaction, public tunnel or system installation is authorized by this document. Obtain operator approval before those actions; never enter a wallet seed/private key into Till.
 
+
+**M6 planning update:** read the [current execution checklist and Fable reconciliation](30-milestone-6-execution-plan.md) before live rehearsal. The operator reports completed Mac native simulator validation; animation timing and physical microphone remain unverified. Receiver/phone/wallet/audio/direct-model/public-route prerequisites are not ready, and unresolved runtime/recovery findings require the staged plan. Existing commands below are future gated procedures, not completed live validation.
+
 ## Readiness status and stop points
 
 | Integration | Current evidence | Remaining gate |
@@ -17,7 +20,7 @@ M4 adds an explicit operator entrypoint and isolated testnet payment composition
 
 ## 1. Prepare public prerequisites (operator)
 
-1. Provide a Till-owned **public testnet-only checksum-valid friendly receiving address**. Confirm it in your own wallet, in testnet mode. Till never verifies ownership cryptographically; `TILL_RECEIVER_OWNED=true` records your acknowledgement only. The mock `0:` + 64 `1` receiver is synthetic/unowned and is forbidden in testnet-demo.
+1. Provide a Till-owned **public testnet-only checksum-valid friendly receiving address**. Confirm it in your own wallet, in testnet mode, and verify the account is already deployed/active. Faucet credit alone does not prove deployment; any necessary deployment transaction requires separate approval. Validate outgoing-account history before spending from the receiver during rehearsal. Till never verifies ownership cryptographically; `TILL_RECEIVER_OWNED=true` records your acknowledgement only. The mock `0:` + 64 `1` receiver is synthetic/unowned and is forbidden in testnet-demo.
 2. Have a phone with Telegram and a testnet wallet, plus a separately funded testnet payer. Do not transact yet. Account funding, fees, faucet limits and wallet eligibility remain manual checks.
 3. Select a supported desktop simulator or physical G2/Even App >=2.2.10. Follow [frontend instructions](../g2-app/README.md). System-library installation requires approval. Browser SDK simulation remains a useful fallback.
 4. Arrange a reachable HTTPS/WSS backend and HTTPS companion origin. A new tunnel/deployment needs approval. Till listens only on host loopback; proxy/tunnel setup is external. Verify CORS/origins, HTTPS/WSS and manifest whitelist. A phone's localhost is not the development host. Use an origin-only public base (no proxy prefix) for these instructions.
