@@ -1052,3 +1052,134 @@ describe('Milestone 5A serialized SDK 0.0.16 renderer correctness', () => {
     }
   })
 })
+
+describe('Manager M5A renderer race boundaries', () => {
+  it('keeps draining after a failed update is superseded by the already committed view', async () => {
+    const clock = new FakeClock()
+    const { flow } = createConnectedHarness(clock)
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, { now: clock.now, scheduler: clock.scheduler })
+    try {
+      await controller.start()
+      const original = flow.getState().lensView
+      transport.upgradeHandler = () => false
+      await controller.render({ ...original, regions: { ...original.regions, primary: 'Temporary state' } })
+      expect(controller.getRenderStats().failedUpgrades).toBe(1)
+      transport.upgradeHandler = null
+      await controller.render(original) // cancels the retry, with no region delta
+      await controller.render({ ...original, regions: { ...original.regions, primary: 'Next important state' } })
+      expect(controller.lastRenderedRegions?.primary).toBe('Next important state')
+    } finally { controller.dispose() }
+  })
+
+  it('coalesces a newer partial that arrives during an in-flight transcript upgrade', async () => {
+    const clock = new FakeClock()
+    const { flow } = createConnectedHarness(clock)
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, { now: clock.now, scheduler: clock.scheduler })
+    try {
+      await controller.start()
+      const voice = { phase: 'listening' as const, requestedSimulation: true, simulation: true,
+        transcriptText: '', isFinalTranscript: false, nativeMicActive: false }
+      const listening = (text: string) => buildLensViewModel(makeBaseInput({ screen: 'LISTENING', voice: { ...voice, transcriptText: text } }), clock.nowMs)
+      await controller.render(listening(''))
+      const before = controller.getRenderStats().upgradeCalls
+      let release!: (ok: boolean) => void
+      let held = false
+      transport.upgradeHandler = () => {
+        if (!held) { held = true; return new Promise<boolean>(resolve => { release = resolve }) }
+        return true
+      }
+      const first = controller.render(listening('first partial'))
+      await Promise.resolve()
+      const second = controller.render(listening('newer partial'))
+      release(true)
+      await Promise.all([first, second])
+      expect(controller.getRenderStats().upgradeCalls - before).toBe(1)
+      clock.advance(500)
+      await controller.flush()
+      expect(controller.lastRenderedRegions?.primary).toContain('newer partial')
+    } finally { controller.dispose() }
+  })
+
+  it('does not accept a native confirmation tap before all draft regions are delivered', async () => {
+    const clock = new FakeClock()
+    const { flow, currentSocket } = createConnectedHarness(clock)
+    const sock = currentSocket()
+    sock.receive(makeSnapshot())
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, { now: clock.now, scheduler: clock.scheduler })
+    try {
+      await controller.start()
+      transport.emitTap()
+      sock.receive({ type: 'confirm', draft_id: 'd-visible-proposal', customer: 'alice', amount_nano: '500000000', asset: 'GRAM', alternatives: [] })
+      let release!: (ok: boolean) => void
+      let held = false
+      transport.upgradeHandler = () => {
+        if (!held) { held = true; return new Promise<boolean>(resolve => { release = resolve }) }
+        return true
+      }
+      const render = controller.render(flow.getState().lensView)
+      await Promise.resolve()
+      transport.emitTap()
+      expect(sock.sent.filter(message => message.type === 'confirm')).toHaveLength(0)
+      release(true)
+      await render
+      transport.emitTap()
+      expect(sock.sent.filter(message => message.type === 'confirm')).toHaveLength(1)
+    } finally { controller.dispose() }
+  })
+
+  it('issues no queued or later upgrade after double-tap during an in-flight write', async () => {
+    const clock = new FakeClock()
+    const { flow } = createConnectedHarness(clock)
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, { now: clock.now, scheduler: clock.scheduler })
+    try {
+      await controller.start()
+      const original = flow.getState().lensView
+      let release!: (ok: boolean) => void
+      let held = false
+      transport.upgradeHandler = () => {
+        if (!held) { held = true; return new Promise<boolean>(resolve => { release = resolve }) }
+        return true
+      }
+      const first = controller.render({ ...original, regions: { ...original.regions, primary: 'In flight' } })
+      await Promise.resolve()
+      const queued = controller.render({ ...original, regions: { ...original.regions, primary: 'Must not send after exit' } })
+      transport.emitDoubleTap()
+      const callsAtExit = controller.getRenderStats().upgradeCalls
+      release(true)
+      await Promise.all([first, queued])
+      await controller.render(original)
+      clock.advance(5000)
+      await controller.flush()
+      expect(controller.getRenderStats().upgradeCalls).toBe(callsAtExit)
+      expect(clock.pendingTimerCount).toBe(0)
+    } finally { controller.dispose() }
+  })
+})
+
+describe('Manager M5A expiry presentation boundary', () => {
+  it('keeps the last partial second active and replaces shortage instructions exactly at expiry', () => {
+    const clock = new FakeClock()
+    const views: string[] = []
+    const flow = new TillFlowStore({ sendCommand: () => true, now: clock.now, scheduler: clock.scheduler,
+      onChange: state => { views.push(state.lensText) } })
+    const order = makeOrder({ status: 'underpaid', received_nano: '500000000', remaining_nano: '1000000000',
+      expires_at: new Date(clock.nowMs + 1000).toISOString() })
+    flow.applySnapshot(makeSnapshot({ open_orders: [order] }), true)
+    expect(flow.getState().lensView.regions.status).toBe('Payment short | MOCK')
+    flow.handleTap() // dismiss overlay; WAITING still shows the authoritative shortage
+    clock.advance(500)
+    flow.refreshCountdown()
+    expect(flow.getState().lensView.layoutVariant).toBe('waiting-underpaid')
+    expect(flow.getState().lensView.regions.footer).toContain('00:01 left')
+    flow.restoreDismissedProblems()
+    const before = views.length
+    clock.advance(500)
+    flow.refreshCountdown()
+    expect(views.length).toBe(before + 1)
+    expect(flow.getState().lensView.regions.primary).toBe('Order expired')
+    expect(flow.getState().lensText).not.toContain('remaining')
+    flow.handleTap()
+    expect(flow.getState().lensView.regions.status).toBe('Order expired | MOCK')
+    flow.dispose()
+  })
+})

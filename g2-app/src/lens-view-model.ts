@@ -314,7 +314,7 @@ export function formatCountdownText(
   if (!Number.isFinite(expiresMs)) {
     return { text: 'Active', expired: false, remainingSeconds: null }
   }
-  const remainingSeconds = Math.max(0, Math.floor((expiresMs - referenceNowMs) / 1000))
+  const remainingSeconds = Math.max(0, Math.ceil((expiresMs - referenceNowMs) / 1000))
   if (remainingSeconds === 0) {
     return { text: 'Expired', expired: true, remainingSeconds: 0 }
   }
@@ -710,7 +710,7 @@ function buildUnderpaidShortageView(params: {
   })
 }
 
-function buildProblemView(state: LensViewStateInput): LensViewModel {
+function buildProblemView(state: LensViewStateInput, referenceNowMs: number): LensViewModel {
   const mode = modeBadgeLabel(state.paymentMode)
   const activeProblems = state.activeProblems
   const selected =
@@ -723,6 +723,15 @@ function buildProblemView(state: LensViewStateInput): LensViewModel {
     const matchingOrder = selected.fullCode
       ? state.openOrders.find(o => o.code === selected.fullCode)
       : undefined
+    if (matchingOrder && formatCountdownText(matchingOrder.expires_at, referenceNowMs).expired) {
+      return buildViewModel({
+        screen: 'PROBLEM',
+        layoutVariant: 'problem-attention',
+        status: `Attention | ${mode}`,
+        primary: 'Order expired',
+        footer: formatRefFooter(selected.displayRef, 'Check phone'),
+      })
+    }
     return buildUnderpaidShortageView({
       mode,
       remainingNano: selected.remainingNano ?? matchingOrder?.remaining_nano ?? null,
@@ -845,7 +854,7 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
 
   // If the selected order is underpaid (e.g. after locally dismissing the PROBLEM overlay),
   // keep remaining & paid amounts clearly visible without claiming a remainder request was sent.
-  if (selected.status === 'underpaid') {
+  if (selected.status === 'underpaid' && !countdown.expired) {
     const status =
       moreCount > 0 ? `Short (+${moreCount} more) | ${mode}` : `Payment short | ${mode}`
     const remLabel = safeFormatNano(selected.remaining_nano) ?? '?'
@@ -962,7 +971,7 @@ export function buildLensViewModel(
     return buildPaidView(state, state.paidView)
   }
   if (state.screen === 'PROBLEM' && state.activeProblems.length > 0) {
-    return buildProblemView(state)
+    return buildProblemView(state, referenceNowMs)
   }
   if (state.screen === 'WAITING' && state.openOrders.length > 0) {
     return buildWaitingView(state, referenceNowMs)

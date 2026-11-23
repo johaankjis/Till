@@ -424,7 +424,7 @@ export class TillFlowStore {
   private serverClockOffsetMs = 0
   private lastEventLabel = 'init'
   private exited = false
-  private lastCountdownFooter: string | null = null
+  private lastTimedLensText: string | null = null
 
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
@@ -1423,13 +1423,13 @@ export class TillFlowStore {
       return
     }
     const state = this.getState()
-    if (state.screen !== 'WAITING') {
+    if (state.screen !== 'WAITING' && state.screen !== 'PROBLEM') {
       return
     }
-    if (state.lensView.regions.footer === this.lastCountdownFooter) {
+    if (state.lensText === this.lastTimedLensText) {
       return
     }
-    this.lastCountdownFooter = state.lensView.regions.footer
+    this.lastTimedLensText = state.lensText
     this.onChange?.(state)
   }
 
@@ -1660,7 +1660,7 @@ export class TillFlowStore {
 
   private emit(): void {
     const state = this.getState()
-    this.lastCountdownFooter = state.screen === 'WAITING' ? state.lensView.regions.footer : null
+    this.lastTimedLensText = state.screen === 'WAITING' || state.screen === 'PROBLEM' ? state.lensText : null
     this.onChange?.(state)
   }
 }

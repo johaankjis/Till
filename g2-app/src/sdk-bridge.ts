@@ -18,7 +18,7 @@
  *   `bridge.shutDownPageContainer(1)` (never cancels persisted orders).
  * - Verified native microphone path uses `bridge.audioControl(true, AudioInputSource.Glasses)`
  *   and `event.audioEvent.audioPcm` ONLY when explicitly unlocked by the verified-format gate
- *   and live non-mock backend ACK; stopped on next tap, silence/byte/time bound, error, disconnect, or exit.
+ *   and explicitly live-voice backend ACK; stopped on next tap, silence/byte/time bound, error, disconnect, or exit.
  * - NO `menuObject`, NO `LONG_PRESS_EVENT` / `LONG_PRESS_RELEASE_EVENT` / `menuItemClickEvent` bindings.
  * - `CLICK_EVENT` (0) is resolved ONLY inside an existing `sysEvent` or `textEvent` envelope via `eventTypeOf`.
  * - Non-preview mode waits for the real Even Hub bridge and reports unavailability honestly rather than faking hardware.
@@ -232,6 +232,7 @@ export function createTillG2Controller(
 
   let started = false
   let disposed = false
+  let renderStopped = false
   let startupResult: StartUpPageCreateResult | null = null
   let unsubscribe: (() => void) | null = null
 
@@ -293,7 +294,7 @@ export function createTillG2Controller(
   }
 
   const startNativeMic = (voiceId: string): void => {
-    if (disposed || !started) {
+    if (disposed || renderStopped || !started) {
       flow.handleNativeAudioFailure('G2 bridge not started')
       return
     }
@@ -337,10 +338,10 @@ export function createTillG2Controller(
 
   const scheduleRetry = (): void => {
     clearRetryTimer()
-    if (disposed || !started) return
+    if (disposed || renderStopped || !started) return
     retryTimer = scheduler.setTimeout(() => {
       retryTimer = null
-      if (disposed || !started || desiredView === null) return
+      if (disposed || renderStopped || !started || desiredView === null) return
       void ensureDrain()
     }, retryDelayMs)
   }
@@ -348,7 +349,7 @@ export function createTillG2Controller(
   const drainLoop = async (): Promise<void> => {
     inFlight = true
     try {
-      while (!disposed && started && desiredView !== null && committedRegions !== null) {
+      while (!disposed && !renderStopped && started && desiredView !== null && committedRegions !== null) {
         const targetView = desiredView
         const targetRegions = targetView.regions
         const diffKeys = getChangedRegionKeys(targetRegions, committedRegions)
@@ -376,6 +377,18 @@ export function createTillG2Controller(
           diffKeys.length === 1 &&
           diffKeys[0] === 'footer'
 
+        // A newer partial/countdown may have arrived during the preceding awaited
+        // write. Enforce cadence here as well as at the render() entry point.
+        const remainingCadenceMs = isPartialTranscriptOnly
+          ? transcriptMinIntervalMs - (now() - lastTranscriptUpgradeAtMs)
+          : isCountdownOnly
+            ? countdownMinIntervalMs - (now() - lastCountdownUpgradeAtMs)
+            : 0
+        if (remainingCadenceMs > 0) {
+          if (cadenceTimer === null) stats.throttledRenders += 1
+          scheduleCadenceDrain(Math.max(1, remainingCadenceMs))
+          break
+        }
         if (isPartialTranscriptOnly) {
           lastTranscriptUpgradeAtMs = now()
         } else if (isCountdownOnly) {
@@ -386,7 +399,7 @@ export function createTillG2Controller(
         let superseded = false
 
         for (const role of diffKeys) {
-          if (disposed || !started) return
+          if (disposed || renderStopped || !started) return
           if (desiredView !== targetView) {
             superseded = true
             break
@@ -409,7 +422,7 @@ export function createTillG2Controller(
             ok = false
           }
 
-          if (disposed || !started) return
+          if (disposed || renderStopped || !started) return
 
           if (ok === true) {
             // Last-success bookkeeping: update committed region ONLY after confirmed success.
@@ -425,7 +438,7 @@ export function createTillG2Controller(
           }
         }
 
-        if (disposed || !started) return
+        if (disposed || renderStopped || !started) return
 
         // If a newer state arrived while awaiting the bridge, converge to it immediately without waiting for retry backoff.
         if (superseded || desiredView !== targetView) {
@@ -451,32 +464,38 @@ export function createTillG2Controller(
       }
     } finally {
       inFlight = false
-      drainPromise = null
     }
   }
 
   const ensureDrain = (): Promise<void> => {
-    if (disposed || !started || desiredView === null) {
+    if (disposed || renderStopped || !started || desiredView === null) {
       return Promise.resolve()
     }
     if (drainPromise !== null) {
       return drainPromise
     }
-    drainPromise = drainLoop()
-    return drainPromise
+    const current = drainLoop()
+    drainPromise = current
+    // A no-op drain can finish before assignment. Clear only after assignment,
+    // so its resolved promise cannot permanently occupy the single-flight slot.
+    const clearCurrent = (): void => {
+      if (drainPromise === current) drainPromise = null
+    }
+    void current.then(clearCurrent, clearCurrent)
+    return current
   }
 
   const scheduleCadenceDrain = (delayMs: number): void => {
     if (cadenceTimer !== null || disposed || !started) return
     cadenceTimer = scheduler.setTimeout(() => {
       cadenceTimer = null
-      if (disposed || !started || desiredView === null) return
+      if (disposed || renderStopped || !started || desiredView === null) return
       void ensureDrain()
     }, delayMs)
   }
 
   const render = async (input: LensViewModel | string): Promise<void> => {
-    if (disposed || !started || committedRegions === null) return
+    if (disposed || renderStopped || !started || committedRegions === null) return
     const nextView = normalizeToViewModel(input)
 
     const diffKeys = getChangedRegionKeys(nextView.regions, committedRegions)
@@ -588,6 +607,8 @@ export function createTillG2Controller(
       sysType === OsEventTypeList.DOUBLE_CLICK_EVENT ||
       textType === OsEventTypeList.DOUBLE_CLICK_EVENT
     ) {
+      renderStopped = true
+      desiredView = null
       clearRenderTimers()
       flow.handleDoubleTapExit()
       stopNativeMic()
@@ -626,6 +647,13 @@ export function createTillG2Controller(
     }
 
     if (sysType === OsEventTypeList.CLICK_EVENT || textType === OsEventTypeList.CLICK_EVENT) {
+      const current = flow.getState()
+      // A multi-region proposal is confirmable only after every region has
+      // actually arrived. Never accept a tap against the preceding lens view.
+      if (current.screen === 'CONFIRM' &&
+          (committedScreen !== 'CONFIRM' || !regionsEqual(committedRegions, current.lensView.regions))) {
+        return
+      }
       flow.handleTap()
     }
   }
