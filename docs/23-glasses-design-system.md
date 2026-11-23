@@ -1,9 +1,11 @@
 # Till — Glasses Design System
 
-**Version:** 1.0 · Proposed · Simulator-first  
+**Version:** 1.1 · M5B implementation candidate · Simulator-first  
 **Target:** Even G2, 576 × 288 px per lens  
-**Baseline:** Milestone 4 (`feadd3922d6e73cd8e797c46cecae9437180185e`), or an explicitly approved descendant.  
+**Baseline:** Milestone 5A (`487cadc5eb5224b0d1b80e5342d0c6c1281bca48`). M5A v1.0 remains in Git history; this v1.1 updates presentation only.  
 **Concept:** A quiet, glanceable checkout terminal. One glance tells the seller what happened and what to do next.
+
+M5B input: Johaan reports successful Mac native rendering of IDLE, CONFIRM, WAITING, UNDERPAID and OFFLINE, and successful PAID settlement. The layout is readable but too spread out and visually uniform. These are operator-reported M5A results, not validation of the new v1.1 coordinates, styles or effects. Physical G2 and native microphone remain unverified.
 
 ## 1. Design principles
 
@@ -21,21 +23,26 @@ Coordinate origin is the upper-left. All values below are **proposed native cont
 | Token | Value | Purpose |
 |---|---:|---|
 | Canvas | 576 × 288 | Native logical dimensions |
-| Content inset | 24 px | Left/right optical breathing room |
+| Outer component inset | 24 px | Left/right optical breathing room |
+| Shared text alignment | x32 | Card text uses 8px inner padding; header/footer start at x32 |
 | Content width | 528 px | x = 24 to 552 |
-| Top/status region | x24 y24 w528 h40 | State and environment indicator |
-| Primary region | x24 y94 w528 h64 | Amount, outcome or prominent action |
-| Footer region | x24 y194 w528 h60 | Context or next action |
-| Bottom clearance | 34 px | Keeps instructions away from edge |
-| Optional outline | 1 px, low-emphasis | Only where validated; no decorative frame around entire canvas |
+| Top/status region | x32 y20 w512 h36 | Modest brand/state + mode; no padding |
+| Primary region | x24 y68 w528 h88 | Dominant action/amount; constant 8px inner padding; max 2 lines |
+| Footer region | x32 y168 w512 h76 | Secondary context/action/progress; no padding; max 2 lines |
+| Vertical component gaps | 12 px | Header ends y56; primary ends y156; footer begins y168 |
+| Bottom clearance | 44 px | Footer ends y244; canvas ends y288 |
+| CONFIRM card outline | 1 px; proposed native borderColor 5; radius 8 | SDK-declared candidate, verify wire validation/ranges; no full-canvas frame |
+| Text brightness | Primary 4, header/footer 2 (range 0..4) | SDK-declared creation/rebuild textColor; fallback omits it, default brightness |
 
-Use three text regions as the first implementation target. Each contains one short line in its normal state, with explicit layout variants for long amounts or names. Keep native text left aligned unless the installed SDK proves alignment support. Do not simulate bigger font sizes in browser CSS and claim the native lens matches. Never render full wallet addresses.
+Use the three stable text regions/IDs from M5A, with primary ID2 as the sole input capture. CONFIRM applies the primary outline; plain states omit its border, retaining the same padding/alignment. A style change may require one serialized rebuild on entry/exit (installed SDK exposes styles on create/rebuild, not content-only upgrades). If rejected/unsupported, use the plain layout and omit brightness/border settings; never loop rebuilds. Use the same complete view model/styles for native and browser mirror. No SDK font-size/alignment API is assumed.
+
+Use three text regions as the implementation target. Each contains one short line in its normal state, with explicit layout variants for long amounts or names. Keep native text left aligned unless the installed SDK proves alignment support. Do not simulate bigger font sizes in browser CSS and claim the native lens matches. Never render full wallet addresses.
 
 **Monochrome palette:** author preview assets in white/gray on black; optics present green light. Use bright text for essentials and dimmer strokes or text only where verified. Black is absence of light, not an opaque privacy panel. Never rely on red versus green to communicate a warning. Preview green is illustrative, not a calibrated hardware color.
 
 ## 3. Visual storyboard
 
-Each table is a wireframe of the three regions from top to bottom (not a screenshot). The coordinate mapping in §2 is normative for the first prototype. Bracketed labels in this document describe positions; do not render them. Examples assume a 0.5 GRAM request to @alex.
+Each table is a wireframe of the three regions from top to bottom (not a screenshot). The compact v1.1 coordinate mapping in §2 is the implementation target; native acceptance remains pending. Bracketed labels in this document describe positions; do not render them. Examples assume a 0.5 GRAM request to @alex.
 
 ### IDLE — Ready to charge
 
@@ -44,7 +51,7 @@ Each table is a wireframe of the three regions from top to bottom (not a screens
 | **Tap to charge** |
 | Today: 2 sales · 1 GRAM |
 
-Keep branding modest. The daily total is authoritative, not calculated from stale client history. In live testnet replace `MOCK` with `TESTNET`; unknown mode must not be presented as live.
+Give Till a compact terminal wordmark, e.g. `[TILL]`, with mode visible; emphasize the action through native primary brightness/placement, not invented larger fonts. Keep branding minimal. The daily total is authoritative, not calculated from stale client history. In live testnet replace `MOCK` with `TESTNET`; unknown mode must not be presented as live.
 
 ### LISTENING — Voice capture
 
@@ -53,7 +60,7 @@ Keep branding modest. The daily total is authoritative, not calculated from stal
 | **“half a gram to Alex…”** |
 | Tap to stop |
 
-Show the latest readable partial transcript (bounded, sanitized). If using the explicit text simulation, label it `Sim voice · MOCK`; never show a microphone-active indicator when no microphone is capturing. On stop, use `Processing…` until final transcript and proposal arrive.
+Use a static lightweight listening mark; live mic activity requires actual native capture, whereas simulated speech explicitly says `Sim voice` without a mic-active claim. Show the latest readable partial transcript (bounded, sanitized). If using the explicit text simulation, label it `Sim voice · MOCK`; never show a microphone-active indicator when no microphone is capturing. On stop, use `Processing…` until final transcript and proposal arrive.
 
 ### CONFIRM — The decisive moment
 
@@ -62,7 +69,7 @@ Show the latest readable partial transcript (bounded, sanitized). If using the e
 | **0.5 GRAM → @alex** |
 | Tap to send |
 
-No order or payment request exists until explicit confirmation. The full exact amount must be visible, never rounded or ellipsized. If amount plus username cannot fit, use a documented alternate layout with the amount and customer on separate lines and mode/action in the footer. If the complete customer identity cannot be rendered unambiguously, ask for correction in companion instead of silently shortening identity on a confirmable screen.
+Frame the exact amount/customer in the subtle outlined primary card; keep the deliberate `Tap to send` action outside the card in the footer. Do not substitute a CSS-only card for native rendering. No order or payment request exists until explicit confirmation. The full exact amount must be visible, never rounded or ellipsized. If amount plus username cannot fit, use a documented alternate layout with the amount and customer on separate lines and mode/action in the footer. If the complete customer identity cannot be rendered unambiguously, ask for correction in companion instead of silently shortening identity on a confirmable screen.
 
 ### WAITING — Invoice issued
 
@@ -71,7 +78,7 @@ No order or payment request exists until explicit confirmation. The full exact a
 | **0.5 GRAM · @alex** |
 | 09:49 left · …BX8YZ6 |
 
-Compute countdown from backend expiry and server time; clamp at zero and never extend the order locally. Full order code remains in the backend/companion. If multiple open orders exist, show count where room permits or via a separate navigation view; retain selected order identity, not list index. Never present an expired invoice as payable.
+A lightweight text countdown bar (8 cells, e.g. `[######--]`) may share footer space when exact identity/countdown still fit. Derive its bucket only from backend created_at/expires_at and server-adjusted time; omit it if timestamps are invalid or the text needs space. No independent timer or page/image redraw per tick. Compute countdown from backend expiry and server time; clamp at zero and never extend the order locally. Full order code remains in the backend/companion. If multiple open orders exist, show count where room permits or via a separate navigation view; retain selected order identity, not list index. Never present an expired invoice as payable.
 
 ### PROBLEM — Underpaid
 
@@ -80,7 +87,7 @@ Compute countdown from backend expiry and server time; clamp at zero and never e
 | **0.2 GRAM remaining** |
 | @alex · 0.3 / 0.5 paid |
 
-The critical number is the remaining amount. If the backend has not confirmed that the remainder request was sent, do not claim it was. Keep the order payable only while authoritative status permits. Prefer this view when the selected order is underpaid, including after reconnect. If this competes with another active problem, make selection deterministic and preserve the user's ability to navigate.
+The critical number is the remaining amount. An optional 8-cell paid-progress bar derives floor(received_nano*8/requested_nano), clamped to 0..8, with integer/BigInt arithmetic. It is decorative: never replace exact remaining/paid/requested values or imply settlement. Omit it when critical content uses the line budget. If the backend has not confirmed that the remainder request was sent, do not claim it was. Keep the order payable only while authoritative status permits. Prefer this view when the selected order is underpaid, including after reconnect. If this competes with another active problem, make selection deterministic and preserve the user's ability to navigate.
 
 ### PAID — Settlement confirmation
 
@@ -89,7 +96,7 @@ The critical number is the remaining amount. If the backend has not confirmed th
 | **0.5 GRAM · @alex** |
 | Sale complete |
 
-Use the checkmark only after authoritative settlement; ASCII `PAID` is the fallback. Display for the documented four-second interval, then return to the relevant active order or IDLE. Overpayment variant: footer `Extra 0.1 GRAM` (exact, not rounded). Never double-count receipts or replay confirmation indefinitely after reconnect.
+Use a prominent ASCII success stamp such as `[OK] PAID` as the default icon treatment. Optional Unicode checkmark/image support needs explicit installed-SDK/glyph validation; never assume it. Use the checkmark only after authoritative settlement; ASCII `PAID` is the fallback. Display for the documented four-second interval, then return to the relevant active order or IDLE. Overpayment variant: footer `Extra 0.1 GRAM` (exact, not rounded). Never double-count receipts or replay confirmation indefinitely after reconnect.
 
 ### PROBLEM — Late / unmatched / expired
 
@@ -126,12 +133,14 @@ The contextual action menu (today's total, cancel, back) is a separate gated fea
 
 | Event | Proposed behavior | Native-safe implementation / fallback |
 |---|---|---|
-| Start listening | Immediate visible `Listening` status | Static text first; optional slow pulse only if proven safe and not mistaken for live audio |
+| Start listening | Static listening mark and explicit live/sim label | No pulse/flashing/continuous timer in this release |
 | Partial transcript | Replace only the changing text | Coalesce updates (initial target ≤2/s), no animation or full-page redraw per token |
-| Countdown | Update changed whole seconds only | At most 1/s while active; omit progress bar until validated |
-| Underpayment | Replace WAITING with clear shortage message | Immediate text update, no flashing; optional static progress indicator if proven |
-| Settlement | One-step checkmark reveal, then stable PAID for 4s | Single state update; no mandatory image sequence or animation |
+| Countdown | Update changed whole seconds and changed 8-cell bucket only | At most 1/s; text-only bar in available space; static countdown fallback |
+| Underpayment | Immediate exact shortage + optional text progress bucket | No animation or extra tick; update only on authoritative received amount change |
+| Settlement | Immediate authoritative PAID/icon/amount; optional one-step accent reveal after 150ms | Off by default pending native validation; at most one additional text update, never hide/delay PAID or extend 4s |
 | Reconnect | OFFLINE → authoritative snapshot | Restore state without replaying stale success animations |
+
+Any optional 150ms accent reveal belongs to the shared presentation model, is non-financial and disabled by default. Cancel it on superseding state, disconnect, exit/disposal and reconnect hydration; reduced-motion selects the stable final state. Do not replay it for an already-paid snapshot. No delayed confirmation or settlement. A native style rebuild or effect must preserve latest-state-wins, last-success bookkeeping and the delivered-proposal confirmation guard from M5A.
 
 Do not use 60fps animation, scrolling marquees, full-screen flashes, CSS transforms on the lens, or repeated heavy image uploads. No motion is required for correctness. If an optional effect flickers, delays input, consumes excessive bridge calls, or is unsupported, ship the static variant. In browser preview, honor reduced-motion preference and identify any preview-only styling.
 
@@ -170,6 +179,6 @@ Manual test environment already verified by Johaan: macOS, Node 22.23.4, native 
 
 ## 8. T3 implementation handoff
 
-**Milestone 5A: Lens polish.** Codex manager verifies a clean approved base (M4 SHA above or approved descendant after review fixes), maps owned paths and reconciles this spec with the current repository. Do not modify the exact SHA being reviewed by Fable. Verify actual Antigravity provider and `gemini-4-neon` model and launch one editing worker in a distinct worktree bound to the verified base. Worker owns `g2-app/` renderer, view-model, visual tests and preview; manager owns documentation reconciliation and integration. Implement static three-region screens first; add only validated optional effects. No backend edits, new SDK assumptions, credential access, Fable calls, pushes, merges into main or deployment. If underlying behavior needs modification, stop and report it.
+**Milestone 5B: Visual polish and bounded optional motion.** Codex manages design/docs/integration; one `antigravity / gemini-4-argon` worker owns `g2-app/` and frontend tests in a T3-created isolated worktree from a committed handoff descended from clean M5A SHA above. No backend/contracts/dependency/manifest changes without explicit approval; no Fable/substitution/additional agents/push/main merge/deploy/credentials/paid APIs/system installs. Read [M5A results](25-milestone-5a-results.md) and the M5B ownership handoff before editing.
 
-Manager integrates accepted worker SHA on a separate milestone branch, runs regression/build/package checks on exact integration SHA, and gives Johaan Mac sync and visual smoke-test instructions. Native visual verification is pending until the Mac run; mocked tests are not native evidence. Return actual provider/model, thread link, worker worktree/branch/SHA, integration SHA, test results and remaining gates.
+Implement static compact layout, native-supported hierarchy/card and shared-model text progress first. Preserve all M5A race fixes, exact financial data and existing payment/voice/input behavior. No unverified gesture or microphone activation. Build only SDK-declared/validated effects with deterministic static fallbacks; all new native visuals remain pending Mac smoke tests. If validation cannot justify an effect, ship the static variant and report the limitation. Return actual provider/model, thread/worktree/base/source commit, tests, capability evidence and pending native checks. Manager integrates accepted changes, reconciles exact final styles/timings/fallbacks and runs final-SHA regressions/typecheck/build/package.
