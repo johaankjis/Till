@@ -21,7 +21,8 @@ import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransp
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
 import {
   createTillG2Controller,
-  DEFAULT_BLE_RENDER_DEBOUNCE_MS,
+  DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
+  DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
   waitForRealEvenBridge,
   type TillG2Controller,
 } from './sdk-bridge'
@@ -69,7 +70,9 @@ async function bootstrap(): Promise<void> {
   const detailVoiceMode = byId<HTMLDivElement>('detail-voice-mode')
 
   const previewLensCard = byId<HTMLElement>('preview-lens-card')
-  const simLensText = byId<HTMLPreElement>('sim-lens-text')
+  const simLensStatus = byId<HTMLPreElement>('sim-lens-status')
+  const simLensPrimary = byId<HTMLPreElement>('sim-lens-primary')
+  const simLensFooter = byId<HTMLPreElement>('sim-lens-footer')
   const simMeta = byId<HTMLDivElement>('sim-meta')
   const btnTap = byId<HTMLButtonElement>('btn-tap')
   const btnScrollUp = byId<HTMLButtonElement>('btn-scroll-up')
@@ -97,7 +100,10 @@ async function bootstrap(): Promise<void> {
   const stateSummary = byId<HTMLDivElement>('state-summary')
   const nativeVoiceStatus = byId<HTMLDivElement>('native-voice-status')
   const voiceMetricsBox = byId<HTMLDivElement>('voice-metrics-box')
-  const companionLensMirror = byId<HTMLDivElement>('companion-lens-mirror')
+  const companionLensMeta = byId<HTMLDivElement>('companion-lens-meta')
+  const companionLensStatus = byId<HTMLPreElement>('companion-lens-status')
+  const companionLensPrimary = byId<HTMLPreElement>('companion-lens-primary')
+  const companionLensFooter = byId<HTMLPreElement>('companion-lens-footer')
   const btnDiscardDraft = byId<HTMLButtonElement>('btn-discard-draft')
   const btnRetryConfirm = byId<HTMLButtonElement>('btn-retry-confirm')
   const btnRestoreProblems = byId<HTMLButtonElement>('btn-restore-problems')
@@ -191,7 +197,7 @@ async function bootstrap(): Promise<void> {
     sendBinaryAudio: pcm => wsClient.sendBinaryAudio(pcm),
     initialInputMode: 'hardcoded_m2',
     onChange: state => {
-      void g2Controller?.render(state.lensText)
+      void g2Controller?.render(state.lensView)
       renderUi(state)
     },
   })
@@ -432,18 +438,36 @@ async function bootstrap(): Promise<void> {
       setVisible(voiceMetricsBox, false)
     }
 
-    companionLensMirror.textContent = `Lens mirror (ASCII, 3-line target):\n${state.lensText}`
+    const blockedSuffix = state.lensView.confirmationBlocked
+      ? ` | CONFIRM BLOCKED: ${state.lensView.confirmationBlockedReason ?? 'identity unreadable'}`
+      : ''
+    companionLensMeta.textContent =
+      `Companion Lens Mirror (Illustrative 576x288 3-Region View-Model | variant: ${state.lensView.layoutVariant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
+    companionLensStatus.textContent = state.lensView.regions.status
+    companionLensPrimary.textContent = state.lensView.regions.primary
+    companionLensFooter.textContent = state.lensView.regions.footer
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
     setVisible(
       btnDiscardDraft,
       state.voice !== null || state.draft !== null || state.prepareInFlight,
     )
-    setVisible(btnRetryConfirm, state.screen === 'CONFIRM' && state.draft !== null && state.confirmTimedOut)
+    setVisible(
+      btnRetryConfirm,
+      state.screen === 'CONFIRM' &&
+        state.draft !== null &&
+        state.confirmTimedOut &&
+        !state.lensView.confirmationBlocked,
+    )
     setVisible(btnRestoreProblems, state.dismissedProblemKeys.size > 0)
 
     if (config.previewMode && mockTransport) {
-      simMeta.textContent = `SDK calls: ${mockTransport.calls.length} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+      const renderStats = g2Controller?.getRenderStats()
+      const statsNote = renderStats
+        ? ` | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders})`
+        : ''
+      simMeta.textContent =
+        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
       const controlsDisabled = state.exited
       btnTap.disabled = controlsDisabled
       btnScrollUp.disabled = controlsDisabled
@@ -587,8 +611,10 @@ async function bootstrap(): Promise<void> {
     setVisible(demoPanel, true)
 
     mockTransport = installMockNativeTransport(window as unknown as Record<string, unknown>, {
-      onRenderText: content => {
-        simLensText.textContent = content
+      onRenderRegions: regions => {
+        simLensStatus.textContent = regions.status
+        simLensPrimary.textContent = regions.primary
+        simLensFooter.textContent = regions.footer
       },
       onShutDownRequested: exitMode => {
         showSimulatedExitBanner(exitMode)
@@ -598,6 +624,8 @@ async function bootstrap(): Promise<void> {
     const bridge = await waitForEvenAppBridge()
     g2Controller = createTillG2Controller(bridge, flow, {
       renderDebounceMs: 0,
+      transcriptMinIntervalMs: DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
+      countdownMinIntervalMs: DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
       allowNativeAudioHooks: false,
       onExit: () => {
         wsClient.disconnect()
@@ -633,7 +661,9 @@ async function bootstrap(): Promise<void> {
       modeBanner.appendChild(linkWrap)
     } else {
       g2Controller = createTillG2Controller(acquisition.bridge, flow, {
-        renderDebounceMs: DEFAULT_BLE_RENDER_DEBOUNCE_MS,
+        renderDebounceMs: 0,
+        transcriptMinIntervalMs: DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
+        countdownMinIntervalMs: DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
         onExit: () => {
           wsClient.disconnect()
         },

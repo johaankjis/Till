@@ -10,6 +10,7 @@
  */
 
 import { EventSourceType, OsEventTypeList } from '@evenrealities/even_hub_sdk'
+import type { LensRegionContent } from './lens-view-model'
 
 export const MOCK_TRANSPORT_LABEL =
   'BROWSER SDK SIMULATION (Mock Native Transport — NOT physical Even G2 hardware or native simulator)'
@@ -23,11 +24,29 @@ export interface RecordedSdkWireCall {
   }
 }
 
+export interface MockTextContainerState {
+  containerID: number
+  containerName: string
+  content: string
+  isEventCapture: number
+}
+
 export interface MockNativeTransportListeners {
-  onRenderText?: (content: string, method: 'createStartUpPageContainer' | 'textContainerUpgrade') => void
+  onRenderText?: (
+    content: string,
+    method: 'createStartUpPageContainer' | 'textContainerUpgrade',
+  ) => void
+  onRenderRegions?: (
+    regions: LensRegionContent,
+    method: 'createStartUpPageContainer' | 'textContainerUpgrade',
+  ) => void
   onShutDownRequested?: (exitMode: number) => void
   onAudioControl?: (isOpen: boolean, source: string) => void
 }
+
+export type MockUpgradeHandler = (
+  data: Record<string, unknown>,
+) => boolean | Promise<boolean>
 
 export interface MockNativeTransport {
   readonly isMockTransport: true
@@ -35,7 +54,11 @@ export interface MockNativeTransport {
   readonly calls: RecordedSdkWireCall[]
   startupReturnCode: number
   audioControlReturnValue: boolean
+  /** Optional hook to simulate delayed, rejected, or `false`-returning `textContainerUpgrade` responses. */
+  upgradeHandler: MockUpgradeHandler | null
   lastRenderedText: string
+  lastRenderedRegions: LensRegionContent
+  readonly containers: ReadonlyMap<number, MockTextContainerState>
   lastShutDownExitMode: number | null
   lastAudioControlOpen: boolean | null
   lastAudioControlSource: string | null
@@ -51,6 +74,10 @@ export interface MockNativeTransport {
   reset(): void
 }
 
+function emptyRegions(): LensRegionContent {
+  return { status: '', primary: '', footer: '' }
+}
+
 /**
  * Installs a mock `flutter_inappwebview` transport on the provided window object.
  * Intended strictly for `?preview=1` browser simulation and offline unit tests.
@@ -60,6 +87,35 @@ export function installMockNativeTransport(
   listeners?: MockNativeTransportListeners,
 ): MockNativeTransport {
   const calls: RecordedSdkWireCall[] = []
+  const containers = new Map<number, MockTextContainerState>()
+  let containerOrder: number[] = []
+  let captureContainer: { containerID: number; containerName: string } = {
+    containerID: 1,
+    containerName: 'main',
+  }
+
+  const syncDerivedRenderState = (): void => {
+    const orderedContents = containerOrder
+      .map(id => containers.get(id)?.content ?? '')
+      .filter(text => text.length > 0)
+    transport.lastRenderedText = orderedContents.join('\n')
+
+    const regions = { status: '', primary: '', footer: '' }
+    for (const container of containers.values()) {
+      if (container.containerName === 'status' || container.containerID === 1) {
+        if (containers.size > 1 || container.containerName === 'status') {
+          regions.status = container.content
+        } else {
+          regions.primary = container.content
+        }
+      } else if (container.containerName === 'primary' || container.containerID === 2) {
+        regions.primary = container.content
+      } else if (container.containerName === 'footer' || container.containerID === 3) {
+        regions.footer = container.content
+      }
+    }
+    transport.lastRenderedRegions = regions
+  }
 
   const transport: MockNativeTransport = {
     isMockTransport: true,
@@ -67,7 +123,10 @@ export function installMockNativeTransport(
     calls,
     startupReturnCode: 0,
     audioControlReturnValue: true,
+    upgradeHandler: null,
     lastRenderedText: '',
+    lastRenderedRegions: emptyRegions(),
+    containers,
     lastShutDownExitMode: null,
     lastAudioControlOpen: null,
     lastAudioControlSource: null,
@@ -93,16 +152,16 @@ export function installMockNativeTransport(
 
     emitScrollUp() {
       transport.pushEvenHubEvent('textEvent', {
-        containerID: 1,
-        containerName: 'main',
+        containerID: captureContainer.containerID,
+        containerName: captureContainer.containerName,
         eventType: OsEventTypeList.SCROLL_TOP_EVENT,
       })
     },
 
     emitScrollDown() {
       transport.pushEvenHubEvent('textEvent', {
-        containerID: 1,
-        containerName: 'main',
+        containerID: captureContainer.containerID,
+        containerName: captureContainer.containerName,
         eventType: OsEventTypeList.SCROLL_BOTTOM_EVENT,
       })
     },
@@ -148,9 +207,14 @@ export function installMockNativeTransport(
 
     reset() {
       calls.length = 0
+      containers.clear()
+      containerOrder = []
+      captureContainer = { containerID: 1, containerName: 'main' }
       transport.startupReturnCode = 0
       transport.audioControlReturnValue = true
+      transport.upgradeHandler = null
       transport.lastRenderedText = ''
+      transport.lastRenderedRegions = emptyRegions()
       transport.lastShutDownExitMode = null
       transport.lastAudioControlOpen = null
       transport.lastAudioControlSource = null
@@ -163,17 +227,81 @@ export function installMockNativeTransport(
       calls.push({ handlerName, envelope })
 
       if (envelope.method === 'createStartUpPageContainer') {
-        const textObjects = envelope.data?.textObject as Array<{ content?: string }> | undefined
-        const content = textObjects?.[0]?.content ?? ''
-        transport.lastRenderedText = content
-        listeners?.onRenderText?.(content, 'createStartUpPageContainer')
+        if (transport.startupReturnCode === 0) {
+          containers.clear()
+          containerOrder = []
+          const textObjects =
+            (envelope.data?.textObject as Array<{
+              containerID?: number
+              containerName?: string
+              content?: string
+              isEventCapture?: number
+            }>) ?? []
+          let foundCapture: { containerID: number; containerName: string } | null = null
+          for (let idx = 0; idx < textObjects.length; idx += 1) {
+            const item = textObjects[idx]
+            const containerID = Number(item.containerID ?? idx + 1)
+            const containerName = String(item.containerName ?? `text_${containerID}`)
+            const content = String(item.content ?? '')
+            const isEventCapture = Number(item.isEventCapture ?? 0)
+            containers.set(containerID, {
+              containerID,
+              containerName,
+              content,
+              isEventCapture,
+            })
+            containerOrder.push(containerID)
+            if (isEventCapture === 1 && !foundCapture) {
+              foundCapture = { containerID, containerName }
+            }
+          }
+          if (foundCapture) {
+            captureContainer = foundCapture
+          } else if (containerOrder.length > 0) {
+            const first = containers.get(containerOrder[0])!
+            captureContainer = {
+              containerID: first.containerID,
+              containerName: first.containerName,
+            }
+          }
+          syncDerivedRenderState()
+          listeners?.onRenderText?.(transport.lastRenderedText, 'createStartUpPageContainer')
+          listeners?.onRenderRegions?.(
+            { ...transport.lastRenderedRegions },
+            'createStartUpPageContainer',
+          )
+        }
         return transport.startupReturnCode
       }
 
       if (envelope.method === 'textContainerUpgrade') {
-        const content = String(envelope.data?.content ?? '')
-        transport.lastRenderedText = content
-        listeners?.onRenderText?.(content, 'textContainerUpgrade')
+        const data = envelope.data ?? {}
+        if (transport.upgradeHandler) {
+          const ok = await transport.upgradeHandler(data)
+          if (ok !== true) {
+            return false
+          }
+        }
+        const containerID = Number(data.containerID ?? containerOrder[0] ?? 1)
+        const containerName = String(
+          data.containerName ?? containers.get(containerID)?.containerName ?? 'main',
+        )
+        const content = String(data.content ?? '')
+        const existing = containers.get(containerID)
+        if (existing) {
+          existing.content = content
+        } else {
+          containers.set(containerID, {
+            containerID,
+            containerName,
+            content,
+            isEventCapture: containerID === captureContainer.containerID ? 1 : 0,
+          })
+          containerOrder.push(containerID)
+        }
+        syncDerivedRenderState()
+        listeners?.onRenderText?.(transport.lastRenderedText, 'textContainerUpgrade')
+        listeners?.onRenderRegions?.({ ...transport.lastRenderedRegions }, 'textContainerUpgrade')
         return true
       }
 

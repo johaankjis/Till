@@ -249,6 +249,7 @@ export interface ResolvedProblem {
   displayRef: string | null
   customer: string | null
   amountNano: string | null
+  receivedNano: string | null
   remainingNano: string | null
   message: string | null
   observedAt: string | null

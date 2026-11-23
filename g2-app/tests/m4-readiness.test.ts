@@ -400,7 +400,7 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
     assertLensReadable(store.getState().lensText)
   })
 
-  it('keeps lens screens pure ASCII, <=3 lines, <=28 chars, with distinct payment/voice tags', () => {
+  it('keeps lens screens pure ASCII, bounded per region, with distinct payment/voice tags', () => {
     const clock = new FakeClock()
     const store = new TillFlowStore({
       sendCommand: () => true,
@@ -429,7 +429,7 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
     // Mock mode IDLE + M2 default CONFIRM
     store.applySnapshot(makeSnapshot({ simulation: true, mode: 'mock' }), true)
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensText).toContain('[MOCK]')
+    expect(store.getState().lensView.regions.status).toBe('Till | MOCK')
 
     store.handleConfirmDraft({
       type: 'confirm',
@@ -439,17 +439,17 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
       asset: 'GRAM',
     })
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensText).toContain('Pay:MOCK')
-    expect(store.getState().lensText).toContain('M2 default')
+    expect(store.getState().lensView.regions.status).toBe('Confirm | MOCK')
+    expect(store.getState().lensView.regions.footer).toBe('Tap to send')
 
-    // Testnet-demo mode IDLE + Voice:SIM CONFIRM
+    // Testnet-demo mode IDLE + Sim voice CONFIRM
     store.discardDraft()
     store.applySnapshot(
       makeSnapshot({ simulation: false, mode: 'testnet-demo', network: 'ton-testnet' }),
       false,
     )
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensText).toContain('[TESTNET]')
+    expect(store.getState().lensView.regions.status).toBe('Till | TESTNET')
 
     store.setInputMode('voice_simulation')
     store.handleTap()
@@ -465,17 +465,17 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
       asset: 'GRAM',
     })
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensText).toContain('Pay:TESTNET')
-    expect(store.getState().lensText).toContain('Voice:SIM')
+    expect(store.getState().lensView.regions.status).toBe('Confirm | TESTNET')
+    expect(store.getState().lensView.regions.footer).toContain('Sim voice')
 
-    // Stale offline screen preserves GRAM unit
+    // Stale offline screen preserves GRAM unit (footer holds Reconnecting + Stale line)
     store.discardDraft()
     store.handleDisconnected('Connection lost (1006)', {
       closeCode: 1006,
       attempt: 2,
       retryInMs: 2000,
     })
-    assertLensReadable(store.getState().lensText)
+    assertLensReadable(store.getState().lensText, 4)
     expect(store.getState().lensText).toContain('GRAM')
     expect(store.getState().reconnectAttempt).toBe(2)
     expect(store.getState().reconnectDelayMs).toBe(2000)

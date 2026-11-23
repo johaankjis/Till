@@ -144,27 +144,69 @@
         background: var(--lens-bg);
         border: 2px solid #204a29;
         border-radius: 6px;
-        padding: 18px 20px;
-        min-height: 144px;
+        padding: 12px 14px 14px;
         display: flex;
         flex-direction: column;
-        justify-content: center;
+        gap: 8px;
       }
       .lens-caption {
         font-size: 11px;
         color: #6ab57a;
-        margin-bottom: 8px;
         text-transform: uppercase;
         letter-spacing: 0.05em;
       }
-      .lens-text {
+      /* Proportional 576x288 browser mirror (illustrative styling only; NOT calibrated optical or LVGL parity). */
+      .lens-canvas {
+        position: relative;
+        width: 100%;
+        max-width: 576px;
+        aspect-ratio: 576 / 288;
+        background: #020602;
+        border: 1px solid #1d4425;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .lens-region {
+        position: absolute;
+        left: 4.1667%;
+        width: 91.6667%;
         margin: 0;
+        padding: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 20px;
-        line-height: 1.45;
         color: var(--lens-fg);
         white-space: pre-wrap;
         word-break: break-word;
+        overflow: hidden;
+        border: 1px dashed rgba(89, 255, 122, 0.14);
+      }
+      .lens-region-status {
+        top: 8.3333%;
+        height: 13.8889%;
+        font-size: clamp(11px, 2.2vw, 15px);
+        line-height: 1.25;
+        color: #7ee392;
+      }
+      .lens-region-primary {
+        top: 32.6389%;
+        height: 22.2222%;
+        font-size: clamp(14px, 3vw, 20px);
+        line-height: 1.28;
+        font-weight: 600;
+        color: var(--lens-fg);
+      }
+      .lens-region-footer {
+        top: 67.3611%;
+        height: 20.8333%;
+        font-size: clamp(11px, 2.2vw, 15px);
+        line-height: 1.28;
+        color: #7ee392;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation: none !important;
+          transition: none !important;
+          scroll-behavior: auto !important;
+        }
       }
       .row {
         display: flex;
@@ -297,8 +339,14 @@
       <section id="preview-lens-card" class="card hidden">
         <h2>Simulated Lens &amp; SDK Input Controls (?preview=1)</h2>
         <div class="lens-frame">
-          <div class="lens-caption">Browser Mock Native Transport 576x288 Preview (Not Desktop Simulator / Not Physical G2 / Not LVGL)</div>
-          <pre id="sim-lens-text" class="lens-text"></pre>
+          <div class="lens-caption">
+            Illustrative Browser 576x288 3-Region Preview (Mock Native Transport — NOT Desktop Simulator, NOT Physical G2, NOT LVGL Font/Brightness Parity)
+          </div>
+          <div class="lens-canvas" role="img" aria-label="Illustrative 576 by 288 three-region lens preview">
+            <pre id="sim-lens-status" class="lens-region lens-region-status" data-container-id="1" data-region="status"></pre>
+            <pre id="sim-lens-primary" class="lens-region lens-region-primary" data-container-id="2" data-region="primary"></pre>
+            <pre id="sim-lens-footer" class="lens-region lens-region-footer" data-container-id="3" data-region="footer"></pre>
+          </div>
         </div>
         <div class="row">
           <button id="btn-tap" class="primary" type="button">Tap (CLICK_EVENT)</button>
@@ -394,7 +442,16 @@
         <div id="state-summary" class="mono pre-wrap"></div>
         <div id="native-voice-status" class="mono muted"></div>
         <div id="voice-metrics-box" class="list-item mono hidden"></div>
-        <div id="companion-lens-mirror" class="list-item mono pre-wrap"></div>
+        <div id="companion-lens-mirror" class="lens-frame">
+          <div id="companion-lens-meta" class="lens-caption">
+            Companion Lens Mirror (Illustrative 576x288 3-Region View-Model — NOT Calibrated Optical/LVGL Parity)
+          </div>
+          <div class="lens-canvas" role="img" aria-label="Companion illustrative 576 by 288 three-region lens mirror">
+            <pre id="companion-lens-status" class="lens-region lens-region-status" data-container-id="1" data-region="status"></pre>
+            <pre id="companion-lens-primary" class="lens-region lens-region-primary" data-container-id="2" data-region="primary"></pre>
+            <pre id="companion-lens-footer" class="lens-region lens-region-footer" data-container-id="3" data-region="footer"></pre>
+          </div>
+        </div>
         <div class="row">
           <button id="btn-discard-draft" class="hidden" type="button">Discard Voice / Draft</button>
           <button id="btn-retry-confirm" class="hidden" type="button">Retry Confirm (Same Draft ID)</button>

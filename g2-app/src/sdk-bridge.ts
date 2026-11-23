@@ -1,8 +1,19 @@
 /**
- * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for the Till M2/M3 charge flow.
+ * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for Till (Milestone 5A).
  *
  * Contract invariants:
- * - Single 576x288 text container (`containerID: 1`, `isEventCapture: 1`).
+ * - Static three-region 576x288 layout with stable container IDs:
+ *   - status  (`containerID: 1`, x24 y24  w528 h40, isEventCapture: 0)
+ *   - primary (`containerID: 2`, x24 y94  w528 h64, isEventCapture: 1)
+ *   - footer  (`containerID: 3`, x24 y194 w528 h60, isEventCapture: 0)
+ * - Exactly ONE event-capture container (`primary`), zero `menuObject`, zero unverified
+ *   `textColor`/`zOrderIndex`/font/image properties.
+ * - Serialized, latest-state-wins renderer with last-success bookkeeping:
+ *   - Updates committed region text ONLY after `textContainerUpgrade` resolves `true`.
+ *   - Only upgrades regions whose content actually changed.
+ *   - Bounded cadence for partial transcripts (<= 2 Hz / 500ms) and countdown ticks (<= 1 Hz / 1000ms),
+ *     while immediately flushing screen changes and important state transitions (shortage/PAID/CONFIRM/OFFLINE).
+ *   - Bounded retries on `false` or rejected upgrades; cancelled immediately on newer state or disposal.
  * - Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST, then calls
  *   `bridge.shutDownPageContainer(1)` (never cancels persisted orders).
  * - Verified native microphone path uses `bridge.audioControl(true, AudioInputSource.Glasses)`
@@ -25,11 +36,40 @@ import {
   type EvenHubEvent,
 } from '@evenrealities/even_hub_sdk'
 import type { TillFlowStore } from './flow-state'
-import { eventTypeOf, G2_DISPLAY_HEIGHT, G2_DISPLAY_WIDTH } from './probe'
+import {
+  LENS_CAPTURE_REGION,
+  LENS_REGIONS,
+  sanitizeLensRegionText,
+  type LensRegionContent,
+  type LensRegionRole,
+  type LensRegionSpec,
+  type LensViewModel,
+} from './lens-view-model'
+import { eventTypeOf } from './probe'
+import type { FrontendScreen } from './types'
+import type { TimerScheduler } from './ws-client'
 
-export const TILL_CONTAINER_ID = 1
-export const TILL_CONTAINER_NAME = 'main'
+const REGION_SPEC_BY_ROLE: Readonly<Record<LensRegionRole, LensRegionSpec>> = {
+  status: LENS_REGIONS[0],
+  primary: LENS_REGIONS[1],
+  footer: LENS_REGIONS[2],
+}
+
+export const TILL_STATUS_CONTAINER_ID = REGION_SPEC_BY_ROLE.status.containerID
+export const TILL_PRIMARY_CONTAINER_ID = REGION_SPEC_BY_ROLE.primary.containerID
+export const TILL_FOOTER_CONTAINER_ID = REGION_SPEC_BY_ROLE.footer.containerID
+export const TILL_CAPTURE_CONTAINER_ID = LENS_CAPTURE_REGION.containerID
+export const TILL_CAPTURE_CONTAINER_NAME = LENS_CAPTURE_REGION.containerName
+
+/** Backward-compatible aliases pointing at the active capture container. */
+export const TILL_CONTAINER_ID = TILL_CAPTURE_CONTAINER_ID
+export const TILL_CONTAINER_NAME = TILL_CAPTURE_CONTAINER_NAME
+
 export const DEFAULT_BLE_RENDER_DEBOUNCE_MS = 120
+export const DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS = 500
+export const DEFAULT_COUNTDOWN_MIN_INTERVAL_MS = 1000
+export const DEFAULT_RETRY_DELAY_MS = 150
+export const DEFAULT_MAX_RETRY_ATTEMPTS = 3
 export const DEFAULT_BRIDGE_WAIT_TIMEOUT_MS = 3000
 
 export type TillEvenBridge = Pick<
@@ -41,44 +81,129 @@ export type TillEvenBridge = Pick<
   | 'audioControl'
 >
 
+export interface TillRenderStats {
+  startupCalls: number
+  upgradeCalls: number
+  successfulUpgrades: number
+  failedUpgrades: number
+  skippedNoOpRenders: number
+  throttledRenders: number
+  retriesScheduled: number
+  inFlight: boolean
+}
+
 export interface TillG2Controller {
   readonly started: boolean
   readonly startupResult: StartUpPageCreateResult | null
   readonly lastRenderedText: string | null
+  readonly lastRenderedRegions: LensRegionContent | null
   readonly micOpen: boolean
   start(): Promise<StartUpPageCreateResult>
-  render(content: string): Promise<void>
+  render(content: LensViewModel | string): Promise<void>
+  flush(): Promise<void>
+  getRenderStats(): TillRenderStats
   dispose(): void
 }
 
 export interface TillG2ControllerOptions {
+  /** Optional generic debounce in ms (defaults to 0; replaced by region-diff + explicit cadence bounds). */
   renderDebounceMs?: number
+  /** Minimum interval in ms between partial-transcript primary upgrades (defaults to 500ms = <= 2 Hz). */
+  transcriptMinIntervalMs?: number
+  /** Minimum interval in ms between WAITING countdown footer-only upgrades (defaults to 1000ms = <= 1 Hz). */
+  countdownMinIntervalMs?: number
+  /** Delay in ms before retrying a failed (`false` or rejected) `textContainerUpgrade` (defaults to 150ms). */
+  retryDelayMs?: number
+  /** Maximum consecutive retry attempts for the same desired state (defaults to 3). */
+  maxRetryAttempts?: number
   onExit?: (reason: string) => void
   /**
    * When false (e.g. browser `?preview=1` mock transport), does not attach native mic capture hooks
    * so simulated preview cannot claim physical G2 microphone capture. Defaults to true.
    */
   allowNativeAudioHooks?: boolean
+  now?: () => number
+  scheduler?: TimerScheduler
 }
 
-export function buildTillStartupContainer(initialContent: string): CreateStartUpPageContainer {
-  const mainText = new TextContainerProperty({
-    xPosition: 0,
-    yPosition: 0,
-    width: G2_DISPLAY_WIDTH,
-    height: G2_DISPLAY_HEIGHT,
-    borderWidth: 0,
-    borderColor: 5,
-    paddingLength: 4,
-    containerID: TILL_CONTAINER_ID,
-    containerName: TILL_CONTAINER_NAME,
-    content: initialContent,
-    isEventCapture: 1,
+function joinRegions(regions: LensRegionContent): string {
+  return [regions.status, regions.primary, regions.footer]
+    .filter(text => text.length > 0)
+    .join('\n')
+}
+
+function regionsEqual(a: LensRegionContent | null, b: LensRegionContent | null): boolean {
+  if (!a || !b) return false
+  return a.status === b.status && a.primary === b.primary && a.footer === b.footer
+}
+
+function normalizeToRegions(initial: LensViewModel | LensRegionContent | string): LensRegionContent {
+  if (typeof initial === 'string') {
+    return {
+      status: '',
+      primary: sanitizeLensRegionText(initial),
+      footer: '',
+    }
+  }
+  if ('regions' in initial) {
+    return {
+      status: sanitizeLensRegionText(initial.regions.status),
+      primary: sanitizeLensRegionText(initial.regions.primary),
+      footer: sanitizeLensRegionText(initial.regions.footer),
+    }
+  }
+  return {
+    status: sanitizeLensRegionText(initial.status),
+    primary: sanitizeLensRegionText(initial.primary),
+    footer: sanitizeLensRegionText(initial.footer),
+  }
+}
+
+function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
+  if (typeof input !== 'string') {
+    const regions = normalizeToRegions(input)
+    return {
+      ...input,
+      regions,
+      combinedText: joinRegions(regions),
+    }
+  }
+  const regions = normalizeToRegions(input)
+  return {
+    screen: 'IDLE',
+    layoutVariant: 'idle-standard',
+    glyphMode: 'ascii',
+    regions,
+    combinedText: joinRegions(regions),
+    confirmationBlocked: false,
+    confirmationBlockedReason: null,
+    cadenceHint: 'immediate',
+  }
+}
+
+export function buildTillStartupContainer(
+  initial: LensViewModel | LensRegionContent | string,
+): CreateStartUpPageContainer {
+  const initialRegions = normalizeToRegions(initial)
+  const textObject = LENS_REGIONS.map(spec => {
+    return new TextContainerProperty({
+      xPosition: spec.xPosition,
+      yPosition: spec.yPosition,
+      width: spec.width,
+      height: spec.height,
+      borderWidth: 0,
+      borderColor: 0,
+      paddingLength: 0,
+      containerID: spec.containerID,
+      containerName: spec.containerName,
+      content: initialRegions[spec.role],
+      isEventCapture: spec.isEventCapture,
+    })
   })
 
   return new CreateStartUpPageContainer({
-    containerTotalNum: 1,
-    textObject: [mainText],
+    containerTotalNum: textObject.length,
+    textObject,
   })
 }
 
@@ -87,18 +212,73 @@ export function createTillG2Controller(
   flow: TillFlowStore,
   options?: TillG2ControllerOptions,
 ): TillG2Controller {
-  const debounceMs = options?.renderDebounceMs ?? 0
+  const debounceMs = Math.max(0, options?.renderDebounceMs ?? 0)
+  const transcriptMinIntervalMs = Math.max(
+    0,
+    options?.transcriptMinIntervalMs ?? DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
+  )
+  const countdownMinIntervalMs = Math.max(
+    0,
+    options?.countdownMinIntervalMs ?? DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
+  )
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS)
+  const maxRetryAttempts = Math.max(0, options?.maxRetryAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS)
   const allowNativeAudioHooks = options?.allowNativeAudioHooks ?? true
+  const now = options?.now ?? (() => Date.now())
+  const scheduler: TimerScheduler = options?.scheduler ?? {
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: handle => globalThis.clearTimeout(handle),
+  }
+
   let started = false
   let disposed = false
   let startupResult: StartUpPageCreateResult | null = null
   let unsubscribe: (() => void) | null = null
-  let lastRenderedText: string | null = null
-  let pendingText: string | null = null
-  let renderTimer: ReturnType<typeof setTimeout> | null = null
+
+  let committedRegions: LensRegionContent | null = null
+  let committedScreen: FrontendScreen | null = null
+  let desiredView: LensViewModel | null = null
+  let inFlight = false
+  let drainPromise: Promise<void> | null = null
+
+  let cadenceTimer: ReturnType<typeof setTimeout> | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryAttempts = 0
+  let lastTranscriptUpgradeAtMs = -Infinity
+  let lastCountdownUpgradeAtMs = -Infinity
+
   let micOpen = false
   let micSessionVoiceId: string | null = null
   let micOpenGeneration = 0
+
+  const stats = {
+    startupCalls: 0,
+    upgradeCalls: 0,
+    successfulUpgrades: 0,
+    failedUpgrades: 0,
+    skippedNoOpRenders: 0,
+    throttledRenders: 0,
+    retriesScheduled: 0,
+  }
+
+  const clearCadenceTimer = (): void => {
+    if (cadenceTimer !== null) {
+      scheduler.clearTimeout(cadenceTimer)
+      cadenceTimer = null
+    }
+  }
+
+  const clearRetryTimer = (): void => {
+    if (retryTimer !== null) {
+      scheduler.clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  }
+
+  const clearRenderTimers = (): void => {
+    clearCadenceTimer()
+    clearRetryTimer()
+  }
 
   const stopNativeMic = (): void => {
     micOpenGeneration += 1
@@ -149,35 +329,217 @@ export function createTillG2Controller(
       })
   }
 
-  const flushText = async (content: string): Promise<void> => {
+  const getChangedRegionKeys = (
+    target: LensRegionContent,
+    committed: LensRegionContent,
+  ): LensRegionRole[] =>
+    LENS_REGIONS.map(spec => spec.role).filter(role => target[role] !== committed[role])
+
+  const scheduleRetry = (): void => {
+    clearRetryTimer()
     if (disposed || !started) return
-    if (content === lastRenderedText) return
-    lastRenderedText = content
-    await bridge.textContainerUpgrade(
-      new TextContainerUpgrade({
-        containerID: TILL_CONTAINER_ID,
-        containerName: TILL_CONTAINER_NAME,
-        content,
-      }),
-    )
+    retryTimer = scheduler.setTimeout(() => {
+      retryTimer = null
+      if (disposed || !started || desiredView === null) return
+      void ensureDrain()
+    }, retryDelayMs)
   }
 
-  const render = async (content: string): Promise<void> => {
-    if (disposed || !started) return
-    if (debounceMs <= 0) {
-      await flushText(content)
+  const drainLoop = async (): Promise<void> => {
+    inFlight = true
+    try {
+      while (!disposed && started && desiredView !== null && committedRegions !== null) {
+        const targetView = desiredView
+        const targetRegions = targetView.regions
+        const diffKeys = getChangedRegionKeys(targetRegions, committedRegions)
+
+        if (diffKeys.length === 0) {
+          committedScreen = targetView.screen
+          retryAttempts = 0
+          if (desiredView === targetView) {
+            break
+          }
+          continue
+        }
+
+        const isPartialTranscriptOnly =
+          targetView.screen === 'LISTENING' &&
+          targetView.cadenceHint === 'transcript' &&
+          committedScreen === 'LISTENING' &&
+          diffKeys.length === 1 &&
+          diffKeys[0] === 'primary'
+
+        const isCountdownOnly =
+          targetView.screen === 'WAITING' &&
+          targetView.cadenceHint === 'countdown' &&
+          committedScreen === 'WAITING' &&
+          diffKeys.length === 1 &&
+          diffKeys[0] === 'footer'
+
+        if (isPartialTranscriptOnly) {
+          lastTranscriptUpgradeAtMs = now()
+        } else if (isCountdownOnly) {
+          lastCountdownUpgradeAtMs = now()
+        }
+
+        let failed = false
+        let superseded = false
+
+        for (const role of diffKeys) {
+          if (disposed || !started) return
+          if (desiredView !== targetView) {
+            superseded = true
+            break
+          }
+
+          const spec = REGION_SPEC_BY_ROLE[role]
+          const content = targetRegions[role]
+          stats.upgradeCalls += 1
+
+          let ok = false
+          try {
+            ok = await bridge.textContainerUpgrade(
+              new TextContainerUpgrade({
+                containerID: spec.containerID,
+                containerName: spec.containerName,
+                content,
+              }),
+            )
+          } catch {
+            ok = false
+          }
+
+          if (disposed || !started) return
+
+          if (ok === true) {
+            // Last-success bookkeeping: update committed region ONLY after confirmed success.
+            committedRegions = {
+              ...committedRegions,
+              [role]: content,
+            }
+            stats.successfulUpgrades += 1
+          } else {
+            stats.failedUpgrades += 1
+            failed = true
+            break
+          }
+        }
+
+        if (disposed || !started) return
+
+        // If a newer state arrived while awaiting the bridge, converge to it immediately without waiting for retry backoff.
+        if (superseded || desiredView !== targetView) {
+          retryAttempts = 0
+          continue
+        }
+
+        if (failed) {
+          if (retryAttempts < maxRetryAttempts) {
+            retryAttempts += 1
+            stats.retriesScheduled += 1
+            scheduleRetry()
+          }
+          break
+        }
+
+        // All changed regions succeeded for targetView.
+        committedScreen = targetView.screen
+        retryAttempts = 0
+        if (desiredView === targetView) {
+          break
+        }
+      }
+    } finally {
+      inFlight = false
+      drainPromise = null
+    }
+  }
+
+  const ensureDrain = (): Promise<void> => {
+    if (disposed || !started || desiredView === null) {
+      return Promise.resolve()
+    }
+    if (drainPromise !== null) {
+      return drainPromise
+    }
+    drainPromise = drainLoop()
+    return drainPromise
+  }
+
+  const scheduleCadenceDrain = (delayMs: number): void => {
+    if (cadenceTimer !== null || disposed || !started) return
+    cadenceTimer = scheduler.setTimeout(() => {
+      cadenceTimer = null
+      if (disposed || !started || desiredView === null) return
+      void ensureDrain()
+    }, delayMs)
+  }
+
+  const render = async (input: LensViewModel | string): Promise<void> => {
+    if (disposed || !started || committedRegions === null) return
+    const nextView = normalizeToViewModel(input)
+
+    const diffKeys = getChangedRegionKeys(nextView.regions, committedRegions)
+    if (diffKeys.length === 0 && !inFlight && retryTimer === null && cadenceTimer === null) {
+      committedScreen = nextView.screen
+      stats.skippedNoOpRenders += 1
       return
     }
-    pendingText = content
-    if (renderTimer !== null) return
-    renderTimer = globalThis.setTimeout(() => {
-      renderTimer = null
-      if (pendingText !== null) {
-        const next = pendingText
-        pendingText = null
-        void flushText(next)
+
+    const isPartialTranscriptOnly =
+      nextView.screen === 'LISTENING' &&
+      nextView.cadenceHint === 'transcript' &&
+      committedScreen === 'LISTENING' &&
+      diffKeys.length === 1 &&
+      diffKeys[0] === 'primary'
+
+    const isCountdownOnly =
+      nextView.screen === 'WAITING' &&
+      nextView.cadenceHint === 'countdown' &&
+      committedScreen === 'WAITING' &&
+      diffKeys.length === 1 &&
+      diffKeys[0] === 'footer'
+
+    desiredView = nextView
+    retryAttempts = 0
+
+    if (isPartialTranscriptOnly && transcriptMinIntervalMs > 0) {
+      const elapsed = now() - lastTranscriptUpgradeAtMs
+      if (elapsed < transcriptMinIntervalMs) {
+        stats.throttledRenders += 1
+        clearRetryTimer()
+        scheduleCadenceDrain(Math.max(1, transcriptMinIntervalMs - elapsed))
+        return
       }
-    }, debounceMs)
+    }
+
+    if (isCountdownOnly && countdownMinIntervalMs > 0) {
+      const elapsed = now() - lastCountdownUpgradeAtMs
+      if (elapsed < countdownMinIntervalMs) {
+        stats.throttledRenders += 1
+        clearRetryTimer()
+        scheduleCadenceDrain(Math.max(1, countdownMinIntervalMs - elapsed))
+        return
+      }
+    }
+
+    if (debounceMs > 0 && (isPartialTranscriptOnly || isCountdownOnly)) {
+      stats.throttledRenders += 1
+      clearRetryTimer()
+      scheduleCadenceDrain(debounceMs)
+      return
+    }
+
+    // Immediate transition (screen change, status change, shortage/PAID/CONFIRM/OFFLINE, final transcript):
+    // cancel any pending cadence/retry timers and drain immediately.
+    clearRenderTimers()
+    await ensureDrain()
+  }
+
+  const flush = async (): Promise<void> => {
+    if (drainPromise !== null) {
+      await drainPromise
+    }
   }
 
   const handleEvent = (event: EvenHubEvent): void => {
@@ -221,11 +583,12 @@ export function createTillG2Controller(
     }
 
     // Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST,
-    // then routes to OS exit confirmation mode 1 (checked BEFORE CLICK_EVENT).
+    // cancels pending throttled/retry render timers, then routes to OS exit confirmation mode 1.
     if (
       sysType === OsEventTypeList.DOUBLE_CLICK_EVENT ||
       textType === OsEventTypeList.DOUBLE_CLICK_EVENT
     ) {
+      clearRenderTimers()
       flow.handleDoubleTapExit()
       stopNativeMic()
       void bridge.shutDownPageContainer(1)
@@ -270,28 +633,28 @@ export function createTillG2Controller(
   const dispose = (): void => {
     if (disposed) return
     disposed = true
+    clearRenderTimers()
+    desiredView = null
     stopNativeMic()
     if (allowNativeAudioHooks) {
       flow.attachNativeAudioHooks(null)
     }
-    if (renderTimer !== null) {
-      globalThis.clearTimeout(renderTimer)
-      renderTimer = null
-    }
-    pendingText = null
     unsubscribe?.()
     unsubscribe = null
   }
 
   const start = async (): Promise<StartUpPageCreateResult> => {
-    const initialContent = flow.getState().lensText
-    const result = await bridge.createStartUpPageContainer(
-      buildTillStartupContainer(initialContent),
-    )
+    const initialView = flow.getState().lensView
+    stats.startupCalls += 1
+    const result = await bridge.createStartUpPageContainer(buildTillStartupContainer(initialView))
     startupResult = result
+    if (disposed) {
+      return result
+    }
     if (result === StartUpPageCreateResult.success) {
       started = true
-      lastRenderedText = initialContent
+      committedRegions = { ...initialView.regions }
+      committedScreen = initialView.screen
       if (allowNativeAudioHooks) {
         flow.attachNativeAudioHooks({
           startCapture: startNativeMic,
@@ -299,6 +662,12 @@ export function createTillG2Controller(
         })
       }
       unsubscribe = bridge.onEvenHubEvent(handleEvent)
+
+      // Reconcile if flow state changed while createStartUpPageContainer was in flight.
+      const latestView = flow.getState().lensView
+      if (!regionsEqual(latestView.regions, committedRegions)) {
+        void render(latestView)
+      }
     }
     return result
   }
@@ -311,13 +680,23 @@ export function createTillG2Controller(
       return startupResult
     },
     get lastRenderedText() {
-      return lastRenderedText
+      return committedRegions ? joinRegions(committedRegions) : null
+    },
+    get lastRenderedRegions() {
+      return committedRegions ? { ...committedRegions } : null
     },
     get micOpen() {
       return micOpen
     },
     start,
     render,
+    flush,
+    getRenderStats(): TillRenderStats {
+      return {
+        ...stats,
+        inFlight,
+      }
+    },
     dispose,
   }
 }

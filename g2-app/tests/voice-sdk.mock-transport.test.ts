@@ -153,91 +153,96 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
         liveBackendConfigured: true,
       },
       onChange: state => {
-        void controller?.render(state.lensText)
+        void controller?.render(state.lensView)
       },
     })
 
     controller = bridgeModule.createTillG2Controller(bridge, flow, { renderDebounceMs: 0 })
-    const startResult = await controller.start()
-    expect(startResult).toBe(sdk.StartUpPageCreateResult.success)
+    try {
+      const startResult = await controller.start()
+      expect(startResult).toBe(sdk.StartUpPageCreateResult.success)
 
-    flow.applySnapshot(makeSnapshot({ simulation: false }), true)
-    await flushMicrotasks()
+      flow.applySnapshot(makeSnapshot({ simulation: false }), true)
+      await controller.flush()
 
-    // Tap 1: sends listen_start (simulation:false, no simulation_text); mic MUST NOT open yet!
-    transport.emitTap()
-    await flushMicrotasks()
-    expect(sent).toEqual([
-      {
-        type: 'listen_start',
+      // Tap 1: sends listen_start (simulation:false, no simulation_text); mic MUST NOT open yet!
+      transport.emitTap()
+      await controller.flush()
+      expect(sent).toEqual([
+        {
+          type: 'listen_start',
+          simulation: false,
+          audio_format: CANDIDATE_AUDIO_FORMAT,
+        },
+      ])
+      expect(getAudioControlCalls(transport)).toHaveLength(0)
+
+      // Audio frame before listening ACK MUST be ignored and MUST NOT trigger CLICK_EVENT
+      transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
+      expect(sentPcm).toHaveLength(0)
+      expect(sent).toHaveLength(1)
+
+      // Server ACKs live listening -> SDK opens AudioInputSource.Glasses
+      flow.handleVoiceListening({ type: 'listening', voice_id: 'v-native-1', simulation: false })
+      await flushMicrotasks()
+      await controller.flush()
+      expect(controller.micOpen).toBe(true)
+      expect(getAudioControlCalls(transport)).toEqual([{ isOpen: true, source: 'glasses' }])
+
+      // Glasses audioPcm forwards raw binary PCM and NEVER triggers CLICK_EVENT
+      const glassesFrame = makeSpeechPcm(3200, 4200)
+      transport.emitAudioFrame(glassesFrame, 'glasses')
+      expect(sentPcm).toHaveLength(1)
+      expect(sentPcm[0].byteLength).toBe(3200)
+      expect(sent).toHaveLength(1) // no spurious listen_stop from audioEvent
+
+      // Phone audioPcm MUST be ignored
+      transport.emitAudioFrame(makeSpeechPcm(3200, 5000), 'phone')
+      expect(sentPcm).toHaveLength(1)
+
+      // Long-press / release / menuItemClick MUST be ignored during listening
+      transport.emitLongPress()
+      transport.emitLongPressRelease()
+      transport.pushEvenHubEvent('menuItemClickEvent', { containerID: 1, itemIndex: 0 })
+      expect(sent).toHaveLength(1)
+      expect(controller.micOpen).toBe(true)
+
+      // Tap 2: stops mic FIRST via audioControl(false) and sends listen_stop
+      transport.emitTap()
+      await flushMicrotasks()
+      await controller.flush()
+      expect(controller.micOpen).toBe(false)
+      expect(getAudioControlCalls(transport)).toEqual([
+        { isOpen: true, source: 'glasses' },
+        { isOpen: false, source: 'glasses' },
+      ])
+      expect(sent[1]).toEqual({ type: 'listen_stop' })
+
+      // Late audio frame after stop is ignored
+      transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
+      expect(sentPcm).toHaveLength(1)
+
+      // Complete voice -> CONFIRM -> explicit M2 confirm
+      flow.handleVoiceProcessing({ type: 'processing', voice_id: 'v-native-1' })
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        draft_id: 'draft-live-1',
+        amount_nano: '12000000000',
+        asset: 'GRAM',
+        customer: 'alex',
+        alternatives: [],
+        voice_id: 'v-native-1',
         simulation: false,
-        audio_format: CANDIDATE_AUDIO_FORMAT,
-      },
-    ])
-    expect(getAudioControlCalls(transport)).toHaveLength(0)
+      })
+      await controller.flush()
+      expect(controller.lastRenderedRegions?.primary).toBe('12 GRAM -> @alex')
+      expect(controller.lastRenderedText).toContain('12 GRAM -> @alex')
 
-    // Audio frame before listening ACK MUST be ignored and MUST NOT trigger CLICK_EVENT
-    transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
-    expect(sentPcm).toHaveLength(0)
-    expect(sent).toHaveLength(1)
-
-    // Server ACKs live listening -> SDK opens AudioInputSource.Glasses
-    flow.handleVoiceListening({ type: 'listening', voice_id: 'v-native-1', simulation: false })
-    await flushMicrotasks()
-    expect(controller.micOpen).toBe(true)
-    expect(getAudioControlCalls(transport)).toEqual([{ isOpen: true, source: 'glasses' }])
-
-    // Glasses audioPcm forwards raw binary PCM and NEVER triggers CLICK_EVENT
-    const glassesFrame = makeSpeechPcm(3200, 4200)
-    transport.emitAudioFrame(glassesFrame, 'glasses')
-    expect(sentPcm).toHaveLength(1)
-    expect(sentPcm[0].byteLength).toBe(3200)
-    expect(sent).toHaveLength(1) // no spurious listen_stop from audioEvent
-
-    // Phone audioPcm MUST be ignored
-    transport.emitAudioFrame(makeSpeechPcm(3200, 5000), 'phone')
-    expect(sentPcm).toHaveLength(1)
-
-    // Long-press / release / menuItemClick MUST be ignored during listening
-    transport.emitLongPress()
-    transport.emitLongPressRelease()
-    transport.pushEvenHubEvent('menuItemClickEvent', { containerID: 1, itemIndex: 0 })
-    expect(sent).toHaveLength(1)
-    expect(controller.micOpen).toBe(true)
-
-    // Tap 2: stops mic FIRST via audioControl(false) and sends listen_stop
-    transport.emitTap()
-    await flushMicrotasks()
-    expect(controller.micOpen).toBe(false)
-    expect(getAudioControlCalls(transport)).toEqual([
-      { isOpen: true, source: 'glasses' },
-      { isOpen: false, source: 'glasses' },
-    ])
-    expect(sent[1]).toEqual({ type: 'listen_stop' })
-
-    // Late audio frame after stop is ignored
-    transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
-    expect(sentPcm).toHaveLength(1)
-
-    // Complete voice -> CONFIRM -> explicit M2 confirm
-    flow.handleVoiceProcessing({ type: 'processing', voice_id: 'v-native-1' })
-    flow.handleConfirmDraft({
-      type: 'confirm',
-      draft_id: 'draft-live-1',
-      amount_nano: '12000000000',
-      asset: 'GRAM',
-      customer: 'alex',
-      alternatives: [],
-      voice_id: 'v-native-1',
-      simulation: false,
-    })
-    await flushMicrotasks()
-    expect(controller.lastRenderedText).toContain('12 GRAM -> @alex')
-
-    transport.emitTap()
-    expect(sent[2]).toEqual({ type: 'confirm', draft_id: 'draft-live-1' })
-
-    controller.dispose()
+      transport.emitTap()
+      expect(sent[2]).toEqual({ type: 'confirm', draft_id: 'draft-live-1' })
+    } finally {
+      controller.dispose()
+    }
   })
 
   it('stops active recording and sends discard_draft BEFORE shutDownPageContainer(1) on root double-tap', async () => {
@@ -256,7 +261,7 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
         liveBackendConfigured: true,
       },
       onChange: state => {
-        void controller?.render(state.lensText)
+        void controller?.render(state.lensView)
       },
     })
 

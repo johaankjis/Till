@@ -190,6 +190,7 @@ describe('TillWsClient M3 voice protocol & binary audio framing', () => {
 
     const client = new TillWsClient({
       wsUrl: 'ws://127.0.0.1:8000/ws',
+      now: () => Date.parse('2026-11-22T12:00:00Z'),
       webSocketFactory: () => {
         const ws = new FakeWebSocket()
         sockets.push(ws)
@@ -377,7 +378,8 @@ describe('TillFlowStore M3 voice state machine', () => {
     flow.handleVoiceListening({ type: 'listening', voice_id: 'v-sim-1', simulation: true })
     expect(flow.getState().voice?.phase).toBe('listening')
     expect(flow.getState().voice?.voiceId).toBe('v-sim-1')
-    expect(flow.getState().lensText).toContain('Listening (SIM)...')
+    expect(flow.getState().lensView.regions.status).toContain('Sim voice')
+    expect(flow.getState().lensView.regions.primary).toBe('Sim voice ready')
 
     // Optional labelled simulated PCM frame now succeeds
     const simFrame = createSimulatedPcmFrame()
@@ -415,7 +417,7 @@ describe('TillFlowStore M3 voice state machine', () => {
     flow.handleVoiceProcessing({ type: 'processing', voice_id: 'v-sim-1' })
     expect(flow.getState().screen).toBe('LISTENING')
     expect(flow.getState().voice?.phase).toBe('processing')
-    expect(flow.getState().lensText).toContain('Parsing...')
+    expect(flow.getState().lensText).toContain('Processing...')
 
     flow.handleVoiceMetrics({
       type: 'voice_metrics',
@@ -442,7 +444,7 @@ describe('TillFlowStore M3 voice state machine', () => {
     expect(flow.getState().screen).toBe('CONFIRM')
     expect(flow.getState().voice).toBeNull()
     expect(flow.getState().lensText).toContain('12 GRAM -> @alex')
-    expect(flow.getState().lensText).toContain('Tap: send')
+    expect(flow.getState().lensText).toContain('Tap to send')
 
     // Reuses exact M2 explicit one-shot confirm + same-draft_id retry
     flow.handleTap()
@@ -572,7 +574,7 @@ describe('TillFlowStore M3 voice state machine', () => {
     expect(flow.getState().screen).toBe('PROBLEM')
     expect(flow.getState().voice).toBeNull()
     expect(flow.getState().lensText).toContain('Voice error')
-    expect(flow.getState().lensText).toContain('Tap: ok to repeat')
+    expect(flow.getState().lensText).toContain('Tap to dismiss')
 
     // Tap dismisses voice error back to IDLE
     flow.handleTap()

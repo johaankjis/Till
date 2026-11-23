@@ -111,83 +111,88 @@ describe('Till M2 flow over real Even Hub SDK 0.0.16 (offline mock transport)', 
         return true
       },
       onChange: state => {
-        void controller?.render(state.lensText)
+        void controller?.render(state.lensView)
       },
       now: () => Date.parse('2026-11-23T08:00:10Z'),
     })
 
     controller = bridgeModule.createTillG2Controller(bridge, flow, { renderDebounceMs: 0 })
-    const startResult = await controller.start()
-    expect(startResult).toBe(sdk.StartUpPageCreateResult.success)
+    try {
+      const startResult = await controller.start()
+      expect(startResult).toBe(sdk.StartUpPageCreateResult.success)
 
-    // Verify SDK page container validation and absence of menuObject / audioControl.
-    expect(
-      sdk.validateEvenHubPageContainer(bridgeModule.buildTillStartupContainer('Till check')),
-    ).toEqual({ valid: true })
-    expect(transport.calls.some(c => c.envelope.method === 'audioControl')).toBe(false)
-    expect(transport.calls[0].envelope.data?.menuObject).toBeUndefined()
+      // Verify SDK page container validation and absence of menuObject / audioControl.
+      expect(
+        sdk.validateEvenHubPageContainer(bridgeModule.buildTillStartupContainer('Till check')),
+      ).toEqual({ valid: true })
+      expect(transport.calls.some(c => c.envelope.method === 'audioControl')).toBe(false)
+      expect(transport.calls[0].envelope.data?.menuObject).toBeUndefined()
 
-    // Hydrate IDLE.
-    flow.applySnapshot(healthySnapshot(), true)
-    await Promise.resolve()
-    expect(transport.lastRenderedText).toContain('Tap to charge')
-    expect(transport.lastRenderedText.split('\n').length).toBeLessThanOrEqual(3)
+      // Hydrate IDLE.
+      flow.applySnapshot(healthySnapshot(), true)
+      await controller.flush()
+      expect(transport.lastRenderedRegions.primary).toBe('Tap to charge')
+      expect(transport.lastRenderedText).toContain('Tap to charge')
+      expect(transport.lastRenderedText.split('\n').length).toBeLessThanOrEqual(3)
 
-    // Real SDK protobuf zero-value CLICK_EVENT -> sends prepare_charge.
-    transport.emitTap()
-    await Promise.resolve()
-    expect(sent).toEqual([{ type: 'prepare_charge' }])
+      // Real SDK protobuf zero-value CLICK_EVENT -> sends prepare_charge.
+      transport.emitTap()
+      await controller.flush()
+      expect(sent).toEqual([{ type: 'prepare_charge' }])
 
-    // Server returns hardcoded M2 draft -> lens upgrades via textContainerUpgrade.
-    flow.handleConfirmDraft({
-      type: 'confirm',
-      draft_id: 'draft-sdk-1',
-      amount_nano: '500000000',
-      asset: 'GRAM',
-      customer: 'alex',
-      alternatives: [],
-    })
-    await Promise.resolve()
-    expect(transport.lastRenderedText).toContain('0.5 GRAM -> @alex')
-    expect(transport.lastRenderedText.split('\n').length).toBeLessThanOrEqual(3)
-    expect(new TextEncoder().encode(transport.lastRenderedText).byteLength).toBeLessThan(999)
+      // Server returns hardcoded M2 draft -> lens upgrades via textContainerUpgrade.
+      flow.handleConfirmDraft({
+        type: 'confirm',
+        draft_id: 'draft-sdk-1',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        customer: 'alex',
+        alternatives: [],
+      })
+      await controller.flush()
+      expect(transport.lastRenderedRegions.primary).toBe('0.5 GRAM -> @alex')
+      expect(transport.lastRenderedText).toContain('0.5 GRAM -> @alex')
+      expect(transport.lastRenderedText.split('\n').length).toBeLessThanOrEqual(3)
+      expect(new TextEncoder().encode(transport.lastRenderedText).byteLength).toBeLessThan(999)
 
-    // Confirm tap through real SDK -> sends confirm with draft_id.
-    transport.emitTap()
-    await Promise.resolve()
-    expect(sent).toEqual([
-      { type: 'prepare_charge' },
-      { type: 'confirm', draft_id: 'draft-sdk-1' },
-    ])
+      // Confirm tap through real SDK -> sends confirm with draft_id.
+      transport.emitTap()
+      await controller.flush()
+      expect(sent).toEqual([
+        { type: 'prepare_charge' },
+        { type: 'confirm', draft_id: 'draft-sdk-1' },
+      ])
 
-    // Snapshot with pending order -> WAITING.
-    flow.applySnapshot(
-      healthySnapshot({
-        open_orders: [
-          {
-            code: 'TILL-7F3K9Q2M6R8X',
-            customer: 'alex',
-            amount_nano: '500000000',
-            received_nano: '0',
-            remaining_nano: '500000000',
-            extra_nano: '0',
-            status: 'pending',
-            created_at: '2026-11-23T08:00:05Z',
-            expires_at: '2026-11-23T08:10:05Z',
-            paid_at: null,
-          },
-        ],
-      }),
-      false,
-    )
-    await Promise.resolve()
-    expect(transport.lastRenderedText).toContain('Waiting | 0.5 GRAM')
-    expect(transport.lastRenderedText).toContain('@alex | ...2M6R8X')
-    // Ensure strictly printable ASCII only (no unverified unicode glyphs).
-    expect(/^[\x20-\x7e\n]+$/.test(transport.lastRenderedText)).toBe(true)
-
-    controller.dispose()
-    flow.dispose()
+      // Snapshot with pending order -> WAITING.
+      flow.applySnapshot(
+        healthySnapshot({
+          open_orders: [
+            {
+              code: 'TILL-7F3K9Q2M6R8X',
+              customer: 'alex',
+              amount_nano: '500000000',
+              received_nano: '0',
+              remaining_nano: '500000000',
+              extra_nano: '0',
+              status: 'pending',
+              created_at: '2026-11-23T08:00:05Z',
+              expires_at: '2026-11-23T08:10:05Z',
+              paid_at: null,
+            },
+          ],
+        }),
+        false,
+      )
+      await controller.flush()
+      expect(transport.lastRenderedRegions.status).toContain('Waiting')
+      expect(transport.lastRenderedRegions.primary).toBe('0.5 GRAM | @alex')
+      expect(transport.lastRenderedRegions.footer).toContain('...2M6R8X')
+      // Ensure strictly printable ASCII only (no unverified unicode glyphs).
+      expect(/^[\x20-\x7e\n]+$/.test(transport.lastRenderedText)).toBe(true)
+    } finally {
+      controller.dispose()
+      flow.dispose()
+    }
   })
 
   it('ignores audioEvent, LONG_PRESS_EVENT, LONG_PRESS_RELEASE_EVENT, and menuItemClickEvent', async () => {

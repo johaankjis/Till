@@ -261,7 +261,7 @@ describe('confirmation one-shot and same-draft_id retry identity', () => {
     const confirmState = store.getState()
     expect(confirmState.screen).toBe('CONFIRM')
     expect(confirmState.lensText).toContain('0.5 GRAM -> @alex')
-    expect(confirmState.lensText).toContain('Tap: send')
+    expect(confirmState.lensText).toContain('Tap to send')
 
     // First tap sends confirm with draft_id; rapid second tap is blocked (one-shot!).
     store.handleTap()
@@ -284,7 +284,7 @@ describe('confirmation one-shot and same-draft_id retry identity', () => {
     // After retry timeout, tap retries with the EXACT SAME draft_id (idempotent retry!).
     clock.advance(5000)
     expect(store.getState().confirmTimedOut).toBe(true)
-    expect(store.getState().lensText).toContain('Tap: retry send')
+    expect(store.getState().lensText).toContain('Tap to retry send')
 
     store.handleTap()
     expect(sent).toEqual([
@@ -300,8 +300,9 @@ describe('confirmation one-shot and same-draft_id retry identity', () => {
     expect(waitingState.screen).toBe('WAITING')
     expect(waitingState.draft).toBeNull()
     expect(waitingState.selectedOrderCode).toBe('TILL-7F3K9Q2M6R8X')
-    expect(waitingState.lensText).toContain('Waiting | 0.5 GRAM')
-    expect(waitingState.lensText).toContain('@alex | ...2M6R8X')
+    expect(waitingState.lensView.regions.status).toContain('Waiting')
+    expect(waitingState.lensView.regions.primary).toBe('0.5 GRAM | @alex')
+    expect(waitingState.lensView.regions.footer).toContain('...2M6R8X')
   })
 
   it('retains draft_id on transient error and discards draft on stale/invalid draft error', () => {
@@ -330,7 +331,7 @@ describe('confirmation one-shot and same-draft_id retry identity', () => {
     store.handleServerError({ type: 'error', message: 'Temporary database busy' })
     expect(store.getState().screen).toBe('CONFIRM') // draft still active; error visible in allProblems
     expect(store.getState().draft?.draft_id).toBe('draft-err-1')
-    expect(store.getState().lensText).toContain('Tap: retry send')
+    expect(store.getState().lensText).toContain('Tap to retry send')
 
     store.handleTap()
     expect(sent).toEqual([
@@ -406,14 +407,17 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     })
     store.applySnapshot(makeSnapshot({ open_orders: [partial1] }), false)
     expect(store.getState().screen).toBe('PROBLEM')
-    expect(store.getState().lensText).toContain('Short 0.2 GRAM')
-    expect(store.getState().lensText).toContain('@alex | ...2M6R8X')
-    expect(store.getState().lensText).toContain('Requesting remainder')
+    expect(store.getState().lensView.regions.status).toContain('Payment short')
+    expect(store.getState().lensView.regions.primary).toBe('0.2 GRAM remaining')
+    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.3 / 0.5 paid')
+    expect(store.getState().lensText).not.toContain('Requesting remainder')
 
     // Tap dismisses partial problem locally without deleting evidence, returning to WAITING.
     store.handleTap()
     expect(store.getState().screen).toBe('WAITING')
-    expect(store.getState().lensText).toContain('Partial | 0.2 left')
+    expect(store.getState().lensView.regions.primary).toContain('0.2 GRAM remaining')
+    expect(store.getState().lensView.regions.footer).toContain('0.3/0.5 paid')
+    expect(store.getState().lensView.regions.footer).toContain('...2M6R8X')
     expect(store.getState().allProblems).toHaveLength(1)
 
     // Another partial payment arrives (0.4 received, 0.1 short) -> resurfaces PROBLEM with new key.
@@ -425,7 +429,8 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     })
     store.applySnapshot(makeSnapshot({ open_orders: [partial2] }), false)
     expect(store.getState().screen).toBe('PROBLEM')
-    expect(store.getState().lensText).toContain('Short 0.1 GRAM')
+    expect(store.getState().lensView.regions.primary).toBe('0.1 GRAM remaining')
+    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.4 / 0.5 paid')
 
     // Remainder + overpayment settles order -> newly observed PAID triggers 4-second celebration!
     const paidOrder = makeOrder({
@@ -448,9 +453,9 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     const paidState = store.getState()
     expect(paidState.screen).toBe('PAID')
     expect(paidState.paidView?.isCelebration).toBe(true)
-    expect(paidState.lensText).toContain('PAID | ...2M6R8X')
-    expect(paidState.lensText).toContain('0.5 GRAM | @alex')
-    expect(paidState.lensText).toContain('Extra +0.1 GRAM')
+    expect(paidState.lensView.regions.status).toBe('PAID | MOCK')
+    expect(paidState.lensView.regions.primary).toBe('0.5 GRAM | @alex')
+    expect(paidState.lensView.regions.footer).toBe('Extra 0.1 GRAM')
 
     // After 3999ms still celebrating; at 4000ms returns to IDLE with completed sales total.
     clock.advance(3999)
@@ -509,10 +514,11 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
 
     // Scroll cycles through problems with collision-extended suffixes!
     store.handleScroll(1)
-    expect(store.getState().lensText).toContain('Late | 0.5 GRAM')
+    expect(store.getState().lensText).toContain('Late payment | 0.5 GRAM')
     expect(store.getState().lensText).toContain('...12M6R8X')
     store.handleScroll(1)
-    expect(store.getState().lensText).toContain('Closed partial | 0.3')
+    expect(store.getState().lensText).toContain('Closed partial')
+    expect(store.getState().lensText).toContain('0.3 GRAM received')
     expect(store.getState().lensText).toContain('...22M6R8X')
     store.handleScroll(1)
     expect(store.getState().lensText).toContain('Telegram delivery error')
@@ -597,8 +603,10 @@ describe('reconnect hydration, draft discard, stale offline state, and already-p
     expect(offlineState.stale).toBe(true)
     expect(offlineState.draft).toBeNull()
     expect(offlineState.selectedOrderCode).toBe('TILL-111111AAAAAA')
-    expect(offlineState.lensText).toContain('Offline | retrying')
-    expect(offlineState.lensText).toContain('Stale:')
+    expect(offlineState.lensView.regions.status).toBe('Till | OFFLINE')
+    expect(offlineState.lensView.regions.primary).toBe('Connection lost')
+    expect(offlineState.lensView.regions.footer).toContain('Reconnecting...')
+    expect(offlineState.lensView.regions.footer).toContain('Stale:')
 
     // Taps while offline must not emit commands.
     store.handleTap()
@@ -632,8 +640,10 @@ describe('reconnect hydration, draft discard, stale offline state, and already-p
     expect(hydrated.screen).toBe('PAID')
     expect(hydrated.paidView?.isCelebration).toBe(false)
     expect(hydrated.paidView?.expiresAtMs).toBeNull()
-    expect(hydrated.lensText).toContain('PAID settled | ...AAAAAA')
-    expect(hydrated.lensText).toContain('Already paid | Tap: ok')
+    expect(hydrated.lensView.regions.status).toContain('PAID settled')
+    expect(hydrated.lensView.regions.primary).toBe('0.5 GRAM | @alex')
+    expect(hydrated.lensView.regions.footer).toContain('...AAAAAA')
+    expect(hydrated.lensView.regions.footer).toContain('Already paid | Tap: ok')
 
     // Advancing 10 seconds does NOT auto-clear static settled view; tapping clears it cleanly without firing prepare_charge.
     clock.advance(10_000)

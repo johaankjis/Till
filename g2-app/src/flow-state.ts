@@ -13,7 +13,7 @@
  */
 
 import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
-import { formatGram, isPositiveNano, isValidNanoString } from './money'
+import { buildLensViewModel, type LensViewModel } from './lens-view-model'
 import {
   CANDIDATE_AUDIO_FORMAT,
   DEFAULT_SIMULATION_VOICE_TEXT,
@@ -156,6 +156,7 @@ export interface TillFlowState {
   selectedProblemKey: string | null
   dismissedProblemKeys: ReadonlySet<string>
   screen: FrontendScreen
+  lensView: LensViewModel
   lensText: string
   lastEventLabel: string
   exited: boolean
@@ -199,70 +200,6 @@ function compareTerminalOrders(a: OrderSnapshot, b: OrderSnapshot): number {
   return a.code.localeCompare(b.code)
 }
 
-function safeFormatNano(nano: string | null | undefined, asset = 'GRAM'): string | null {
-  if (!nano || !isValidNanoString(nano)) return null
-  return formatGram(nano, { includeAsset: true, asset })
-}
-
-function safeFormatNanoNumber(nano: string | null | undefined): string | null {
-  if (!nano || !isValidNanoString(nano)) return null
-  return formatGram(nano)
-}
-
-function truncateLine(text: string, maxChars = 28): string {
-  const ascii = toAsciiSafe(text).replace(/\s+/g, ' ').trim()
-  if (ascii.length <= maxChars) return ascii
-  if (maxChars <= 3) return ascii.slice(0, maxChars)
-  return `${ascii.slice(0, maxChars - 3)}...`
-}
-
-function formatCountdown(expiresAtIso: string, referenceNowMs: number): string {
-  const expiresMs = Date.parse(expiresAtIso)
-  if (!Number.isFinite(expiresMs)) return 'Active'
-  const remainingSec = Math.max(0, Math.floor((expiresMs - referenceNowMs) / 1000))
-  if (remainingSec === 0) return 'Expiring'
-  const mins = Math.floor(remainingSec / 60)
-  const secs = remainingSec % 60
-  return `${mins}:${secs.toString().padStart(2, '0')} left`
-}
-
-function pluralSales(count: number): string {
-  return count === 1 ? '1 sale' : `${count} sales`
-}
-
-function formatCustomerAndRef(customer: string | null, ref: string | null): string[] {
-  const handle = customer ? `@${toAsciiSafe(customer.replace(/^@+/, ''))}` : null
-  const safeRef = ref ? toAsciiSafe(ref) : null
-  if (handle && safeRef) {
-    const combined = `${handle} | ${safeRef}`
-    // Never truncate an extended/full code ambiguously; wrap to a second line instead.
-    if (combined.length <= 28) {
-      return [combined]
-    }
-    return [truncateLine(handle, 28), safeRef]
-  }
-  if (safeRef) return [safeRef]
-  if (handle) return [truncateLine(handle, 28)]
-  return ['No order ref']
-}
-
-function problemKindShortLabel(kind: string): string {
-  switch (kind) {
-    case 'late':
-      return 'Late'
-    case 'after_paid':
-      return 'After paid'
-    case 'unknown_code':
-      return 'Unknown code'
-    case 'invalid_comment':
-      return 'Bad comment'
-    case 'predates_order':
-      return 'Predates'
-    default:
-      return truncateLine(kind.replace(/_/g, ' '), 14)
-  }
-}
-
 function buildProblemKey(problem: ProblemSnapshot): string {
   if (problem.kind === 'delivery_error') {
     const code = problem.code ?? problem.referenced_code ?? 'unknown'
@@ -302,6 +239,7 @@ export function resolveProblemsFromSnapshot(
   displayRefs: ReadonlyMap<string, string>,
   transientError: { id: string; message: string } | null,
   voiceError: { id: string; message: string } | null = null,
+  selectedOrderCode: string | null = null,
 ): ResolvedProblem[] {
   const list: ResolvedProblem[] = []
   const seenKeys = new Set<string>()
@@ -322,6 +260,7 @@ export function resolveProblemsFromSnapshot(
       displayRef: null,
       customer: null,
       amountNano: null,
+      receivedNano: null,
       remainingNano: null,
       message: 'Chain watcher error; new charges paused',
       observedAt: snapshot.watcher.last_checked_at,
@@ -337,6 +276,7 @@ export function resolveProblemsFromSnapshot(
       displayRef: null,
       customer: null,
       amountNano: null,
+      receivedNano: null,
       remainingNano: null,
       message: voiceError.message,
       observedAt: snapshot.server_time,
@@ -352,28 +292,39 @@ export function resolveProblemsFromSnapshot(
       displayRef: null,
       customer: null,
       amountNano: null,
+      receivedNano: null,
       remainingNano: null,
       message: transientError.message,
       observedAt: snapshot.server_time,
     })
   }
 
-  for (const order of openOrders) {
-    if (order.status === 'underpaid') {
-      const ref = displayRefForCode(order.code, displayRefs, order.display_ref)
-      pushUnique({
-        key: `underpaid:${order.code}:${order.received_nano}`,
-        kind: 'underpaid',
-        dismissible: true,
-        fullCode: order.code,
-        displayRef: ref,
-        customer: order.customer,
-        amountNano: order.amount_nano,
-        remainingNano: order.remaining_nano,
-        message: 'Requesting remainder',
-        observedAt: snapshot.server_time,
-      })
-    }
+  // Deterministic underpaid priority: prefer the currently selected open order when underpaid,
+  // followed by remaining underpaid orders in authoritative open-order order (newest first, code asc).
+  const underpaidOrders = openOrders.filter(order => order.status === 'underpaid')
+  const orderedUnderpaid =
+    selectedOrderCode !== null
+      ? [
+          ...underpaidOrders.filter(order => order.code === selectedOrderCode),
+          ...underpaidOrders.filter(order => order.code !== selectedOrderCode),
+        ]
+      : underpaidOrders
+
+  for (const order of orderedUnderpaid) {
+    const ref = displayRefForCode(order.code, displayRefs, order.display_ref)
+    pushUnique({
+      key: `underpaid:${order.code}:${order.received_nano}`,
+      kind: 'underpaid',
+      dismissible: true,
+      fullCode: order.code,
+      displayRef: ref,
+      customer: order.customer,
+      amountNano: order.amount_nano,
+      receivedNano: order.received_nano,
+      remainingNano: order.remaining_nano,
+      message: null,
+      observedAt: snapshot.server_time,
+    })
   }
 
   for (const raw of snapshot.problems) {
@@ -390,6 +341,7 @@ export function resolveProblemsFromSnapshot(
       displayRef: ref,
       customer: raw.customer ?? null,
       amountNano: raw.amount_nano ?? raw.received_nano ?? null,
+      receivedNano: raw.received_nano ?? null,
       remainingNano: null,
       message: raw.message ?? null,
       observedAt: raw.observed_at ?? null,
@@ -408,6 +360,7 @@ export function resolveProblemsFromSnapshot(
         displayRef: ref,
         customer: order.customer,
         amountNano: order.amount_nano,
+        receivedNano: order.received_nano,
         remainingNano: order.remaining_nano,
         message: order.telegram_error,
         observedAt: snapshot.server_time,
@@ -419,250 +372,10 @@ export function resolveProblemsFromSnapshot(
 }
 
 export function formatLensScreen(
-  state: Omit<TillFlowState, 'lensText'>,
+  state: Omit<TillFlowState, 'lensText' | 'lensView'>,
   referenceNowMs: number,
 ): string {
-  const { screen, snapshot, openOrders, displayRefs, draft, voice, paidView, activeProblems } =
-    state
-
-  if (screen === 'OFFLINE') {
-    if (state.connection === 'unpaired') {
-      return ['Till | Not paired', 'Pair in companion app', 'Waiting for session'].join('\n')
-    }
-    if (state.connection === 'auth_error') {
-      return ['Session expired', 'Re-pair in companion app', 'New charges paused'].join('\n')
-    }
-    if (state.connection === 'origin_error') {
-      return ['Origin blocked (4403)', 'Check backend allowlist', 'New charges paused'].join('\n')
-    }
-    if (state.connection === 'connecting') {
-      return ['Till | Connecting...', 'Connecting to backend', 'New charges paused'].join('\n')
-    }
-    if (state.connection === 'authenticating') {
-      return ['Till | Connecting...', 'Authenticating session', 'New charges paused'].join('\n')
-    }
-    if (state.connection === 'authenticated' && snapshot?.watcher.status === 'catching_up') {
-      const staleSummary = snapshot
-        ? `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
-        : 'Waiting for watcher'
-      return ['Catching up...', 'New charges paused', truncateLine(staleSummary, 28)].join('\n')
-    }
-    const staleDetail = snapshot
-      ? openOrders.length > 0
-        ? `Stale: ${openOrders.length} open`
-        : `Stale: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
-      : 'No cached state'
-    return ['Offline | retrying', 'New charges paused', truncateLine(staleDetail, 28)].join('\n')
-  }
-
-  if (screen === 'LISTENING' && voice) {
-    if (voice.phase === 'starting') {
-      return [
-        voice.requestedSimulation ? 'Starting voice (SIM)...' : 'Starting mic...',
-        'Wait for listening ACK',
-        'Double-tap: exit',
-      ].join('\n')
-    }
-    if (voice.phase === 'stopping' || voice.phase === 'processing') {
-      const line1 = voice.phase === 'processing' ? 'Parsing...' : 'Finishing...'
-      const line2 = voice.transcriptText
-        ? truncateLine(`"${voice.transcriptText}"`, 28)
-        : 'Processing voice'
-      const line3 = voice.simulation ? 'Voice:SIM | Please wait' : 'Voice:LIVE | Please wait'
-      return [line1, line2, line3].join('\n')
-    }
-    const line1 = voice.simulation ? 'Listening (SIM)...' : 'Listening...'
-    const line2 = voice.transcriptText
-      ? truncateLine(`"${voice.transcriptText}"`, 28)
-      : voice.simulation
-        ? 'Simulated voice ready'
-        : 'Speak charge...'
-    return [line1, line2, 'Tap: stop & parse'].join('\n')
-  }
-
-  if (screen === 'CONFIRM' && draft) {
-    const amountLabel = safeFormatNano(draft.amount_nano, draft.asset) ?? `${draft.amount_nano} ${draft.asset}`
-    const customerHandle = `@${toAsciiSafe(draft.customer.replace(/^@+/, ''))}`
-    const line1 = truncateLine(`${amountLabel} -> ${customerHandle}`, 28)
-    const line2 = state.confirmInFlight
-      ? state.confirmTimedOut
-        ? 'Tap: retry send'
-        : 'Sending...'
-      : state.confirmTimedOut || state.confirmAttempts > 0
-        ? 'Tap: retry send'
-        : 'Tap: send'
-    const payTag =
-      state.paymentMode === 'mock'
-        ? 'Pay:MOCK'
-        : state.paymentMode === 'testnet-demo'
-          ? 'Pay:TESTNET'
-          : null
-    const inputTag =
-      draft.simulation === true
-        ? 'Voice:SIM'
-        : draft.simulation === false
-          ? 'Voice:LIVE'
-          : 'M2 default'
-    const line3 = payTag
-      ? truncateLine(`${payTag} | ${inputTag}`, 28)
-      : draft.simulation === true
-        ? 'Voice:SIM | Double-tap: exit'
-        : 'Double-tap: exit'
-    return [line1, line2, line3].join('\n')
-  }
-
-  if (screen === 'PAID' && paidView) {
-    const order = paidView.order
-    const ref = displayRefForCode(order.code, displayRefs, order.display_ref) ?? order.code
-    const amountLabel = safeFormatNano(order.amount_nano) ?? `${order.amount_nano} nano`
-    const customerHandle = `@${toAsciiSafe(order.customer.replace(/^@+/, ''))}`
-    const hasExtra = isValidNanoString(order.extra_nano) && isPositiveNano(order.extra_nano)
-    const extraLabel = hasExtra ? `Extra +${formatGram(order.extra_nano)} GRAM` : null
-
-    const headerPrefix = paidView.isCelebration ? 'PAID' : 'PAID settled'
-    const headerCombined = `${headerPrefix} | ${ref}`
-    const headerLines =
-      headerCombined.length <= 28 ? [headerCombined] : [headerPrefix, toAsciiSafe(ref)]
-
-    const line2 = truncateLine(`${amountLabel} | ${customerHandle}`, 28)
-    let line3: string
-    if (paidView.isCelebration) {
-      if (extraLabel) {
-        line3 = truncateLine(extraLabel, 28)
-      } else if (snapshot) {
-        line3 = truncateLine(
-          `Today: ${snapshot.today.count} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`,
-          28,
-        )
-      } else {
-        line3 = 'Settled'
-      }
-    } else {
-      line3 = extraLabel
-        ? truncateLine(`Extra +${formatGram(order.extra_nano)} | Tap: ok`, 28)
-        : 'Already paid | Tap: ok'
-    }
-
-    return [...headerLines, line2, line3].join('\n')
-  }
-
-  if (screen === 'PROBLEM' && activeProblems.length > 0) {
-    const selected =
-      activeProblems.find(p => p.key === state.selectedProblemKey) ?? activeProblems[0]
-    const moreSuffix = activeProblems.length > 1 ? ` | +${activeProblems.length - 1} more` : ''
-
-    if (selected.kind === 'watcher_error') {
-      return ['Watcher error', 'New charges paused', 'Check backend status'].join('\n')
-    }
-
-    if (selected.kind === 'voice_error') {
-      return [
-        'Voice error',
-        truncateLine(selected.message ?? 'Repeat charge', 28),
-        truncateLine(`Tap: ok to repeat${moreSuffix}`, 28),
-      ].join('\n')
-    }
-
-    if (selected.kind === 'server_error') {
-      return [
-        'Error',
-        truncateLine(selected.message ?? 'Request failed', 28),
-        truncateLine(`Tap: dismiss${moreSuffix}`, 28),
-      ].join('\n')
-    }
-
-    if (selected.kind === 'underpaid') {
-      const shortLabel = safeFormatNano(selected.remainingNano) ?? 'partial'
-      const line1 = truncateLine(`Short ${shortLabel}`, 28)
-      const refLines = formatCustomerAndRef(selected.customer, selected.displayRef)
-      const line3 =
-        activeProblems.length > 1
-          ? truncateLine(`Remainder${moreSuffix}`, 28)
-          : 'Requesting remainder'
-      return [line1, ...refLines, line3].join('\n')
-    }
-
-    if (selected.kind === 'partial_closed') {
-      const received = safeFormatNanoNumber(selected.amountNano)
-      const line1 = truncateLine(
-        received ? `Closed partial | ${received}` : 'Closed partial funds',
-        28,
-      )
-      const refLines = formatCustomerAndRef(selected.customer, selected.displayRef)
-      const line3 = truncateLine(`Needs review${moreSuffix}`, 28)
-      return [line1, ...refLines, line3].join('\n')
-    }
-
-    if (selected.kind === 'delivery_error') {
-      const ref = selected.displayRef ?? 'Order'
-      const line1 = 'Telegram delivery error'
-      const refLine = `${ref} | retrying`
-      const middleLines = refLine.length <= 28 ? [refLine] : [ref, 'Retrying delivery']
-      const line3 = truncateLine(`Tap: hide${moreSuffix}`, 28)
-      return [line1, ...middleLines, line3].join('\n')
-    }
-
-    // Unallocated / unmatched payment problems (`late`, `after_paid`, `unknown_code`, `invalid_comment`, `predates_order`)
-    const amountShort = safeFormatNanoNumber(selected.amountNano)
-    const kindLabel = problemKindShortLabel(selected.kind)
-    const line1 = truncateLine(
-      amountShort ? `${kindLabel} | ${amountShort} GRAM` : `Unmatched: ${kindLabel}`,
-      28,
-    )
-    const middleLines = selected.displayRef ? [toAsciiSafe(selected.displayRef)] : ['No valid code']
-    const line3 = truncateLine(`Tap: hide${moreSuffix}`, 28)
-    return [line1, ...middleLines, line3].join('\n')
-  }
-
-  if (screen === 'WAITING' && openOrders.length > 0) {
-    const selected =
-      openOrders.find(order => order.code === state.selectedOrderCode) ?? openOrders[0]
-    const ref = displayRefForCode(selected.code, displayRefs, selected.display_ref) ?? selected.code
-    const line1 =
-      selected.status === 'underpaid'
-        ? truncateLine(`Partial | ${safeFormatNanoNumber(selected.remaining_nano) ?? '?'} left`, 28)
-        : truncateLine(`Waiting | ${safeFormatNano(selected.amount_nano) ?? '?'}`, 28)
-
-    const middleLines = formatCustomerAndRef(selected.customer, ref)
-    const countdown = formatCountdown(selected.expires_at, referenceNowMs)
-    const moreText = openOrders.length > 1 ? ` | +${openOrders.length - 1} more` : ''
-    const line3 = truncateLine(`${countdown}${moreText}`, 28)
-    return [line1, ...middleLines, line3].join('\n')
-  }
-
-  // IDLE
-  const modeTag =
-    state.paymentMode === 'mock'
-      ? '[MOCK]'
-      : state.paymentMode === 'testnet-demo'
-        ? '[TESTNET]'
-        : ''
-  let line1: string
-  if (snapshot?.seller_name) {
-    const sellerPrefix = `Till | ${toAsciiSafe(snapshot.seller_name)}`
-    if (modeTag) {
-      const maxPrefix = Math.max(4, 28 - modeTag.length - 1)
-      line1 = `${truncateLine(sellerPrefix, maxPrefix)} ${modeTag}`
-    } else {
-      line1 = truncateLine(sellerPrefix, 28)
-    }
-  } else if (modeTag) {
-    line1 = `Till ${modeTag}`
-  } else {
-    line1 = 'Till'
-  }
-  const line2 =
-    state.inputMode === 'voice_simulation'
-      ? 'Tap to speak (SIM)'
-      : state.inputMode === 'voice_native'
-        ? 'Tap to speak'
-        : state.prepareInFlight
-          ? 'Preparing charge...'
-          : 'Tap to charge'
-  const todayLine = snapshot
-    ? `Today: ${pluralSales(snapshot.today.count)} | ${formatGram(snapshot.today.total_nano, { includeAsset: true })}`
-    : 'Today: 0 sales | 0 GRAM'
-  return [line1, line2, truncateLine(todayLine, 28)].join('\n')
+  return buildLensViewModel(state, referenceNowMs).combinedText
 }
 
 export class TillFlowStore {
@@ -711,6 +424,7 @@ export class TillFlowStore {
   private serverClockOffsetMs = 0
   private lastEventLabel = 'init'
   private exited = false
+  private lastCountdownFooter: string | null = null
 
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
@@ -760,6 +474,7 @@ export class TillFlowStore {
           this.displayRefs,
           this.transientError,
           this.voiceError,
+          this.selectedOrderCode,
         )
       : []
 
@@ -777,7 +492,7 @@ export class TillFlowStore {
     }
 
     const screen = this.deriveScreen(activeProblems)
-    const baseState: Omit<TillFlowState, 'lensText'> = {
+    const baseState: Omit<TillFlowState, 'lensText' | 'lensView'> = {
       connection: this.connection,
       connectionMessage: this.connectionMessage,
       reconnectAttempt: this.reconnectAttempt,
@@ -817,9 +532,11 @@ export class TillFlowStore {
     }
 
     const referenceNowMs = this.now() + this.serverClockOffsetMs
+    const lensView = buildLensViewModel(baseState, referenceNowMs)
     return {
       ...baseState,
-      lensText: formatLensScreen(baseState, referenceNowMs),
+      lensView,
+      lensText: lensView.combinedText,
     }
   }
 
@@ -1030,6 +747,13 @@ export class TillFlowStore {
     const terminalPaidOrders = sortedTerminal.filter(o => o.status === 'paid')
     const terminalPaidByCode = new Map(terminalPaidOrders.map(o => [o.code, o]))
 
+    const prevSelectedUnderpaidReceived =
+      this.selectedOrderCode !== null
+        ? (this.openOrders.find(
+            o => o.code === this.selectedOrderCode && o.status === 'underpaid',
+          )?.received_nano ?? null)
+        : null
+
     if (isFirstOnConnection || !this.hydratedOnCurrentConnection) {
       // Fresh connection / reconnect hydration: NEVER replay 4s PAID celebration.
       this.abortVoiceSession('hydrated', false)
@@ -1038,6 +762,13 @@ export class TillFlowStore {
       this.discardLocalDraftOnly()
       this.voiceError = null
       this.lastAcceptedVoiceId = null
+      // Re-surface authoritative underpaid shortages after reconnect so lens matches backend truth.
+      for (const key of Array.from(this.dismissedProblemKeys)) {
+        if (key.startsWith('underpaid:')) {
+          this.dismissedProblemKeys.delete(key)
+        }
+      }
+      this.selectedProblemKey = null
 
       for (const paidOrder of terminalPaidOrders) {
         this.celebratedPaidCodes.add(paidOrder.code)
@@ -1119,6 +850,17 @@ export class TillFlowStore {
       // keep existing full-code selection
     } else {
       this.selectedOrderCode = sortedOpen[0]?.code ?? null
+    }
+
+    const nextSelectedUnderpaid =
+      this.selectedOrderCode !== null
+        ? sortedOpen.find(o => o.code === this.selectedOrderCode && o.status === 'underpaid')
+        : undefined
+    if (
+      nextSelectedUnderpaid &&
+      nextSelectedUnderpaid.received_nano !== prevSelectedUnderpaidReceived
+    ) {
+      this.selectedProblemKey = null
     }
 
     this.previousOpenOrderCodes = openCodes
@@ -1441,6 +1183,11 @@ export class TillFlowStore {
     }
 
     if (state.screen === 'CONFIRM' && this.draft) {
+      if (state.lensView.confirmationBlocked) {
+        this.lastEventLabel = 'confirm:blocked(ambiguous_identity)'
+        this.emit()
+        return
+      }
       if (!this.isHealthyForNewCharge()) {
         this.lastEventLabel = 'tap:blocked(unhealthy)'
         this.emit()
@@ -1627,6 +1374,7 @@ export class TillFlowStore {
    */
   retryConfirm(): boolean {
     if (!this.draft || !this.isHealthyForNewCharge()) return false
+    if (this.getState().lensView.confirmationBlocked) return false
     const sent = this.sendCommand({ type: 'confirm', draft_id: this.draft.draft_id })
     if (sent) {
       this.confirmInFlight = true
@@ -1671,9 +1419,18 @@ export class TillFlowStore {
   }
 
   refreshCountdown(): void {
-    if (this.openOrders.length > 0 && !this.exited) {
-      this.emit()
+    if (this.exited || this.openOrders.length === 0 || !this.isHealthyForNewCharge()) {
+      return
     }
+    const state = this.getState()
+    if (state.screen !== 'WAITING') {
+      return
+    }
+    if (state.lensView.regions.footer === this.lastCountdownFooter) {
+      return
+    }
+    this.lastCountdownFooter = state.lensView.regions.footer
+    this.onChange?.(state)
   }
 
   dispose(): void {
@@ -1902,6 +1659,8 @@ export class TillFlowStore {
   }
 
   private emit(): void {
-    this.onChange?.(this.getState())
+    const state = this.getState()
+    this.lastCountdownFooter = state.screen === 'WAITING' ? state.lensView.regions.footer : null
+    this.onChange?.(state)
   }
 }
