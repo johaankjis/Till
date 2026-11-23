@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.contracts import Checkpoint, PaymentObservation
 from app.orders import ManualClock, OrderEngine
+from history_support import SyntheticChain, commit_observations
 
 WALLET = "0:" + "1" * 64          # documented synthetic unowned receiver (seller 1)
 WALLET_2 = "0:" + "2" * 64        # second synthetic seller
@@ -40,6 +41,7 @@ class EngineCase(unittest.TestCase):
         self.engine.provision_seller("Sam's Coffee", WALLET)
         self.engine.upsert_customer(1, 1001, 1001, "alex")
         self.engine.initialize_checkpoint(1, Checkpoint(None, None))
+        self.chain = SyntheticChain(WALLET)  # fabricated receiving history (M6B journal)
 
     def tearDown(self) -> None:
         self.engine.close()
@@ -69,7 +71,12 @@ class EngineCase(unittest.TestCase):
         )
 
     def pay(self, *observations, seller: int = 1, checkpoint=None):
+        """Payment-only API: records/allocates; never advances the checkpoint (M6B)."""
         return self.engine.process_batch(seller, list(observations), checkpoint)
+
+    def commit(self, *observations):
+        """Commit observations as one audited complete history batch (advances the checkpoint)."""
+        return commit_observations(self.engine, self.chain, observations)
 
     def raw(self, sql: str, params=()):
         with self.engine.transaction() as conn:

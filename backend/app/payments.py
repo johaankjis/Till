@@ -14,7 +14,10 @@ Handoff notes for the manager (reported; no shared types were changed):
   rejected for link generation, matching the verified probe behaviour.
 * ``normalize_transaction`` adapts only the verified Milestone 1 probe profile
   (probes/ton): rows carrying the narrow incoming evidence are ``accepted``; a
-  small provably valueless set is a ``known safe skip``; everything else is
+  small apparently valueless set is classified ``skip`` (a non-credit
+  *candidate* only: since M6B it never authorizes checkpoint advancement; the
+  engine's audited history assessment blocks it unless an approved non-credit
+  profile verifies it, and none is approved); everything else is
   ``unsupported`` and must block checkpoint advancement. Acceptance is NOT a
   claim of complete wallet settlement, allocation or balance retention; the
   engine owns allocation, expiry and classification.
@@ -202,9 +205,10 @@ def normalize_transaction(
       decoded text as-is (comment/code extraction and allocation belong to the
       engine). This is chain-acceptance evidence only, never a settlement,
       balance-retention or allocation claim.
-    * ``skip``: a provably valueless record (external inbound message or an
-      exact zero-value internal message to this account). Safe for the watcher
-      to advance past; it is not payment evidence.
+    * ``skip``: an apparently valueless record (external inbound message with
+      null/zero value, or an exact zero-value internal message to this
+      account). A non-credit candidate only, never payment evidence and never
+      by itself permission to advance (docs/34: null fields are insufficient).
     * ``unsupported``: anything else, including every unresolved phase, payload
       or metadata deviation. Blocks checkpoint advancement (fail closed).
 

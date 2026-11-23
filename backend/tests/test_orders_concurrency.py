@@ -7,9 +7,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 from app import db
-from app.contracts import Checkpoint, DomainError
+from app.contracts import Checkpoint, PaymentObservation, DomainError
 from app.orders import OrderEngine
-from test_orders_support import HALF, EngineCase, codes
+from test_orders_support import HALF, WALLET, EngineCase, codes
 
 
 def run_parallel(n, fn):
@@ -86,22 +86,24 @@ class RestartTests(EngineCase):
         self.engine.close()
         self.engine = self.make_engine(code_factory=codes("TILL-AAAAAAAAAAAA"))
         o = self.order("a")
-        self.pay(self.obs(100, o["code"], lt=10), checkpoint=Checkpoint("h10", "10"))
+        [first] = self.commit(self.obs(100, o["code"], lt=10))  # M6B: audited history batch
+        head = self.chain.head()
         self.engine.cancel_order(1, o["code"])
         self.engine.close()
         with self.assertRaises(RuntimeError):
             self.engine.get_seller(1)
 
         self.engine = self.make_engine(code_factory=codes("TILL-AAAAAAAAAAAA", "TILL-BBBBBBBBBBBB"))
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("h10", "10"))
+        self.assertEqual(self.engine.get_checkpoint(1), head)
         restored = self.engine.get_order(o["code"])
         self.assertEqual((restored["status"], restored["received_nano"]), ("cancelled", "100"))
         self.assertEqual(self.order("a")["code"], o["code"])  # durable draft dedupe across restart
         self.assertEqual(self.order("b")["code"], "TILL-BBBBBBBBBBBB")  # terminal code not reissued
         self.assertEqual([p["code"] for p in self.engine.pending_notifications(1)],
                          [o["code"], "TILL-BBBBBBBBBBBB"])  # sync work resumes after restart
-        self.pay(self.obs(100, o["code"], lt=10, tx_hash="hash10",
-                          chain_time="2026-11-23T08:00:00Z"))  # replay after restart: no-op
+        self.pay(PaymentObservation(WALLET, first["tx_hash"], first["tx_lt"], first["chain_time"], 100,
+                                    o["code"]))  # replay after restart: no-op
+        self.assertEqual(self.chain.commit(self.engine)["status"], "noop")  # journal replay: no-op
         self.assertEqual(len(self.engine.list_payments(1)), 1)
 
     def test_schema_version_and_foreign_db_refused(self):

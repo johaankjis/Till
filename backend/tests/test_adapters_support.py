@@ -6,7 +6,10 @@ implementation per docs/15) used while the real engine is independent, plus
 probe-fixture loaders and small builders.
 
 The fake mirrors the documented engine semantics that the adapters rely on:
-``process_batch`` atomically records payments and advances the checkpoint,
+``commit_verified_history_batch`` (M6B) validates the complete window with the
+same pure continuity/profile code as the engine, then atomically records
+payments and advances the checkpoint (``process_batch`` is refused as a
+watcher bypass),
 ``ack_notification`` clears a pending notification, ``fail_notification``
 keeps it pending for retry, and ``upsert_customer`` is idempotent on the
 numeric Telegram id.
@@ -85,6 +88,12 @@ class FakeEngine:
         }
         self.checkpoints: dict[int, contracts.Checkpoint | None] = {}
         self.process_calls: list[dict] = []
+        self.direct_process_calls: list[tuple] = []
+        self.history_calls: list = []
+        self.blocked_calls: list[tuple[str, str]] = []
+        self.observations: list[tuple] = []
+        from app import history
+        self.registry = history.PRODUCTION_REGISTRY
         self.recorded_payments: list[contracts.PaymentObservation] = []
         self.pending: list[dict] = []
         self.acks: list[tuple] = []
@@ -111,14 +120,58 @@ class FakeEngine:
         return self.checkpoints.get(seller_id)
 
     def process_batch(self, seller_id: int, payments, checkpoint=None) -> list[dict]:
-        batch = list(payments)
+        # M6B: the watcher must never use the payment-only batch API (docs/34 §6).
+        self.direct_process_calls.append((seller_id, list(payments), checkpoint))
+        raise AssertionError("watcher bypassed commit_verified_history_batch")
+
+    def commit_verified_history_batch(self, window) -> dict:
+        """Fake of the engine boundary using the same pure validation/assessment code.
+
+        Mirrors the real engine contract: complete-manifest continuity and approved
+        profile assessment of every record (production registry unless overridden);
+        any blocked record raises HistoryBlocked and commits nothing. Successful
+        commits are recorded in ``process_calls`` (payments + head checkpoint).
+        """
+        from app import history, journal
+
+        self.history_calls.append(window)
+        receiver = self.seller["wallet_address"]
+        stored = self.checkpoints.get(window.seller_id)
+        if stored != window.expected:
+            raise history.StaleHistoryBatch("stale")
+        prepared = journal.prepare(window, receiver, self.registry)
+        if prepared.problems:
+            code, text = prepared.problems[0]
+            self.blocked_calls.append((code, text))
+            raise history.HistoryBlocked(f"history continuity unverified ({code}): {text}", reason_code=code)
+        for item in prepared.rows:
+            if item.assessment.verdict != "eligible":
+                identity = item.evidence.identity or ("?", "?")
+                self.blocked_calls.append((item.assessment.reason_code, item.assessment.explanation))
+                raise history.HistoryBlocked(
+                    f"unsupported transaction lt {identity[1]} hash {identity[0]}: "
+                    f"{item.assessment.explanation} [{item.assessment.reason_code}]",
+                    reason_code=item.assessment.reason_code)
+        if not prepared.rows:
+            # One boundary call with the unchanged head, no ledger change.
+            self.process_calls.append({"seller_id": window.seller_id, "payments": [],
+                                       "checkpoint": window.head, "non_credit": 0})
+            return {"status": "noop", "batch_id": None, "payments": [], "non_credit": 0}
+        batch = [item.assessment.payment for item in prepared.rows if item.assessment.payment is not None]
+        non_credit = len(prepared.rows) - len(batch)
         self.process_calls.append(
-            {"seller_id": seller_id, "payments": batch, "checkpoint": checkpoint}
+            {"seller_id": window.seller_id, "payments": batch, "checkpoint": window.head,
+             "non_credit": non_credit}
         )
         self.recorded_payments.extend(batch)
-        if checkpoint is not None:
-            self.checkpoints[seller_id] = checkpoint
-        return [{"payment_id": index} for index, _ in enumerate(batch)]
+        self.checkpoints[window.seller_id] = window.head
+        return {"status": "committed", "batch_id": len(self.process_calls),
+                "payments": [{"payment_id": index} for index, _ in enumerate(batch)],
+                "non_credit": non_credit}
+
+    def record_history_observation(self, seller_id, expected, reason_code, explanation, rows, source) -> int:
+        self.observations.append((seller_id, expected, reason_code, explanation, len(list(rows)), source))
+        return len(self.observations)
 
     def pending_notifications(self, seller_id: int) -> list[dict]:
         return [dict(order) for order in self.pending]

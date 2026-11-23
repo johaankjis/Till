@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.contracts import Checkpoint, DomainError, PaymentObservation
 from app.orders import ManualClock, OrderEngine, extract_code
+from history_support import SyntheticChain, commit_observations
 
 RECEIVER = "0:" + "ab" * 32  # fabricated non-synthetic receiver (testnet-demo shaped)
 START = datetime(2026, 11, 23, 8, 0, 0, tzinfo=timezone.utc)
@@ -33,6 +34,9 @@ class ReliabilityCase(unittest.TestCase):
         self.engine.upsert_customer(1, 1002, 1002, "bea")
         self.engine.initialize_checkpoint(1, Checkpoint(None, None))
         self.lt = 1000
+        # M6B: checkpoint advancement only through the audited history journal, so
+        # observations are committed as fabricated (SYNTHETIC) receiving rows.
+        self.chain = SyntheticChain(RECEIVER)
 
     def tearDown(self):
         self.engine.close()
@@ -49,9 +53,12 @@ class ReliabilityCase(unittest.TestCase):
         return PaymentObservation(RECEIVER, tx_hash or f"h{lt}", str(lt),
                                   chain_time or self.clock().strftime(FMT), amount, comment)
 
-    def head(self, observations):
-        last = observations[-1]
-        return Checkpoint(last.tx_hash, last.tx_lt)
+    def head(self, observations=None):
+        return self.chain.head()
+
+    def commit(self, observations):
+        """Commit observations as one complete audited history batch (oldest first)."""
+        return commit_observations(self.engine, self.chain, observations)
 
     # -- invariant oracle ---------------------------------------------------
 
@@ -128,7 +135,7 @@ class SeededLifecycleTests(ReliabilityCase):
                                           f"{target} {target}", "TILL-23456789ABCD"])
                     early = START.strftime(FMT) if rng.random() < 0.15 else None  # predates later orders
                     batch.append(self.obs(rng.choice([1, 3, 5, 10, 10**9]), comment, chain_time=early))
-                self.engine.process_batch(1, batch, self.head(batch))
+                self.commit(batch)
                 history.extend(batch)
             elif action == "cancel" and codes:
                 self.engine.cancel_order(1, rng.choice(codes))
@@ -138,16 +145,26 @@ class SeededLifecycleTests(ReliabilityCase):
             elif action == "restart":
                 self.restart()
             elif action == "replay" and history:
-                sample = sorted(rng.sample(history, min(len(history), 3)), key=lambda o: int(o.tx_lt))
                 before = self.engine.list_payments(1)
-                self.engine.process_batch(1, sample, self.engine.get_checkpoint(1))
+                # Identical re-observation of recorded ledger rows at the unchanged boundary
+                # (payment-only API, no advancement) and a replayed committed window: no-ops.
+                sample = sorted(rng.sample(before, min(len(before), 3)), key=lambda p: int(p["tx_lt"]))
+                self.engine.process_batch(1, [PaymentObservation(RECEIVER, p["tx_hash"], p["tx_lt"], p["chain_time"],
+                                                                 int(p["amount_nano"]), p["comment"])
+                                              for p in sample], self.engine.get_checkpoint(1))
+                self.assertEqual(self.chain.commit(self.engine)["status"], "noop")
                 self.assertEqual(self.engine.list_payments(1), before)
             elif action == "bad_batch" and codes:
                 good = self.obs(5, rng.choice(codes))
-                bad = PaymentObservation("0:" + "cd" * 32, "bad", str(self.lt + 50), good.chain_time, 5, None)
+                # Unique fabricated hash per occurrence: re-reporting one hash at a new LT is a
+                # genuine identity collision, which the M6B journal latches as an integrity fault.
+                bad = PaymentObservation("0:" + "cd" * 32, f"bad{self.lt + 50}", str(self.lt + 50),
+                                         good.chain_time, 5, None)
                 before = (self.engine.list_payments(1), self.engine.get_checkpoint(1))
                 with self.assertRaises(DomainError):
-                    self.engine.process_batch(1, [good, bad], Checkpoint("bad", str(self.lt + 50)))
+                    self.commit([good, bad])
+                with self.assertRaises(DomainError):  # payment-only advancement is refused
+                    self.engine.process_batch(1, [good], Checkpoint("bad", str(self.lt + 50)))
                 self.assertEqual((self.engine.list_payments(1), self.engine.get_checkpoint(1)), before)
                 self.lt += 60  # the rejected LTs were never recorded; move past them
             elif action == "notify":
@@ -171,13 +188,13 @@ class RestartRecoveryTests(ReliabilityCase):
     def test_underpaid_order_settles_after_restart_and_resyncs(self):
         order = self.engine.create_order(1, 1001, "alex", 10, "d1")
         first = self.obs(4, order["code"])
-        self.engine.process_batch(1, [first], self.head([first]))
+        self.commit([first])
         self.engine.ack_notification(order["code"], 1001, 1, "underpaid", "4")
         self.restart()
         self.assertEqual(self.engine.get_order(order["code"])["status"], "underpaid")
         self.assertEqual(self.engine.pending_notifications(1), [])
         second = self.obs(7, f"for {order['code']}")
-        self.engine.process_batch(1, [second], self.head([second]))
+        self.commit([second])
         self.restart()
         paid = self.engine.get_order(order["code"])
         self.assertEqual((paid["status"], paid["received_nano"], paid["extra_nano"]), ("paid", "11", "1"))
@@ -190,7 +207,7 @@ class RestartRecoveryTests(ReliabilityCase):
         self.restart()
         self.clock.advance(120)  # service was down past expiry
         late = self.obs(10, order["code"], chain_time=(START.replace(second=30)).strftime(FMT))
-        [row] = self.engine.process_batch(1, [late], self.head([late]))
+        [row] = self.commit([late])
         self.assertEqual(row["classification"], "late")  # processing time decides; operator reconciles
         self.assertEqual(self.engine.get_order(order["code"])["status"], "expired")
         problems = self.engine.snapshot(1)["problems"]
@@ -200,18 +217,21 @@ class RestartRecoveryTests(ReliabilityCase):
     def test_rejected_batch_leaves_checkpoint_and_ledger_after_restart(self):
         order = self.engine.create_order(1, 1001, "alex", 10, "d1")
         ok = self.obs(3, order["code"])
-        self.engine.process_batch(1, [ok], self.head([ok]))
+        self.commit([ok])
+        boundary = self.head()
         stale = self.obs(1, order["code"], lt=int(ok.tx_lt) - 1)  # unrecorded and behind checkpoint
         newer = self.obs(2, order["code"])
         with self.assertRaises(DomainError):
-            self.engine.process_batch(1, [stale, newer], self.head([newer]))
+            self.commit([stale, newer])
+        with self.assertRaises(DomainError):  # payment-only path cannot advance either
+            self.engine.process_batch(1, [stale, newer], Checkpoint(newer.tx_hash, newer.tx_lt))
         self.restart()
-        self.assertEqual(self.engine.get_checkpoint(1), self.head([ok]))
+        self.assertEqual(self.engine.get_checkpoint(1), boundary)
         self.assertEqual(self.engine.get_order(order["code"])["received_nano"], "3")
         with self.assertRaises(DomainError):  # checkpoint can never move backwards or reset
             self.engine.process_batch(1, [], Checkpoint(None, None))
         with self.assertRaises(DomainError):
-            self.engine.process_batch(1, [], Checkpoint("other", ok.tx_lt))
+            self.engine.process_batch(1, [], Checkpoint("other", boundary.tx_lt))
         self.assert_consistent()
 
     def test_receiver_and_checkpoint_survive_restart_immutably(self):
@@ -226,14 +246,14 @@ class RestartRecoveryTests(ReliabilityCase):
     def test_cancel_then_payment_and_draft_replay_after_restart(self):
         order = self.engine.create_order(1, 1001, "alex", 10, "d1")
         part = self.obs(4, order["code"])
-        self.engine.process_batch(1, [part], self.head([part]))
+        self.commit([part])
         self.engine.cancel_order(1, order["code"])
         self.restart()
         self.assertEqual(self.engine.create_order(1, 1001, "alex", 10, "d1")["code"], order["code"])
         with self.assertRaises(DomainError):
             self.engine.create_order(1, 1001, "alex", 11, "d1")
         after = self.obs(6, order["code"])
-        [row] = self.engine.process_batch(1, [after], self.head([after]))
+        [row] = self.commit([after])
         self.assertEqual(row["classification"], "late")
         kinds = sorted(p["kind"] for p in self.engine.snapshot(1)["problems"])
         self.assertEqual(kinds, ["late", "partial_closed"])
@@ -255,13 +275,14 @@ class RestartRecoveryTests(ReliabilityCase):
             raise Crash()
 
         self.engine._record = crash_after_insert  # type: ignore[method-assign]
+        self.chain.from_observation(payment)
         with self.assertRaises(Crash):
-            self.engine.process_batch(1, [payment], self.head([payment]))
+            self.chain.commit(self.engine)
         self.restart()
         self.assertEqual(self.engine.list_payments(1), [])
         self.assertEqual(self.engine.get_checkpoint(1), Checkpoint(None, None))
         self.assertEqual(self.engine.get_order(order["code"])["status"], "pending")
-        [row] = self.engine.process_batch(1, [payment], self.head([payment]))
+        [row] = self.chain.commit(self.engine)["payments"]
         self.assertEqual(row["classification"], "allocated")
         self.assert_consistent()
 

@@ -34,6 +34,8 @@ def _save(path, value):
 
 class PersistentMockChain:
     simulated = True
+    history_provider = "till-mock-chain"
+    history_endpoint = "mock:till-persistent-mock-chain"
 
     def __init__(self, path, account):
         self.path = Path(path)

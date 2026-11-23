@@ -25,6 +25,12 @@ Handoff notes for the manager (contract interpretations, see also final report):
   override ``simulation`` from its own mode flag.
 * ``cancel_order`` on an already terminal (or just-expired) order returns the current
   order unchanged rather than raising, per the WebSocket "refresh and show result" rule.
+* Milestone 6B (docs/34-35): schema v2 adds the append-only audited history journal.
+  ``commit_verified_history_batch`` is the only checkpoint-advancing operation; it
+  re-encodes and re-assesses every record with the approved profiles
+  (``history.PRODUCTION_REGISTRY``: positive native payment only, empty non-credit
+  allowlist) and commits evidence, dispositions, payments, order changes and the
+  checkpoint in one transaction. ``history_profiles`` is a code-level test seam only.
 """
 from __future__ import annotations
 
@@ -38,7 +44,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import db
+from . import db, history, journal
 from .contracts import Checkpoint, DomainError, PaymentObservation
 
 __all__ = [
@@ -297,13 +303,32 @@ class OrderEngine:
         *,
         clock: Callable[[], datetime] | None = None,
         code_factory: Callable[[], str] | None = None,
+        history_profiles: "history.ProfileRegistry | None" = None,
+        migrate_legacy: bool = False,
     ) -> None:
+        """``history_profiles`` is a code-level test seam only: the application never
+        passes it, so it always uses :data:`history.PRODUCTION_REGISTRY` (non-credit
+        allowlist empty). There is no environment/config/runtime way to change it."""
+        if history_profiles is None:
+            history_profiles = history.PRODUCTION_REGISTRY
+        if not isinstance(history_profiles, history.ProfileRegistry):
+            raise TypeError("history_profiles must be a ProfileRegistry")
         self._lock = threading.RLock()
         self._clock = clock or _system_clock
         self._code_factory = code_factory or generate_code
         self._closed = False
-        self._conn = db.connect(database_path)
+        self._registry = history_profiles
+        self._history_fault: Callable[[str], None] | None = None  # crash-injection seam (tests)
+        self._conn = db.connect(database_path, migrate_legacy=migrate_legacy)
         self._tx = db.TransactionManager(self._conn, self._lock)
+        try:
+            with self._tx.transaction() as conn:
+                # Release provenance timestamp: wall time, independent of the injected clock.
+                self._approvals = journal.ensure_approvals(conn, self._registry, db.format_ts(_system_clock()))
+        except BaseException:
+            self._closed = True
+            self._conn.close()
+            raise
 
     # -- infrastructure --------------------------------------------------
 
@@ -639,7 +664,10 @@ class OrderEngine:
         """Atomically record, deduplicate and allocate a complete oldest-first batch.
 
         Any invalid member (or checkpoint) raises ``DomainError`` and rolls back every
-        insert, allocation, transition and the checkpoint advance of the batch.
+        insert, allocation and transition of the batch. Since schema v2 (M6B) this
+        payment-only interface never advances the checkpoint: ``checkpoint`` may only
+        restate the stored boundary; any change requires
+        :meth:`commit_verified_history_batch` (also enforced by an SQLite trigger).
         """
         sid = self._seller_id(seller_id)
         if isinstance(payments, (str, bytes)) or not isinstance(payments, Iterable):
@@ -658,12 +686,12 @@ class OrderEngine:
             self._check_batch_order(observations, new_cp)
             if new_cp is not None:
                 self._check_checkpoint_advance(stored, new_cp, observations)
+                if (stored["tx_hash"], stored["tx_lt"]) != (new_cp.tx_hash, new_cp.tx_lt):
+                    # docs/34 §6: no payment-only checkpoint advancement (SQL-enforced too).
+                    raise DomainError("Checkpoint advancement requires a verified complete history batch")
             # Conservative rule: expire by processing time before any allocation.
             self._expire_due(conn, now, seller_id=sid)
             results = [self._record(conn, sid, obs, i, now, old_lt) for i, obs in enumerate(observations)]
-            if new_cp is not None:
-                conn.execute("UPDATE watcher_checkpoints SET tx_hash = ?, tx_lt = ?, updated_at = ? "
-                             "WHERE seller_id = ?", (new_cp.tx_hash, new_cp.tx_lt, now, sid))
             return results
 
     @staticmethod
@@ -719,6 +747,7 @@ class OrderEngine:
             (obs.network, sid, obs.receiving_account, obs.tx_hash, obs.tx_lt, obs.chain_time, now,
              obs.amount_nano, obs.comment, referenced if classification == "allocated" else None,
              referenced, classification))
+        self._fault("after_payment")
         if order is not None:
             received = self._received(conn, order["code"])
             if received >= order["amount_nano"]:
@@ -727,6 +756,7 @@ class OrderEngine:
             else:
                 conn.execute("UPDATE orders SET status = 'underpaid', telegram_sync_pending = 1 "
                              "WHERE code = ?", (order["code"],))
+            self._fault("after_order")
         return self._serialize_payment(
             conn.execute("SELECT * FROM payments WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
@@ -745,6 +775,198 @@ class OrderEngine:
         if order["status"] in ("expired", "cancelled"):
             return "late", code, None
         return "allocated", code, order
+
+    # -- audited history (M6B, docs/34) -------------------------------------
+
+    def _fault(self, stage: str) -> None:
+        hook = self._history_fault
+        if hook is not None:
+            hook(stage)
+
+    @_locked
+    def commit_verified_history_batch(self, window: "history.HistoryWindow") -> dict[str, Any]:
+        """Atomically commit a complete, continuous, fully assessed history window.
+
+        The engine itself re-encodes every row, runs the approved deterministic
+        profile validators on the retained canonical bytes and validates the
+        complete ordered manifest from the stored checkpoint to the captured head.
+        In ONE transaction it compares the expected checkpoint, records evidence,
+        eligible assessments, the batch manifest, every disposition, payment ledger
+        entries/allocations/order transitions (existing rules, processing-time
+        expiry first) and advances the checkpoint exactly to the head.
+
+        * identical replay of a committed batch: no-op (``status = "replay"``);
+        * changed checkpoint: :class:`history.StaleHistoryBatch` (recollect);
+        * any blocked record, continuity/limit problem: blocked evidence and
+          assessments are retained in a separate append-only audit transaction,
+          then :class:`history.HistoryBlocked` is raised (nothing financial moves);
+        * identity/financial-fact conflicts are retained likewise, then
+          :class:`history.HistoryIntegrityError` (non-transient; latched).
+        """
+        window = journal.validate_window(window)
+        sid = self._seller_id(window.seller_id)
+        with self._tx.transaction() as conn:
+            receiver = self._require_seller(conn, sid)["wallet_address"]
+        prepared = journal.prepare(window, receiver, self._registry)
+        failure: Exception | None = None
+        with self._tx.transaction() as conn:
+            stored = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
+                                  (sid,)).fetchone()
+            if stored is None:
+                raise DomainError("Watcher checkpoint is not initialised")
+            clean = not prepared.problems and not prepared.blocked_rows
+            manifest = journal.batch_manifest(window, receiver, prepared) if clean and prepared.rows else None
+            manifest_sha = history.digest_of(manifest) if manifest is not None else None
+            if (stored["tx_hash"], stored["tx_lt"]) != (window.expected.tx_hash, window.expected.tx_lt):
+                if manifest_sha is not None and journal.batch_exists(conn, sid, manifest_sha):
+                    return {"status": "replay", "batch_id": None, "payments": [], "non_credit": 0}
+                raise history.StaleHistoryBatch("history window is stale: the stored checkpoint changed")
+            conflicts = journal.find_conflicts(conn, receiver, prepared)
+            now = self._now_ts()
+            if clean and not conflicts:
+                if prepared.anchor is not None:
+                    journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
+                if not prepared.rows:
+                    return {"status": "noop", "batch_id": None, "payments": [], "non_credit": 0}
+                return self._commit_history(conn, sid, receiver, window, prepared, manifest, manifest_sha, now)
+            failure = self._store_blocked(conn, sid, receiver, window, prepared, conflicts, now)
+        raise failure
+
+    def _store_blocked(self, conn: Any, sid: int, receiver: str, window: "history.HistoryWindow",
+                       prepared: "journal.Prepared", conflicts: list, now: str) -> Exception:
+        """Append blocked evidence/assessments/observation; return the error to raise."""
+        entries = []
+        evidence_ids: list[int] = []
+        storable = not any(code.startswith("evidence_") for code, _ in prepared.problems)
+        first_blocked: tuple[Any, int | None] | None = None
+        for item in prepared.rows:
+            evidence_id = None
+            if storable and item.evidence.raw_text is not None:
+                evidence_id = journal.store_evidence(conn, sid, receiver, window.source, item.evidence, now)
+                self._fault("after_evidence")
+                journal.store_assessment(conn, evidence_id, item.evidence, item.assessment, self._approvals, now)
+                evidence_ids.append(evidence_id)
+            if first_blocked is None and item.assessment.verdict != "eligible":
+                first_blocked = (item, evidence_id)
+            entries.append(journal.manifest_entry(item.index, item.evidence, item.assessment))
+        if prepared.anchor is not None and storable:
+            journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
+        if conflicts:
+            code, text = conflicts[0]
+            journal.store_observation(conn, sid, receiver, window.expected, code,
+                                      "; ".join(t for _, t in conflicts)[:300], entries, now)
+            return history.HistoryIntegrityError(f"history integrity conflict ({code}): {text}", reason_code=code)
+        if prepared.problems:
+            code, text = prepared.problems[0]
+            journal.store_observation(conn, sid, receiver, window.expected, code, text, entries, now)
+            prefix = ("history evidence limit exceeded" if code.startswith("evidence_")
+                      else "history continuity unverified")
+            return history.HistoryBlocked(f"{prefix} ({code}): {text}", reason_code=code,
+                                          evidence_ids=tuple(evidence_ids))
+        item, evidence_id = first_blocked
+        identity = item.evidence.identity or ("unknown", "unknown")
+        journal.store_observation(conn, sid, receiver, window.expected, item.assessment.reason_code,
+                                  item.assessment.explanation, entries, now)
+        return history.HistoryBlocked(
+            f"unsupported transaction lt {identity[1]} hash {identity[0]}: {item.assessment.explanation} "
+            f"[{item.assessment.reason_code}; evidence {evidence_id}]",
+            reason_code=item.assessment.reason_code, evidence_ids=tuple(evidence_ids))
+
+    def _commit_history(self, conn: Any, sid: int, receiver: str, window: "history.HistoryWindow",
+                        prepared: "journal.Prepared", manifest: dict, manifest_sha: str,
+                        now: str) -> dict[str, Any]:
+        self._expire_due(conn, now, seller_id=sid)  # processing-time expiry before allocation
+        stored_ids = []
+        for item in prepared.rows:
+            evidence_id = journal.store_evidence(conn, sid, receiver, window.source, item.evidence, now)
+            self._fault("after_evidence")
+            assessment_id = journal.store_assessment(conn, evidence_id, item.evidence, item.assessment,
+                                                     self._approvals, now)
+            self._fault("after_assessment")
+            stored_ids.append((evidence_id, assessment_id))
+        if prepared.anchor is not None:
+            journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
+        cursor = conn.execute(
+            "INSERT INTO history_batches (network, seller_id, receiving_account, expected_tx_hash, expected_tx_lt, "
+            "head_tx_hash, head_tx_lt, member_count, aggregate_bytes, assessor_version, manifest_json, "
+            "manifest_sha256, committed_at) VALUES ('testnet', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (sid, receiver, window.expected.tx_hash, window.expected.tx_lt, window.head.tx_hash, window.head.tx_lt,
+             len(prepared.rows), prepared.aggregate_bytes, history.ASSESSOR_VERSION,
+             history.canonical_text(manifest), manifest_sha, now))
+        batch_id = cursor.lastrowid
+        self._fault("after_batch")
+        old_lt = None if window.expected.tx_lt is None else int(window.expected.tx_lt)
+        results: list[dict[str, Any]] = []
+        non_credit = 0
+        for position, (item, (evidence_id, assessment_id)) in enumerate(zip(prepared.rows, stored_ids)):
+            assessment = item.assessment
+            payment_id = None
+            if assessment.kind == history.PAYMENT_RECORDED:
+                obs = _validate_observation(assessment.payment, position)
+                if obs.receiving_account != receiver or obs.amount_nano != assessment.value_nano:
+                    raise history.HistoryIntegrityError("payment assessment does not match its evidence")
+                try:
+                    payment = self._record(conn, sid, obs, position, now, old_lt)
+                except DomainError as exc:
+                    raise history.HistoryIntegrityError(f"ledger conflict: {exc}") from None
+                payment_id = payment["id"]
+                results.append(payment)
+            else:
+                non_credit += 1
+            identity, predecessor = item.evidence.identity, item.evidence.predecessor
+            conn.execute(
+                "INSERT INTO history_dispositions (network, seller_id, receiving_account, tx_hash, tx_lt, "
+                "prev_tx_hash, prev_tx_lt, evidence_id, assessment_id, batch_id, batch_position, kind, "
+                "incoming_value_nano, payment_id, reason_code, profile_approval_id, created_at) "
+                "VALUES ('testnet', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (sid, receiver, identity[0], identity[1], predecessor[0], predecessor[1], evidence_id,
+                 assessment_id, batch_id, position, assessment.kind, str(assessment.value_nano), payment_id,
+                 assessment.reason_code, self._approvals[(assessment.profile.profile_id,
+                                                          assessment.profile.version)], now))
+            self._fault("after_disposition")
+        conn.execute("UPDATE watcher_checkpoints SET tx_hash = ?, tx_lt = ?, updated_at = ? WHERE seller_id = ?",
+                     (window.head.tx_hash, window.head.tx_lt, now, sid))
+        self._fault("after_checkpoint")
+        return {"status": "committed", "batch_id": batch_id, "payments": results, "non_credit": non_credit}
+
+    @_locked
+    def record_history_observation(self, seller_id: int, expected: Checkpoint, reason_code: str,
+                                   explanation: str, rows: Sequence[Any],
+                                   source: "history.HistorySource") -> int:
+        """Retain bounded evidence for a window that failed collection (gap/continuity).
+
+        Append-only and deduplicated; never a disposition, payment or checkpoint
+        change. Synthesizes no identity for a missing record.
+        """
+        sid = self._seller_id(seller_id)
+        expected = _validate_checkpoint(expected)
+        if not isinstance(reason_code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason_code):
+            raise DomainError("invalid observation reason code")
+        if not isinstance(source, history.HistorySource):
+            raise DomainError("history source must be a HistorySource")
+        source.validate()
+        rows = list(rows)[:journal.MAX_WINDOW_ROWS]
+        with self._tx.transaction() as conn:
+            receiver = self._require_seller(conn, sid)["wallet_address"]
+            now = self._now_ts()
+            entries = []
+            total = 0
+            for index, row in enumerate(rows):
+                evidence = history.build_evidence(row, source, receiver)
+                total += evidence.raw_bytes
+                if evidence.raw_text is not None and total <= history.MAX_BATCH_BYTES:
+                    journal.store_evidence(conn, sid, receiver, source, evidence, now)
+                entries.append(journal.manifest_entry(index, evidence, None))
+            return journal.store_observation(conn, sid, receiver, expected, reason_code,
+                                             history._bounded(explanation), entries, now)
+
+    @_locked
+    def history_audit_summary(self, seller_id: int) -> dict[str, Any]:
+        """Read-only, redacted journal summary (no raw evidence, no customer data)."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            return journal.audit_summary(conn, sid)
 
     @_locked
     def list_payments(self, seller_id: int) -> list[dict[str, Any]]:

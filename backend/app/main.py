@@ -129,8 +129,14 @@ class Runtime:
                 action = "Charges blocked; checkpoint preserved. Inspect server logs; retrying with bounded backoff."
             elif "unsupported transaction" in self.last_poll_error:
                 blocked = "unsupported_record"
-                action = ("Charges blocked; checkpoint preserved. Till retries from the same checkpoint; "
-                          "a record that stays unsupported needs operator review (no skip or reset exists).")
+                action = ("Charges blocked; checkpoint preserved; blocked evidence retained in the audit "
+                          "journal. Till retries from the same checkpoint; a record that stays unsupported "
+                          "needs operator review and, if ever eligible, a separately approved profile "
+                          "release (no skip or reset exists).")
+            elif "history evidence limit" in self.last_poll_error:
+                blocked = "history_unverified"
+                action = ("Charges blocked; checkpoint preserved. Captured history exceeds the audit "
+                          "evidence bounds; investigate. Evidence is never truncated or split.")
             elif any(word in self.last_poll_error for word in ("gap", "checkpoint", "continuity", "link mismatch",
                                                                "duplicate", "account", "malformed", "page bound")):
                 blocked = "history_unverified"

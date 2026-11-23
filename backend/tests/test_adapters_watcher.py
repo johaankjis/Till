@@ -609,31 +609,63 @@ class TestWatcherFailClosed(WatcherTestCaseBase):
         assert engine.recorded_payments == []
         assert engine.get_checkpoint(1) == EMPTY
 
-    def test_known_safe_skips_do_not_block_the_checkpoint(self):
+    def test_unapproved_zero_and_null_value_records_block_the_checkpoint(self):
+        """M6B contract change (docs/34 §8, docs/35): the former null/zero "known safe
+        skip" no longer advances a production watcher. The production non-credit
+        allowlist is empty, so both records block the whole batch, nothing is applied
+        and the checkpoint is preserved; a synthetic test registry can verify only the
+        explicit-zero internal record and the null-value external record still blocks."""
+        from app import history
+        from history_support import synthetic_registry
+
+        def build():
+            client = watcher.MockChainClient()
+            self.append(client, 1)
+            client.append_payment(
+                RECEIVER, 1, None,
+                mutate=lambda tx: tx["in_msg"].update(source=None, value=None),
+            )
+            client.append_payment(
+                RECEIVER, 1, None,
+                mutate=lambda tx: tx["in_msg"].update(value="0") or tx["description"].update(
+                    credit_ph={"credit": "0"}
+                ),
+            )
+            self.append(client, 1, amount=200000000)
+            return client
+
         engine = FakeEngine()
         engine.initialize_checkpoint(1, EMPTY)
+        poller = self.make_watcher(engine, build())
+        summary = poller.poll_once()
+        assert summary["status"] == "error"
+        assert "unsupported transaction" in poller.last_error
+        assert "non_credit_profile_not_approved" in poller.last_error
+        assert isinstance(poller.last_failure, history.HistoryBlocked)
+        assert engine.process_calls == [] and engine.direct_process_calls == []
+        assert engine.recorded_payments == []
+        assert engine.get_checkpoint(1) == EMPTY
+
+        synthetic = FakeEngine()
+        synthetic.registry = synthetic_registry()
+        synthetic.initialize_checkpoint(1, EMPTY)
+        assert self.make_watcher(synthetic, build()).poll_once()["status"] == "error"  # null external
+        assert synthetic.process_calls == [] and synthetic.get_checkpoint(1) == EMPTY
+
         client = watcher.MockChainClient()
         self.append(client, 1)
-        client.append_payment(
-            RECEIVER, 1, None,
-            mutate=lambda tx: tx["in_msg"].update(source=None, value=None),
-        )
-        client.append_payment(
-            RECEIVER, 1, None,
-            mutate=lambda tx: tx["in_msg"].update(value="0") or tx["description"].update(
-                credit_ph={"credit": "0"}
-            ),
-        )
+        client.append_payment(RECEIVER, 1, None, mutate=lambda tx: tx["in_msg"].update(value="0")
+                              or tx["description"].update(credit_ph={"credit": "0"}))
         self.append(client, 1, amount=200000000)
-        poller = self.make_watcher(engine, client)
-        summary = poller.poll_once()
+        verified = FakeEngine()
+        verified.registry = synthetic_registry()
+        verified.initialize_checkpoint(1, EMPTY)
+        summary = self.make_watcher(verified, client).poll_once()
         assert summary["status"] == "healthy"
-        assert summary["skipped"] == 2
-        assert summary["applied"] == 2
-        batch = engine.process_calls[0]["payments"]
+        assert summary["applied"] == 2 and summary["non_credit"] == 1
+        batch = verified.process_calls[0]["payments"]
         assert [payment.amount_nano for payment in batch] == [500000000, 200000000]
-        # The checkpoint advanced past the skipped rows to the captured head.
-        assert engine.get_checkpoint(1) == Checkpoint(
+        assert verified.get_checkpoint(1) == Checkpoint(
             tx_hash=self.head(client)[0], tx_lt=self.head(client)[1]
         )
 
@@ -661,7 +693,7 @@ class TestWatcherFailClosed(WatcherTestCaseBase):
         self.append(client, 1)
 
         class RejectingEngine(FakeEngine):
-            def process_batch(self, seller_id, batch, checkpoint=None):
+            def commit_verified_history_batch(self, window):
                 raise DomainError("batch member failed validation")
 
         rejecting = RejectingEngine()

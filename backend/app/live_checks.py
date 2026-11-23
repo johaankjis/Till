@@ -286,6 +286,13 @@ def check_ton_account(client, receiver, *, limit: int = 20,
             f"{unsupported} unsupported record(s) in the fetched window would "
             "block watcher checkpoint advancement until reviewed"
         )
+    if skipped:
+        # M6B (docs/34-35): no production non-credit profile is approved, so these
+        # former "skip" records block the audited history commit like unsupported ones.
+        findings.append(
+            f"{skipped} zero/null-value record(s) have no approved non-credit history "
+            "profile and would block watcher checkpoint advancement"
+        )
     head: dict | None
     try:
         head_hash, head_lt = watcher.row_identity(rows[0])
@@ -293,7 +300,7 @@ def check_ton_account(client, receiver, *, limit: int = 20,
     except ValueError:
         head = None
         findings.append("head record identity is malformed")
-    status = FAILED if (continuity or unsupported or head is None) else PASSED
+    status = FAILED if (continuity or unsupported or skipped or head is None) else PASSED
     details.update(rows_examined=len(rows), head=head,
                    normalization={"accepted": accepted, "skip": skipped,
                                  "unsupported": unsupported, "examples": examples})

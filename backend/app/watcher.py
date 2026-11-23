@@ -9,9 +9,13 @@ docs/05-payment-flow.md ("Watcher and recovery"). Handoff notes for the manager
   latest head. The manager provisions the initial boundary (null/null for the
   explicit empty mock history, the captured head for production).
 * ``poll_once()`` never raises: any failure lands in ``.status == "error"`` and
-  ``.last_error`` and leaves the ledger and checkpoint untouched. It applies
-  the whole batch in exactly one ``engine.process_batch`` call, oldest first,
-  with the checkpoint fixed to the head captured before pagination started.
+  ``.last_error`` and leaves the ledger and checkpoint untouched. Milestone
+  6B (docs/34-35): it passes the complete raw window, oldest first, with the
+  head captured before pagination started, to exactly one
+  ``engine.commit_verified_history_batch`` call. The engine re-validates the
+  whole manifest and every record against approved profiles; the watcher no
+  longer classifies or skips records and never uses ``process_batch``.
+  Continuity failures are recorded via ``record_history_observation``.
   It returns a small summary dict (compatible extension, reported).
 * Compatible constructor extension (reported): keyword-only ``clock`` callable
   returning a timezone-aware UTC ``datetime`` for deterministic tests,
@@ -56,8 +60,8 @@ import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
-from app import payments
-from app.contracts import Checkpoint, DomainError, EnginePort, PaymentObservation
+from app import history, payments
+from app.contracts import Checkpoint, DomainError, EnginePort
 
 _DECIMAL = re.compile(r"[0-9]{1,40}")
 _ZERO_HASH = "0" * 64
@@ -75,6 +79,14 @@ class WatcherError(RuntimeError):
 
 class WatcherNetworkError(WatcherError):
     """Bounded network/transport failure while reading testnet data."""
+
+
+class WatcherHistoryError(WatcherError):
+    """Collected history failed continuity verification (reason code retained)."""
+
+    def __init__(self, message: str, reason_code: str) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class WatcherAccessRefused(WatcherNetworkError):
@@ -209,6 +221,8 @@ class ToncenterClient:
     """
 
     ENDPOINT = "https://testnet.toncenter.com/api/v3/transactions"
+    history_provider = "toncenter-testnet-v3"
+    history_endpoint = ENDPOINT
 
     def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
                  api_key: str | None = None, total_timeout: float | None = None) -> None:
@@ -278,9 +292,10 @@ class ToncenterClient:
             if len(body) > self._max_response:
                 raise WatcherNetworkError("response exceeds the size bound")
             try:
-                parsed = json.loads(body)
-            except ValueError:
-                raise WatcherNetworkError("response is not valid JSON") from None
+                # Duplicate keys / non-finite constants rejected; exact numbers only.
+                parsed = history.strict_json_loads(body)
+            except history.EvidenceError:
+                raise WatcherNetworkError("response is not valid strict JSON") from None
             if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
                 raise WatcherNetworkError("response payload is not a transaction list")
             if expired.is_set():
@@ -309,6 +324,8 @@ class MockChainClient:
     """
 
     simulated = True
+    history_provider = "till-mock-chain"
+    history_endpoint = "mock:till-mock-chain"
     _LT_BASE = 100_000_000_000_000
 
     def __init__(self) -> None:
@@ -419,10 +436,11 @@ class Watcher:
     ``poll_once`` fetches the fixed head once, then pages backward with
     inclusive ``end_lt`` to the stored checkpoint (or, for the explicit
     null/null empty-history checkpoint, to the verified zero predecessor),
-    verifying every hash/LT/account link on the way. The fully validated batch
-    is normalized oldest first and applied with one ``engine.process_batch``
+    verifying every hash/LT/account link on the way. The complete window is
+    committed oldest first with one ``engine.commit_verified_history_batch``
     call that atomically advances the checkpoint to the captured head. Any
-    unsupported record, gap, bound exhaustion or network failure leaves the
+    blocked record (including zero/null-value records without an approved
+    non-credit profile), gap, bound exhaustion or network failure leaves the
     ledger and checkpoint untouched and reports ``status == "error"``.
     """
 
@@ -451,6 +469,8 @@ class Watcher:
         self._last_checked_at: str | None = None
         self._last_error: str | None = None
         self._last_failure: Exception | None = None
+        self._collected: list = []  # rows fetched by the current poll (audit record on failure)
+        self._pages = 0
 
     @property
     def status(self) -> str:
@@ -485,7 +505,7 @@ class Watcher:
 
     def poll_once(self) -> dict:
         """Run one bounded recovery poll. Never raises; returns a summary dict."""
-        summary: dict = {"status": "error", "applied": 0, "skipped": 0,
+        summary: dict = {"status": "error", "applied": 0, "skipped": 0, "non_credit": 0,
                          "new_rows": 0, "pages": 0, "checkpoint": None, "error": None}
         try:
             summary = self._poll()
@@ -493,10 +513,18 @@ class Watcher:
             self._status = "error"
             self._last_failure = exc
             self._last_error = str(exc)
+        except history.HistoryBlocked as exc:
+            self._status = "error"
+            self._last_failure = exc
+            self._last_error = str(exc)
         except DomainError as exc:
             self._status = "error"
             self._last_failure = exc
             self._last_error = f"engine rejected watcher input: {exc}"
+        except history.HistoryIntegrityError as exc:
+            self._status = "error"
+            self._last_failure = exc  # non-transient: runtime supervision latches it
+            self._last_error = f"history integrity conflict: {exc}"
         except Exception as exc:  # defensive: the scheduler must survive worker bugs
             self._status = "error"
             self._last_failure = exc
@@ -506,6 +534,18 @@ class Watcher:
         self._last_checked_at = _utc(self._clock)
         summary["last_checked_at"] = self._last_checked_at
         return summary
+
+    def _source(self, observed_at: str, pages: int) -> history.HistorySource:
+        client = self._client
+        simulated = getattr(client, "simulated", False) is True
+        provider = getattr(client, "history_provider", None)
+        endpoint = getattr(client, "history_endpoint", None)
+        if not isinstance(provider, str):
+            provider = "unidentified-" + ("simulation" if simulated else "client")
+        if not isinstance(endpoint, str):
+            endpoint = "unspecified:" + type(client).__name__[:64]
+        return history.HistorySource(provider=provider, endpoint=endpoint, simulated=simulated,
+                                     fetched_at=observed_at, pages=pages)
 
     def _poll(self) -> dict:
         seller = self._engine.get_seller(self._seller_id)
@@ -521,47 +561,50 @@ class Watcher:
         self._poll_deadline = (None if self._max_poll_seconds is None
                                else self._monotonic() + self._max_poll_seconds)
         observed_at = _utc(self._clock)
-        rows, pages, head = self._collect(address, checkpoint)
+        self._collected: list = []
+        self._pages = 0
+        try:
+            rows, pages, head, anchor = self._collect(address, checkpoint)
+        except WatcherHistoryError as exc:
+            # Retain bounded evidence of the failed window (append-only, deduplicated).
+            # An audit failure replaces the error and keeps the watcher blocked.
+            self._engine.record_history_observation(
+                self._seller_id, checkpoint, exc.reason_code, str(exc), list(self._collected),
+                self._source(observed_at, self._pages))
+            raise
         self._check_continue()
-        observations: list[PaymentObservation] = []
-        skipped = 0
-        for row in reversed(rows):  # oldest first
-            self._check_continue()
-            normalized = payments.normalize_transaction(row, address, observed_at)
-            if normalized.disposition == "accepted":
-                observations.append(normalized.payment)
-            elif normalized.disposition == "skip":
-                skipped += 1
-            else:
-                identity = _row_identity(row)
-                raise WatcherError(
-                    f"unsupported transaction lt {identity[1]} hash {identity[0]}: {normalized.reason}"
-                )
-        self._check_continue()
+        summary = {"status": "healthy", "applied": 0, "skipped": 0, "non_credit": 0,
+                   "new_rows": len(rows), "pages": pages,
+                   "checkpoint": Checkpoint(tx_hash=head[0], tx_lt=head[1]) if head else None, "error": None}
         if head is not None:
-            self._engine.process_batch(
-                self._seller_id, observations, checkpoint=Checkpoint(tx_hash=head[0], tx_lt=head[1])
-            )
+            window = history.HistoryWindow(
+                seller_id=self._seller_id, expected=checkpoint,
+                head=Checkpoint(tx_hash=head[0], tx_lt=head[1]),
+                rows=tuple(reversed(rows)),  # oldest first
+                source=self._source(observed_at, pages), anchor=anchor)
+            self._check_continue()
+            # The only checkpoint-advancing path: the engine re-validates and commits
+            # the complete history atomically (no payment-only fallback).
+            result = self._engine.commit_verified_history_batch(window)
+            if not isinstance(result, dict) or result.get("status") not in ("committed", "noop", "replay"):
+                raise WatcherError("engine did not confirm the history commit")
+            summary["applied"] = len(result.get("payments") or [])
+            summary["non_credit"] = summary["skipped"] = int(result.get("non_credit") or 0)
         self._status = "healthy"
         self._last_error = None
         self._last_failure = None
-        return {
-            "status": "healthy",
-            "applied": len(observations),
-            "skipped": skipped,
-            "new_rows": len(rows),
-            "pages": pages,
-            "checkpoint": Checkpoint(tx_hash=head[0], tx_lt=head[1]) if head else None,
-            "error": None,
-        }
+        return summary
 
     # -- history collection -------------------------------------------------
 
-    def _collect(self, address: str, checkpoint: Checkpoint) -> tuple[list[dict], int, tuple[str, str] | None]:
+    def _collect(self, address: str, checkpoint: Checkpoint) -> tuple[list[dict], int, tuple[str, str] | None, dict | None]:
         """Collect the rows strictly newer than the checkpoint, newest first.
 
-        Returns (rows, pages, captured_head); captured_head is None only for a
-        verified empty account with the explicit null/null checkpoint.
+        Returns (rows, pages, captured_head, anchor); captured_head is None only
+        for a verified empty account with the explicit null/null checkpoint, and
+        anchor is the refetched checkpoint record (None for the empty boundary).
+        Continuity failures raise :class:`WatcherHistoryError` with a reason code;
+        rows fetched so far are kept in ``self._collected`` for the audit record.
         """
         rows: list[dict] = []
         seen: set[tuple[str, str]] = set()
@@ -571,7 +614,8 @@ class Watcher:
         empty_checkpoint = checkpoint.tx_hash is None and checkpoint.tx_lt is None
         while True:
             if pages >= self._max_pages:
-                raise WatcherError("page bound exhausted before the stored checkpoint was verified")
+                raise WatcherHistoryError("page bound exhausted before the stored checkpoint was verified",
+                                          "page_bound")
             self._check_continue()
             try:
                 page = self._client.fetch_page(
@@ -582,36 +626,46 @@ class Watcher:
             except Exception as exc:
                 raise WatcherError(f"chain client failure: {type(exc).__name__}") from None
             pages += 1
+            self._pages = pages
+            if isinstance(page, list):
+                self._collected.extend(page[: max(0, journal_row_cap() - len(self._collected))])
             if not page:
                 if expected is None:
                     if empty_checkpoint:
-                        return [], pages, None
-                    raise WatcherError(
-                        "account history unavailable: the head page is empty but a checkpoint exists"
-                    )
-                raise WatcherError("history gap: the expected predecessor page is empty")
+                        return [], pages, None, None
+                    raise WatcherHistoryError(
+                        "account history unavailable: the head page is empty but a checkpoint exists",
+                        "head_page_empty")
+                raise WatcherHistoryError("history gap: the expected predecessor page is empty", "continuity_gap")
             for row in page:
-                _verify_row(row, address)
+                try:
+                    _verify_row(row, address)
+                except WatcherError as exc:
+                    code = "account_mismatch" if "account" in str(exc) else "malformed_identity"
+                    raise WatcherHistoryError(str(exc), code) from None
                 identity = _row_identity(row)
                 if identity in seen:
-                    raise WatcherError("duplicate transaction identity in the fetched window")
+                    raise WatcherHistoryError("duplicate transaction identity in the fetched window",
+                                              "duplicate_identity")
                 seen.add(identity)
             first = _row_identity(page[0])
             if expected is not None and first != expected:
-                raise WatcherError("history gap: the page does not begin at the expected predecessor")
+                raise WatcherHistoryError("history gap: the page does not begin at the expected predecessor",
+                                          "continuity_gap")
             if head is None:
                 head = first
                 if not empty_checkpoint and _lt(first[1]) < _lt(checkpoint.tx_lt):
-                    raise WatcherError("stored checkpoint is newer than the account head")
+                    raise WatcherHistoryError("stored checkpoint is newer than the account head",
+                                              "checkpoint_ahead_of_head")
             for newer, older in zip(page, page[1:]):
                 if _row_predecessor(newer) != _row_identity(older) or _lt(newer["lt"]) <= _lt(older["lt"]):
-                    raise WatcherError("account chain link mismatch inside a page")
+                    raise WatcherHistoryError("account chain link mismatch inside a page", "continuity_gap")
             rows.extend(page)
             stop, index = self._scan_stop(rows, checkpoint)
             if stop == "checkpoint":
-                return rows[:index], pages, head
+                return rows[:index], pages, head, rows[index]
             if stop == "zero":
-                return rows[: index + 1], pages, head
+                return rows[: index + 1], pages, head, None
             expected = _row_predecessor(page[-1])
 
     @staticmethod
@@ -627,11 +681,17 @@ class Watcher:
                 if identity[0] == target[0] and _lt(identity[1]) == target[1]:
                     return ("checkpoint", index)
                 if _lt(identity[1]) == target[1]:
-                    raise WatcherError(
-                        "stored checkpoint conflicts with a different record at the same logical time"
-                    )
+                    raise WatcherHistoryError(
+                        "stored checkpoint conflicts with a different record at the same logical time",
+                        "anchor_conflict")
             if _row_predecessor(row) == (_ZERO_HASH, "0"):
                 if target is None:
                     return ("zero", index)
-                raise WatcherError("reached the account beginning without finding the stored checkpoint")
+                raise WatcherHistoryError("reached the account beginning without finding the stored checkpoint",
+                                          "checkpoint_not_found")
         return ("continue", None)
+
+
+def journal_row_cap() -> int:
+    from app.journal import MAX_WINDOW_ROWS
+    return MAX_WINDOW_ROWS

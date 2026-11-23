@@ -9,6 +9,7 @@ import sqlite3
 import unittest
 
 from app.contracts import Checkpoint, DomainError, PaymentObservation
+from app.history import HistoryIntegrityError
 from test_orders_support import HALF, WALLET, WALLET_2, EngineCase
 
 
@@ -176,15 +177,14 @@ class CheckpointTests(EngineCase):
 
     def test_atomic_batch_and_checkpoint_advance(self):
         o = self.order()
-        rows = self.pay(self.obs(100, o["code"], lt=10), self.obs(1, "x", lt=11),
-                        checkpoint=Checkpoint("head-12", "12"))
+        rows = self.commit(self.obs(100, o["code"], lt=10), self.obs(1, "x", lt=11))
         self.assertEqual(len(rows), 2)
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("head-12", "12"))
+        head = self.chain.head()
+        self.assertEqual(self.engine.get_checkpoint(1), head)
         # Invalid last member: payment, allocation, transition and checkpoint all roll back.
         with self.assertRaises(DomainError):
-            self.pay(self.obs(HALF, o["code"], lt=13), self.obs(1, "y", lt=14, network="mainnet"),
-                     checkpoint=Checkpoint("head-15", "15"))
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("head-12", "12"))
+            self.commit(self.obs(HALF, o["code"], lt=13), self.obs(1, "y", lt=14, account=WALLET_2))
+        self.assertEqual(self.engine.get_checkpoint(1), head)
         self.assertEqual(self.engine.get_order(o["code"])["status"], "underpaid")
         self.assertEqual(len(self.engine.list_payments(1)), 2)
         # Expiry by processing time inside a failed batch also rolls back.
@@ -193,12 +193,18 @@ class CheckpointTests(EngineCase):
             self.pay(self.obs(1, "z", lt=16), checkpoint=Checkpoint("head-12", "12"))
         with self.engine.transaction() as conn:
             self.assertEqual(conn.execute("SELECT status FROM orders").fetchone()[0], "underpaid")
-        self.pay(checkpoint=Checkpoint("head-20", "20"))  # empty batch: expire + advance
+        # M6B (docs/34 §6): the payment-only API may expire at the unchanged boundary, but can
+        # never advance the checkpoint; advancement requires a complete audited history batch.
+        with self.assertRaises(DomainError):
+            self.pay(checkpoint=Checkpoint("head-20", "20"))
+        self.assertEqual(self.engine.get_checkpoint(1), head)
+        self.pay(checkpoint=head)  # empty batch at the unchanged boundary: expire only
         self.assertEqual(self.engine.get_order(o["code"])["status"], "expired")
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("head-20", "20"))
+        self.assertEqual(self.engine.get_checkpoint(1), head)
 
     def test_checkpoint_bounds_and_ordering(self):
-        self.pay(self.obs(1, "a", lt=10), checkpoint=Checkpoint("h10", "10"))
+        [first] = self.commit(self.obs(1, "a", lt=10))
+        boundary = self.chain.head()
         cases = [
             ((), Checkpoint("h9", "9")),                              # backwards
             ((), Checkpoint("other", "10")),                          # same LT, other hash
@@ -207,29 +213,41 @@ class CheckpointTests(EngineCase):
             ((self.obs(1, "c", lt=9),), Checkpoint("h12", "12")),     # unrecorded, before boundary
             ((self.obs(1, "d", lt=14), self.obs(1, "e", lt=13)), Checkpoint("h15", "15")),  # newest first
             ((self.obs(1, "f", lt=13), self.obs(1, "g", lt=13)), Checkpoint("h15", "15")),  # equal LT
+            ((self.obs(1, "h", lt=13),), Checkpoint("h15", "15")),    # valid-looking payment-only advance
         ]
         for observations, cp in cases:
             with self.assertRaises(DomainError, msg=repr(cp)):
                 self.pay(*observations, checkpoint=cp)
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("h10", "10"))
+        self.assertEqual(self.engine.get_checkpoint(1), boundary)
         self.assertEqual(len(self.engine.list_payments(1)), 1)
-        self.pay(checkpoint=Checkpoint("h10", "10"))  # unchanged head is accepted
+        self.pay(checkpoint=boundary)  # unchanged head is accepted
         # Re-observing an already-recorded transaction below the boundary is a no-op.
-        self.pay(self.obs(1, "a", lt=10, tx_hash="hash10", chain_time="2026-11-23T08:00:00Z"),
-                 checkpoint=Checkpoint("h10", "10"))
+        self.pay(PaymentObservation(WALLET, first["tx_hash"], first["tx_lt"], first["chain_time"], 1, "a"),
+                 checkpoint=boundary)
+        self.assertEqual(len(self.engine.list_payments(1)), 1)
+        # The journal path: an already committed record presented again as "new" history is
+        # an identity conflict (latched, non-transient), never re-applied.
+        with self.assertRaises(HistoryIntegrityError):
+            self.engine.commit_verified_history_batch(self.chain.window(boundary, rows=[self.chain.rows[0]]))
+        self.assertEqual(self.engine.get_checkpoint(1), boundary)
+        self.assertEqual(len(self.engine.list_payments(1)), 1)
 
     def test_empty_history_boundary(self):
         with self.assertRaises(DomainError):
             self.pay(self.obs(1, "x", lt=1), checkpoint=Checkpoint(None, None))
         self.pay(checkpoint=Checkpoint(None, None))
-        self.pay(self.obs(1, "x", lt=1), checkpoint=Checkpoint("h1", "1"))
-        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint("h1", "1"))
+        with self.assertRaises(DomainError):  # payment-only advancement from empty is refused
+            self.pay(self.obs(1, "x", lt=1), checkpoint=Checkpoint("h1", "1"))
+        self.assertEqual(self.engine.get_checkpoint(1), Checkpoint(None, None))
+        self.commit(self.obs(1, "x", lt=1))
+        self.assertEqual(self.engine.get_checkpoint(1), self.chain.head())
+        self.assertEqual(self.engine.get_checkpoint(1).tx_lt, "1")
 
     def test_uint64_lt_compared_numerically(self):
         top = 2**64 - 1
-        self.pay(self.obs(1, "x", lt=9), checkpoint=Checkpoint("h9", "9"))
-        self.pay(self.obs(1, "y", lt=100), checkpoint=Checkpoint("h100", "100"))  # "100" < "9" as text
-        self.pay(self.obs(1, "z", lt=top), checkpoint=Checkpoint("top", str(top)))
+        self.commit(self.obs(1, "x", lt=9))
+        self.commit(self.obs(1, "y", lt=100))  # "100" < "9" as text
+        self.commit(self.obs(1, "z", lt=top))
         self.assertEqual(self.engine.get_checkpoint(1).tx_lt, str(top))
 
 
@@ -239,7 +257,7 @@ class ImmutabilityTests(EngineCase):
     def setUp(self):
         super().setUp()
         self.o = self.order()
-        self.pay(self.obs(HALF, self.o["code"], lt=10), checkpoint=Checkpoint("h10", "10"))
+        self.commit(self.obs(HALF, self.o["code"], lt=10))
 
     def assertRejected(self, sql, params=()):
         with self.assertRaises(sqlite3.IntegrityError, msg=sql):

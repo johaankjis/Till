@@ -249,7 +249,21 @@ class TestNormalizeRejectsProbeUnsupportedProfile:
 
 
 class TestNormalizeSkips:
-    """Provably valueless records are a known safe skip; they never block."""
+    """Adapter-level ``skip`` is only a non-credit *candidate* classification.
+
+    M6B contract change (docs/34 §8, docs/35): it is no longer a verdict that lets
+    a watcher advance. The engine's audited assessment blocks these records
+    unless an approved non-credit profile verifies them, and the production
+    non-credit allowlist is empty (``assert_blocked_in_production``).
+    """
+
+    @staticmethod
+    def assert_blocked_in_production(tx):
+        from app import history
+        verdict = history.assess_row(tx, "0:" + "1" * 64, history.PRODUCTION_REGISTRY)
+        assert verdict.verdict == "blocked"
+        assert verdict.reason_code == "non_credit_profile_not_approved"
+        assert verdict.profile is None and verdict.value_nano is None
 
     def base(self):
         return deepcopy(load_probe_fixture("synthetic-till-code")["transaction"])
@@ -262,12 +276,14 @@ class TestNormalizeSkips:
         assert result.disposition == "skip"
         assert result.payment is None
         assert "external" in result.reason
+        self.assert_blocked_in_production(tx)
 
     def test_external_message_with_explicit_zero_value_is_skip(self):
         tx = self.base()
         tx["in_msg"]["source"] = None
         tx["in_msg"]["value"] = "0"
         assert payments.normalize_transaction(tx, "0:" + "1" * 64).disposition == "skip"
+        self.assert_blocked_in_production(tx)
 
     def test_zero_value_internal_message_is_skip(self):
         tx = self.base()
@@ -276,6 +292,7 @@ class TestNormalizeSkips:
         result = payments.normalize_transaction(tx, "0:" + "1" * 64)
         assert result.disposition == "skip"
         assert "zero-value" in result.reason
+        self.assert_blocked_in_production(tx)
 
     def test_zero_value_internal_with_bounced_message_is_not_skipped(self):
         tx = self.base()
