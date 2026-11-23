@@ -1461,4 +1461,3 @@ export function buildLensViewModel(
   }
   return buildIdleView(state)
 }
-

@@ -47,12 +47,15 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 21 | [Live demo setup](21-live-demo-setup.md) | Consolidated operator setup and remaining gates |
 | 22 | [Milestone 4 results](22-milestone-4-results.md) | Worker provenance, combined tests and blocked visual/live gates |
 
-| 23 | [Glasses design system](23-glasses-design-system.md) | User-supplied static lens specification |
+| 23 | [Glasses design system](23-glasses-design-system.md) | v1.2 native-first layout, finite motion and calibration boundaries |
 | 24 | [Milestone 5A handoff](24-milestone-5a-handoff.md) | Ownership, preserved behavior and validation boundary |
 | 25 | [Milestone 5A results](25-milestone-5a-results.md) | Static renderer evidence, Mac sync and smoke checklist |
 
 | 26 | [Milestone 5B handoff](26-milestone-5b-handoff.md) | Argon ownership, compact hierarchy and motion bounds |
 | 27 | [Milestone 5B results](27-milestone-5b-results.md) | Final style/progress/fallback evidence and Mac checks |
+
+| 28 | [Milestone 5C handoff](28-milestone-5c-handoff.md) | Native parity, one Argon worker and bounded motion contract |
+| 29 | [Milestone 5C results](29-milestone-5c-results.md) | Integrated evidence, supported transitions and Mac acceptance |
 
 ## References
 

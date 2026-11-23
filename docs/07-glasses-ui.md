@@ -1,10 +1,13 @@
 # 7. Glasses UI contract
 
-Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. M5A/M5B use three text regions, normally one short line each, with explicit multiline variants for exact amounts/identities. About 28 characters is a normal-line target, not proof of native fit. ASCII is the default; verify long variants on the simulator.
+Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. M5A/M5B/M5C use three text regions, normally one short line each, with explicit multiline variants for exact amounts/identities. About 28 characters is a normal-line target, not proof of native fit. ASCII is the default; verify long variants on the simulator.
 
 Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. M3 adds LISTENING, partial transcripts and processing/preview while retaining hardcoded 0.5-GRAM mode by default. Explicit browser voice simulation is implemented; physical capture remains gated. The menu design below remains future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
 
 M5B implements [design v1.1](23-glasses-design-system.md) with compact status `(32,20,512,36)`, primary `(24,68,528,88)` with padding8 and footer `(32,168,512,76)`. Primary is the sole input-capture container; text alignment targets x32 and inter-region gaps are 12 px. Native brightness 2/4 and a CONFIRM outline use declared SDK fields; progress is lightweight text. Optional 150 ms PAID accent remains off by default. [M5B results](27-milestone-5b-results.md) record exact styles/fallbacks and pending new native checks. Johaan reports successful M5A native layouts/settlement; historical synchronization/regression details remain in [M5A results](25-milestone-5a-results.md). Earlier screen sketches below are conceptual; the design system governs current region placement and wording.
+
+
+M5C keeps that geometry and updates [design v1.2](23-glasses-design-system.md): shared financial/decorative view model, uniform neutral browser typography labelled uncalibrated, explicit local Animations switch (default OFF), OS reduced-motion override, and finite150–300ms text accents. PAID is immediate and still ends at4s. Decorative frames never gate an already-delivered proposal. Native typography, borders, brightness and timing remain pending; see [M5C results and Mac checklist](29-milestone-5c-results.md).
 
 ## Screens (0.5 GRAM example)
 

@@ -1,8 +1,8 @@
 # Till — Glasses Design System
 
-**Version:** 1.2 · M5C native-first presentation/motion candidate  
+**Version:** 1.2 · M5C native-first presentation/motion candidate
 **Target:** Even G2, 576 × 288 px per lens  
-**Baseline:** Milestone 5B (`088ad4f949cec75b798d70965712114ebd59f93d`). Earlier v1.0/v1.1 remain in Git history; v1.2 changes presentation only.  
+**Baseline:** Milestone 5B (`088ad4f949cec75b798d70965712114ebd59f93d`). Earlier v1.0/v1.1 remain in Git history; v1.2 changes presentation only.
 **Concept:** A quiet, glanceable checkout terminal. One glance tells the seller what happened and what to do next.
 
 M5B input: Johaan reports successful Mac native rendering of IDLE, CONFIRM, WAITING, UNDERPAID and OFFLINE, and successful PAID settlement. The layout is readable but too spread out and visually uniform. These are operator-reported M5A results, not validation of the new v1.1 coordinates, styles or effects. Physical G2 and native microphone remain unverified.
@@ -141,7 +141,7 @@ The contextual action menu (today's total, cancel, back) is a separate gated fea
 
 Expose an explicit **Animations on/off** companion setting that also applies to native rendering. Default off pending Mac validation. The setting is presentation-only, never sent as a financial command. Respect the OS reduced-motion preference: it selects the complete static final frame regardless of the stored setting. Switching off mid-transition cancels remaining frames and renders the current authoritative static view. No recording/mic/provider gate changes.
 
-The following is the concrete sequence target; final supported mechanisms/frame values must be reconciled in the integration report. Geometry remains the compact §2 layout unless a source-validated icon needs a documented non-overlapping variant; exact financial content takes priority. Financial status, amount/customer, mode and action are visible at t=0. Decorative frames do not extend timers or enable/disable a charge.
+The following is the implemented sequence contract; exact frame text and validation evidence follow below and in the M5C report. Geometry remains the compact §2 layout unless a source-validated icon needs a documented non-overlapping variant; exact financial content takes priority. Financial status, amount/customer, mode and action are visible at t=0. Decorative frames do not extend timers or enable/disable a charge.
 
 | Transition | Authoritative frame t=0 | Optional finite sequence | Static fallback |
 |---|---|---|---|
@@ -161,6 +161,28 @@ One transition generation owns its pending timers/frames. Authoritative replacem
 
 Preserve M5A/M5B last-success bookkeeping, no-op-drain liveness, cadence, capture count, exit halt and confirmation safety. **Decorative readiness is not financial readiness:** once the exact current proposal/action/layout is delivered, a pending accent must not block a confirmation tap. Conversely, motion may not let a different/undelivered proposal be confirmed. Separate the proposal delivery identity from changing decorative phase and test both cases. Four-second PAID acknowledgement starts at observation of backend settlement and is never extended by animation.
 
+
+### Implemented v1.2 frame values and controls
+
+The compact coordinates and SDK fields in §2 are unchanged from v1.1. No new native font or image mechanism is claimed. Companion and SDK preview use uniform normal monospace typography, `clamp(11px, 2.4vw, 14px)` and line-height1.28; this is an uncalibrated responsive browser proxy, not a measured LVGL font. Palette is black/white/gray; no hero weight/size, green card fill, shadow or dashed guides. Requested companion styles and accepted mock-host styles are distinguished. A 26-character normal-line budget is a layout heuristic; complete 32-character usernames use explicit stacked variants and still require native fit verification.
+
+| Transition | Implemented optional frames after complete t=0 view |
+|---|---|
+| CONFIRM entry | At150ms prefix action with `> ` if it fits; no new rebuild |
+| LISTENING entry | At150/300ms append `[.]` / `[..]` to `Wait for ready` or `Tap to stop`; honest Sim voice/actual capture labels remain. A listening ACK changes the prompt; first transcript/processing/stop cancels the marks |
+| Order created → WAITING | At180ms status `Waiting [+] | MODE` (short multi-order variant if it fits), no delivery claim |
+| WAITING tick | Existing changed-content countdown/8-cell bucket, <=1Hz; no decorative timer |
+| Underpaid update | At150ms prefix shortage status with `! ` if it fits; exact balance and integer paid bucket change immediately |
+| PAID | Immediate `[OK] PAID | MODE`, exact details and `Sale complete`; at150ms footer `[+] Sale complete`, at300ms `[OK] Sale complete`. Exact `Extra ... GRAM` replaces Sale complete for overpayments; a second line is used when needed |
+| Four-second return | Target IDLE/WAITING immediately at4000ms; at4150ms prefix its action/status with `> ` if it fits |
+
+Default Animations is OFF. The companion checkbox is available on both normal native-companion `/` and browser `?preview=1`. Preference is stored locally under `till.g2.animations.v1::<normalized API base>` and never sent to the backend. OS reduced-motion overrides ON, including changes during a sequence. OFF/reduced-motion presents the complete static current view, with zero remaining decorative timers; turning ON does not replay earlier settlement. Legacy M5B programmatic PAID-only options remain compatible, but the application uses the single explicit M5C setting.
+
+The scheduler owns one generation and at most two decorative timers. New state/draft, authoritative settlement, user navigation, disconnect/hydration, exit/dispose or motion controls supersede pending decoration. The serialized renderer discards remaining old work after an in-flight bridge request returns, preserving last-success bookkeeping. A delivered financial `confirmDeliveryIdentity` is independent of accent phase: pending decoration cannot prevent an already-delivered valid proposal being confirmed; a new undelivered proposal remains blocked.
+
+Telemetry reports upgrade count, last/max serialized upgrade payload bytes and total attempted create/rebuild/upgrade bytes. Deterministic mock tests assert <=2 decorative calls after t=0, <=500 serialized bytes per tested text upgrade, and <=2500 total bytes for tested transitions. These are tested scenarios and nominal scheduling times, not universal runtime guarantees or measured Bluetooth latency. Delayed transport coalesces frames rather than guaranteeing all accents arrive on schedule.
+
+`ImageRawDataUpdate` accepts arrays/strings/buffers, but pinned SDK types/serializer/README do not define a usable pixel encoding/stride/header. No raster checkmark is shipped. ASCII `[OK] PAID` plus bounded text accents is the supported success treatment. Native font/brightness/border visibility and actual150–300ms delivery remain Mac acceptance gates; physical BLE remains unmeasured.
 
 ## 5. Engineering contract
 

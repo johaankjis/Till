@@ -2442,4 +2442,3 @@ describe('Milestone 5C native visual parity, all 7 finite transitions, confirmat
     flow.dispose()
   })
 })
-

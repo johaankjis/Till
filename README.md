@@ -2,7 +2,7 @@
 
 Even G2 seller terminal with an **explicit offline voice-to-charge simulation** and the preserved M2 hardcoded fallback. Tap → scripted transcript → deterministic charge proposal → seller confirmation → durable order → mock Telegram request → fabricated testnet transaction → WebSocket payment state. Native microphone, Deepgram and Claude API integration have source/mock evidence and remain behind live-verification gates. No signing, custody, mainnet or production menu bindings. Milestone 4 adds an explicitly gated testnet payment entrypoint, separate receiver/database validation and readiness diagnostics; live acceptance remains pending operator checks.
 
-Milestone 5B compacts the three-region design with SDK-supported brightness/card candidates, text progress indicators and a static success stamp. See [M5B results and Mac smoke instructions](docs/27-milestone-5b-results.md) and [design v1.1](docs/23-glasses-design-system.md). Johaan reports successful M5A native layouts/settlement; new M5B visuals remain pending. The optional 150 ms accent is implemented/tested but disabled by default; no continuous animation is used.
+Milestone 5C adds native-first parity cleanup and finite text feedback, especially immediate `[OK] PAID` with optional150/300ms accents. See [M5C results and Mac validation instructions](docs/29-milestone-5c-results.md) and [design v1.2](docs/23-glasses-design-system.md). The companion **Animations** checkbox defaults OFF, persists locally, and respects OS reduced-motion. Prior M5A native results were operator-reported; new typography/brightness/borders/motion require Mac calibration. No continuous animation or native image encoding is assumed.
 
 ## Local setup
 
