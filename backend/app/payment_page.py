@@ -95,7 +95,7 @@ def _qr_svg(data: str) -> str:
 
 
 def render_payment_page(order: dict, seller: dict, public_base_url: str,
-                        *, simulation: bool = False) -> str:
+                        *, simulation: bool = False, now: datetime | None = None) -> str:
     """Render the escaped public payment page for one serialized order.
 
     ``order`` is an engine-serialized order dict (docs/15) and ``seller`` the
@@ -128,7 +128,7 @@ def render_payment_page(order: dict, seller: dict, public_base_url: str,
     # Recompute on every visit; never trust the serialized remainder.
     remaining = max(amount - received, 0)
     extra = max(received - amount, 0)
-    now = datetime.now(timezone.utc)
+    now = now if now is not None else datetime.now(timezone.utc)
     deadline_passed = expires_at <= now
     active = status in _ACTIVE and not deadline_passed and remaining > 0
     simulation = bool(simulation) or canonical == payments.SYNTHETIC_RECEIVER

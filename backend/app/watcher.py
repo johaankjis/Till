@@ -283,6 +283,8 @@ class ToncenterClient:
                 raise WatcherNetworkError("response is not valid JSON") from None
             if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
                 raise WatcherNetworkError("response payload is not a transaction list")
+            if expired.is_set():
+                raise WatcherNetworkError("testnet request exceeded its total deadline")
             return parsed["transactions"]
         except WatcherNetworkError:
             raise
@@ -448,6 +450,7 @@ class Watcher:
         self._status = "catching_up"
         self._last_checked_at: str | None = None
         self._last_error: str | None = None
+        self._last_failure: Exception | None = None
 
     @property
     def status(self) -> str:
@@ -461,8 +464,13 @@ class Watcher:
     def last_error(self) -> str | None:
         return self._last_error
 
+    @property
+    def last_failure(self) -> Exception | None:
+        """Internal supervision evidence; never included in wire summaries."""
+        return self._last_failure
+
     def request_stop(self) -> None:
-        """Ask an in-flight poll to stop at its next page boundary (thread-safe).
+        """Ask an in-flight poll to stop at its next page/commit boundary (thread-safe).
 
         A stopped poll fails closed before any engine write; it never applies a
         partial batch. Subsequent polls also refuse to start (shutdown only).
@@ -483,12 +491,15 @@ class Watcher:
             summary = self._poll()
         except WatcherError as exc:
             self._status = "error"
+            self._last_failure = exc
             self._last_error = str(exc)
         except DomainError as exc:
             self._status = "error"
+            self._last_failure = exc
             self._last_error = f"engine rejected watcher input: {exc}"
         except Exception as exc:  # defensive: the scheduler must survive worker bugs
             self._status = "error"
+            self._last_failure = exc
             self._last_error = f"unexpected watcher failure: {type(exc).__name__}"
         summary.setdefault("status", self._status)
         summary.setdefault("error", None if self._status == "healthy" else self._last_error)
@@ -511,9 +522,11 @@ class Watcher:
                                else self._monotonic() + self._max_poll_seconds)
         observed_at = _utc(self._clock)
         rows, pages, head = self._collect(address, checkpoint)
+        self._check_continue()
         observations: list[PaymentObservation] = []
         skipped = 0
         for row in reversed(rows):  # oldest first
+            self._check_continue()
             normalized = payments.normalize_transaction(row, address, observed_at)
             if normalized.disposition == "accepted":
                 observations.append(normalized.payment)
@@ -524,12 +537,14 @@ class Watcher:
                 raise WatcherError(
                     f"unsupported transaction lt {identity[1]} hash {identity[0]}: {normalized.reason}"
                 )
+        self._check_continue()
         if head is not None:
             self._engine.process_batch(
                 self._seller_id, observations, checkpoint=Checkpoint(tx_hash=head[0], tx_lt=head[1])
             )
         self._status = "healthy"
         self._last_error = None
+        self._last_failure = None
         return {
             "status": "healthy",
             "applied": len(observations),

@@ -12,8 +12,10 @@ configured ``poll_interval`` (``base``):
   has been latched, or when the last verified successful poll is older than
   ``stale_after = STALE_POLLS * base + STALE_ALLOWANCE``. Freshness can only
   make health stricter: it never turns a failed poll healthy.
-* One poll may run at most ``POLL_DEADLINE`` (checked between pages) and each
-  live chain request has its own total transport deadline (watcher.py).
+* ``POLL_DEADLINE`` is checked between pages, during normalization and before
+  commit. A live request has a watchdog (watcher.py); an in-flight request or
+  uninterruptible resolver can overshoot the poll deadline. Late results cannot
+  advance the checkpoint after the deadline is observed.
 * Shutdown asks the poll thread to stop and waits up to ``SHUTDOWN_JOIN`` for
   it to finish before the engine may be closed; thread cancellation is not
   thread termination, so the engine is left open (and reported) if the thread
@@ -67,7 +69,7 @@ class PollPolicy:
 def is_transient(exc: BaseException) -> bool:
     """Recoverable iteration errors; everything else latches a visible fault.
 
-    Busy/locked SQLite (``OperationalError``) and bounded transport/timeouts are
+    Only busy/locked SQLite (``OperationalError``) and bounded transport/timeouts are
     retried. Integrity/corruption/closed-storage and unknown runtime errors are
     never treated as transient, so they cannot later appear healthy.
     """
@@ -75,7 +77,13 @@ def is_transient(exc: BaseException) -> bool:
     from .telegram import TelegramError
     from .watcher import WatcherError
     if isinstance(exc, sqlite3.OperationalError):
-        return True
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code is not None:
+            return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        # Explicit fallback for test doubles / older Python SQLite wrappers.
+        return str(exc).lower() in {
+            "database is locked", "database table is locked", "database is busy",
+        }
     if isinstance(exc, sqlite3.Error):
         return False
     return isinstance(exc, (asyncio.TimeoutError, OSError, TelegramError, WatcherError, DomainError))

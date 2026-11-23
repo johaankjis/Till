@@ -226,6 +226,9 @@ class Runtime:
                 self.last_poll_error = None
             else:
                 self.last_poll_error = self.watcher.last_error or "watcher poll failed"
+                failure = self.watcher.last_failure
+                if failure is not None and not is_transient(failure):
+                    self._latch(failure)
             self._report()
             return ok
 
@@ -450,7 +453,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         public_order(rt.engine, code, simulation=config.simulation)  # validates existence and runs expiry
         order = rt.engine.get_order(code)
         seller = rt.engine.get_seller(order["seller_id"])
-        return render_payment_page(order, seller, rt.public_base_url, simulation=config.simulation)
+        return render_payment_page(order, seller, rt.public_base_url, simulation=config.simulation, now=rt.engine.now())
 
     @app.get("/demo/messages")
     async def messages(request: Request):

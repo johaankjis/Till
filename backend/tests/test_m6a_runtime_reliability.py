@@ -753,3 +753,83 @@ def test_toncenter_total_deadline_unblocks_trickling_response():
         ToncenterClient(timeout=10, total_timeout=5)
     with pytest.raises(ValueError):
         ToncenterClient(timeout=10, total_timeout=61)
+
+
+# Manager review: failures caught inside the watcher must reach supervision.
+@pytest.mark.parametrize("failure,latched", [
+    (sqlite3.OperationalError("database is locked"), False),
+    (sqlite3.OperationalError("disk I/O error"), True),
+    (sqlite3.IntegrityError("constraint failed"), True),
+    (RuntimeError("worker bug"), True),
+])
+def test_poll_thread_failure_classification_persists_after_recovery(tmp_path, failure, latched):
+    async def scenario():
+        rt = make_runtime(tmp_path)
+        try:
+            with patch.object(rt.engine, "get_seller", side_effect=failure):
+                assert await rt.poll() is False
+            assert (rt.fault is not None) is latched
+            assert rt.watcher.last_failure is failure
+            assert await rt.poll() is True
+            assert rt.watcher.last_failure is None
+            assert (rt.fault is not None) is latched
+        finally:
+            await rt.shutdown()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_final_history_page_stop_or_deadline_never_commits(stop):
+    mono = FakeMonotonic()
+    engine, client, poller = poller_with_rows(1, max_poll_seconds=10, monotonic=mono)
+    original = client.fetch_page
+    def fetch(*args):
+        rows = original(*args)
+        if stop:
+            poller.request_stop()
+        else:
+            mono.advance(11)
+        return rows
+    client.fetch_page = fetch
+    assert poller.poll_once()["status"] == "error"
+    assert engine.process_calls == []
+    assert engine.get_checkpoint(1) == Checkpoint(None, None)
+
+
+def test_payment_page_obeys_injected_application_clock(tmp_path):
+    with mock_app(tmp_path) as (client, rt, token, clock):
+        with client.websocket_connect("/ws") as ws:
+            authenticate(ws, token)
+            _, order = confirm_new_order(ws)
+            page = client.get("/pay/" + order["code"])
+            assert "amount=500000000" in page.text
+            clock.advance(minutes=10)
+            page = client.get("/pay/" + order["code"])
+            assert "amount=500000000" not in page.text
+
+
+def test_toncenter_rejects_success_after_deadline():
+    class Timer:
+        def __init__(self, seconds, callback):
+            self.callback = callback
+        def start(self):
+            self.callback()
+        def cancel(self):
+            pass
+    class Response:
+        status = 200
+        def read(self, size):
+            return b'{"transactions": []}'
+    class Connection:
+        sock = None
+        def __init__(self, *args, **kwargs):
+            pass
+        def request(self, *args, **kwargs):
+            pass
+        def getresponse(self):
+            return Response()
+        def close(self):
+            pass
+    with patch("app.watcher.threading.Timer", Timer), patch("app.watcher.http.client.HTTPSConnection", Connection):
+        with pytest.raises(watcher.WatcherNetworkError, match="total deadline"):
+            ToncenterClient().fetch_page(ADAPTER_RECEIVER, 1)

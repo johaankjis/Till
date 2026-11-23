@@ -60,6 +60,9 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 30 | [Milestone 6 execution plan](30-milestone-6-execution-plan.md) | Review reconciliation, latest operator readiness, ordered live gates and proposed worker scopes |
 | 31 | [Archived Fable review](31-fable-review-archive.md) | Unedited historical read-only report at exact M4 review SHA; recommendations are not implemented fixes |
 
+| 32 | [Milestone 6A handoff](32-milestone-6a-handoff.md) | Bounded reliability scope, approved policies and unchanged recovery contract |
+| 33 | [Milestone 6A results](33-milestone-6a-results.md) | Integration evidence, verified F3–F6 fixes, partial F1 and remaining decisions |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place
