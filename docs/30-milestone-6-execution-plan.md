@@ -44,6 +44,8 @@ M6A updates: F3–F6 have offline-verified corrections; F1 has bounded retry/rec
 | F11 Low / by design | `orders.py:662,745`: first processing at/after expiry is late; confirmed documented policy | Retain rule and disclose it; do not change credit semantics to mask outages |
 | F12 Low | `voice_connection.py:191`, `main.py:359`: drafts lack server-side TTL; confirmed | P2 optional bounded draft lifetime after reliability fixes; preserve explicit confirm/idempotency/revalidation |
 
+**F1 proposal prepared:** [audited history recovery contract](34-f1-recovery-contract-proposal.md) is pending user approval. Preparation was approved; the proposed schema/interface/profile changes are not implemented or approved. The F1 status above remains partial.
+
 ### Why the review recommendations are not automatic implementation contracts
 
 F1's quarantine suggestion changes the approved payment/recovery contract and likely schema/snapshot interfaces. First agree exactly which validated non-credit records may advance, how raw evidence is retained safely, how unknown incoming value is surfaced/reconciled and how restart/dedup remain atomic. Unsupported evidence is not proof of failure or harmlessness. Missing identity, broken continuity and uncertain credited value still block. Never create fictional allocated ledger payments or an unrestricted skip command.

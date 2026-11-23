@@ -63,6 +63,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 32 | [Milestone 6A handoff](32-milestone-6a-handoff.md) | Bounded reliability scope, approved policies and unchanged recovery contract |
 | 33 | [Milestone 6A results](33-milestone-6a-results.md) | Integration evidence, verified F3–F6 fixes, partial F1 and remaining decisions |
 
+| 34 | [F1 recovery contract proposal](34-f1-recovery-contract-proposal.md) | Proposed only: immutable evidence, narrow non-credit eligibility, atomic history journal and recovery acceptance |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place
