@@ -409,7 +409,7 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     expect(store.getState().screen).toBe('PROBLEM')
     expect(store.getState().lensView.regions.status).toContain('Payment short')
     expect(store.getState().lensView.regions.primary).toBe('0.2 GRAM remaining')
-    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.3 / 0.5 paid')
+    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.3 / 0.5 paid\n[####----] | ...2M6R8X')
     expect(store.getState().lensText).not.toContain('Requesting remainder')
 
     // Tap dismisses partial problem locally without deleting evidence, returning to WAITING.
@@ -430,7 +430,7 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     store.applySnapshot(makeSnapshot({ open_orders: [partial2] }), false)
     expect(store.getState().screen).toBe('PROBLEM')
     expect(store.getState().lensView.regions.primary).toBe('0.1 GRAM remaining')
-    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.4 / 0.5 paid')
+    expect(store.getState().lensView.regions.footer).toBe('@alex | 0.4 / 0.5 paid\n[######--] | ...2M6R8X')
 
     // Remainder + overpayment settles order -> newly observed PAID triggers 4-second celebration!
     const paidOrder = makeOrder({
@@ -453,7 +453,7 @@ describe('payment transitions, partial state, problems, and collision-safe scrol
     const paidState = store.getState()
     expect(paidState.screen).toBe('PAID')
     expect(paidState.paidView?.isCelebration).toBe(true)
-    expect(paidState.lensView.regions.status).toBe('PAID | MOCK')
+    expect(paidState.lensView.regions.status).toBe('[OK] PAID | MOCK')
     expect(paidState.lensView.regions.primary).toBe('0.5 GRAM | @alex')
     expect(paidState.lensView.regions.footer).toBe('Extra 0.1 GRAM')
 

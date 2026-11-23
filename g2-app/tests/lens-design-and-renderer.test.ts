@@ -12,6 +12,10 @@ import {
   LENS_REGIONS,
   LENS_TEXT_MAX_BYTES,
   buildLensViewModel,
+  buildPlainFallbackStyleModel,
+  computeCountdownProgressBucket,
+  computePaidProgressBucket,
+  formatEightCellBar,
   validateConfirmCustomerIdentity,
   type LensViewStateInput,
 } from '../src/lens-view-model'
@@ -273,10 +277,13 @@ function assertRegionContracts(view: ReturnType<typeof buildLensViewModel>): voi
   expect(sdk.validateEvenHubPageContainer(container)).toEqual({ valid: true })
 }
 
-describe('Milestone 5A static three-region layout & SDK 0.0.16 validation', () => {
-  it('enforces exact 576x288 geometry, single capture container, stable IDs, and zero unverified SDK fields', () => {
+describe('Milestone 5A & 5B static three-region layout & SDK 0.0.16 validation', () => {
+  it('enforces exact 576x288 compact geometry, single capture container, stable IDs, and validated SDK fields', () => {
     expect(LENS_CANVAS.width).toBe(576)
     expect(LENS_CANVAS.height).toBe(288)
+    expect(LENS_CANVAS.effectiveTextX).toBe(32)
+    expect(LENS_CANVAS.verticalGap).toBe(12)
+    expect(LENS_CANVAS.bottomClearance).toBe(44)
     expect(LENS_REGIONS).toHaveLength(3)
 
     expect(
@@ -287,33 +294,38 @@ describe('Milestone 5A static three-region layout & SDK 0.0.16 validation', () =
         y: r.yPosition,
         w: r.width,
         h: r.height,
+        pad: r.paddingLength,
+        textX: r.effectiveTextX,
+        textColor: r.defaultTextColor,
         capture: r.isEventCapture,
       })),
     ).toEqual([
-      { role: 'status', id: 1, x: 24, y: 24, w: 528, h: 40, capture: 0 },
-      { role: 'primary', id: 2, x: 24, y: 94, w: 528, h: 64, capture: 1 },
-      { role: 'footer', id: 3, x: 24, y: 194, w: 528, h: 60, capture: 0 },
+      { role: 'status', id: 1, x: 32, y: 20, w: 512, h: 36, pad: 0, textX: 32, textColor: 2, capture: 0 },
+      { role: 'primary', id: 2, x: 24, y: 68, w: 528, h: 88, pad: 8, textX: 32, textColor: 4, capture: 1 },
+      { role: 'footer', id: 3, x: 32, y: 168, w: 512, h: 76, pad: 0, textX: 32, textColor: 2, capture: 0 },
     ])
 
-    // Strict bounds, non-overlap, and >= 34px bottom clearance.
+    // Strict bounds, non-overlap (exact 12px gaps), effective text x=32 alignment, and >= 44px bottom clearance.
     for (let i = 0; i < LENS_REGIONS.length; i += 1) {
       const r = LENS_REGIONS[i]
       expect(r.xPosition).toBeGreaterThanOrEqual(0)
       expect(r.yPosition).toBeGreaterThanOrEqual(0)
       expect(r.xPosition + r.width).toBeLessThanOrEqual(576)
       expect(r.yPosition + r.height).toBeLessThanOrEqual(288)
+      expect(r.xPosition + r.paddingLength).toBe(32)
       if (i > 0) {
         const prev = LENS_REGIONS[i - 1]
-        expect(r.yPosition).toBeGreaterThan(prev.yPosition + prev.height)
+        expect(r.yPosition - (prev.yPosition + prev.height)).toBe(12)
       }
     }
     const footer = LENS_REGIONS[2]
-    expect(288 - (footer.yPosition + footer.height)).toBeGreaterThanOrEqual(34)
+    expect(288 - (footer.yPosition + footer.height)).toBe(44)
 
     expect(LENS_CAPTURE_REGION.containerID).toBe(2)
     expect(LENS_REGIONS.filter(r => r.isEventCapture === 1)).toHaveLength(1)
 
     const view = buildLensViewModel(makeBaseInput(), Date.parse('2026-11-22T12:00:00Z'))
+    expect(view.regions.status).toBe('[TILL] | MOCK')
     const container = bridgeModule.buildTillStartupContainer(view)
     expect(sdk.validateEvenHubPageContainer(container)).toEqual({ valid: true })
 
@@ -325,11 +337,46 @@ describe('Milestone 5A static three-region layout & SDK 0.0.16 validation', () =
 
     const textObjects = json.textObject as Array<Record<string, unknown>>
     expect(textObjects).toHaveLength(3)
+    expect(textObjects[0]).toMatchObject({
+      containerID: 1,
+      containerName: 'status',
+      xPosition: 32,
+      yPosition: 20,
+      width: 512,
+      height: 36,
+      borderWidth: 0,
+      borderColor: 0,
+      paddingLength: 0,
+      textColor: 2,
+      isEventCapture: 0,
+    })
+    expect(textObjects[1]).toMatchObject({
+      containerID: 2,
+      containerName: 'primary',
+      xPosition: 24,
+      yPosition: 68,
+      width: 528,
+      height: 88,
+      borderWidth: 0,
+      borderColor: 0,
+      paddingLength: 8,
+      textColor: 4,
+      isEventCapture: 1,
+    })
+    expect(textObjects[2]).toMatchObject({
+      containerID: 3,
+      containerName: 'footer',
+      xPosition: 32,
+      yPosition: 168,
+      width: 512,
+      height: 76,
+      borderWidth: 0,
+      borderColor: 0,
+      paddingLength: 0,
+      textColor: 2,
+      isEventCapture: 0,
+    })
     for (const item of textObjects) {
-      expect(item.borderWidth).toBe(0)
-      expect(item.borderColor).toBe(0)
-      expect(item.paddingLength).toBe(0)
-      expect('textColor' in item).toBe(false)
       expect('zOrderIndex' in item).toBe(false)
     }
   })
@@ -478,7 +525,7 @@ describe('Milestone 5A view-model edge cases & safety invariants', () => {
     )
     assertRegionContracts(celebration)
     expect(celebration.layoutVariant).toBe('paid-celebration-extra')
-    expect(celebration.regions.status).toBe('PAID | MOCK')
+    expect(celebration.regions.status).toBe('[OK] PAID | MOCK')
     expect(celebration.regions.primary).toBe('1.5 GRAM\n@a_32_char_telegram_username_1234')
     expect(celebration.regions.footer).toBe('Extra 0.000000001 GRAM')
 
@@ -492,7 +539,7 @@ describe('Milestone 5A view-model edge cases & safety invariants', () => {
     )
     assertRegionContracts(settled)
     expect(settled.layoutVariant).toBe('paid-settled-extra')
-    expect(settled.regions.status).toBe('PAID settled | TESTNET')
+    expect(settled.regions.status).toBe('[OK] PAID settled | TESTNET')
     expect(settled.regions.footer).toContain('Extra 0.000000001 GRAM')
     expect(settled.regions.footer).toContain('Already paid')
   })
@@ -648,6 +695,7 @@ describe('Milestone 5A view-model edge cases & safety invariants', () => {
     expect(shortageState.lensView.regions.primary).toBe('0.5 GRAM remaining')
     expect(shortageState.lensView.regions.footer).toContain('@alice')
     expect(shortageState.lensView.regions.footer).toContain('1 / 1.5 paid')
+    expect(shortageState.lensView.regions.footer).toContain('[#####---]')
     expect(shortageState.lensView.combinedText).not.toContain('Requesting remainder')
 
     // Local dismissal returns to WAITING while keeping remaining + paid/total visible and allowing scroll.
@@ -785,9 +833,9 @@ describe('Milestone 5A serialized SDK 0.0.16 renderer correctness', () => {
       await Promise.all([holdPromise, paidPromise])
       await controller.flush()
 
-      expect(controller.lastRenderedRegions?.status).toBe('PAID | MOCK')
+      expect(controller.lastRenderedRegions?.status).toBe('[OK] PAID | MOCK')
       expect(controller.lastRenderedRegions?.primary).toBe('2 GRAM | @alice')
-      expect(transport.lastRenderedRegions.status).toBe('PAID | MOCK')
+      expect(transport.lastRenderedRegions.status).toBe('[OK] PAID | MOCK')
       expect(transport.lastRenderedRegions.primary).toBe('2 GRAM | @alice')
     } finally {
       controller.dispose()
@@ -1183,3 +1231,494 @@ describe('Manager M5A expiry presentation boundary', () => {
     flow.dispose()
   })
 })
+
+describe('Milestone 5B visual polish, style rebuilds, 8-cell progress bars, and optional PAID accent reveal', () => {
+  it('rebuilds the 3-region page container for CONFIRM card outline and restores plain border when leaving CONFIRM', async () => {
+    const clock = new FakeClock()
+    const { flow, currentSocket } = createConnectedHarness(clock)
+    const sock = currentSocket()
+    sock.receive(makeSnapshot())
+
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+
+    try {
+      await controller.start()
+      const rebuildCalls = () =>
+        transport.calls.filter(c => c.envelope.method === 'rebuildPageContainer')
+      expect(rebuildCalls()).toHaveLength(0)
+
+      // Enter CONFIRM -> triggers rebuildPageContainer with primary borderWidth=1, borderColor=5, borderRadius=8
+      sock.receive({
+        type: 'confirm',
+        draft_id: 'd-m5b-card',
+        customer: 'alice',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      await controller.render(flow.getState().lensView)
+
+      expect(rebuildCalls()).toHaveLength(1)
+      const confirmRebuild = rebuildCalls()[0].envelope.data as {
+        containerTotalNum?: number
+        textObject?: Array<Record<string, unknown>>
+      }
+      expect(confirmRebuild.containerTotalNum).toBe(3)
+      expect(confirmRebuild.textObject).toHaveLength(3)
+      const [statusBox, primaryBox, footerBox] = confirmRebuild.textObject!
+      expect(statusBox).toMatchObject({
+        containerID: 1,
+        containerName: 'status',
+        xPosition: 32,
+        yPosition: 20,
+        width: 512,
+        height: 36,
+        borderWidth: 0,
+        textColor: 2,
+        isEventCapture: 0,
+        content: 'Confirm | MOCK',
+      })
+      expect(primaryBox).toMatchObject({
+        containerID: 2,
+        containerName: 'primary',
+        xPosition: 24,
+        yPosition: 68,
+        width: 528,
+        height: 88,
+        borderWidth: 1,
+        borderColor: 5,
+        borderRadius: 8,
+        paddingLength: 8,
+        textColor: 4,
+        isEventCapture: 1,
+        content: '0.5 GRAM -> @alice',
+      })
+      expect(footerBox).toMatchObject({
+        containerID: 3,
+        containerName: 'footer',
+        xPosition: 32,
+        yPosition: 168,
+        width: 512,
+        height: 76,
+        borderWidth: 0,
+        textColor: 2,
+        isEventCapture: 0,
+        content: 'Tap to send',
+      })
+
+      // Update within CONFIRM (e.g. Tap to send -> Sending...) uses textContainerUpgrade, not another rebuild
+      transport.emitTap()
+      await controller.render(flow.getState().lensView)
+      expect(rebuildCalls()).toHaveLength(1)
+      expect(controller.lastRenderedRegions?.footer).toBe('Sending...')
+
+      // Leave CONFIRM -> WAITING restores plain primary border via rebuildPageContainer
+      const pendingOrder = makeOrder({
+        code: 'TILL-M5B01',
+        display_ref: '...M5B01',
+        status: 'pending',
+        amount_nano: '500000000',
+        remaining_nano: '500000000',
+      })
+      sock.receive(
+        makeSnapshot({
+          open_orders: [pendingOrder],
+        }),
+      )
+      await controller.render(flow.getState().lensView)
+      expect(rebuildCalls()).toHaveLength(2)
+      const waitingRebuild = rebuildCalls()[1].envelope.data as {
+        textObject?: Array<Record<string, unknown>>
+      }
+      expect(waitingRebuild.textObject?.[1]).toMatchObject({
+        containerID: 2,
+        containerName: 'primary',
+        borderWidth: 0,
+        borderColor: 0,
+        paddingLength: 8,
+        textColor: 4,
+        isEventCapture: 1,
+        content: '0.5 GRAM | @alice',
+      })
+      expect(waitingRebuild.textObject?.[1]?.borderRadius).toBeUndefined()
+      expect(controller.getRenderStats().rebuildCalls).toBe(2)
+      expect(controller.getRenderStats().failedRebuilds).toBe(0)
+      expect(controller.styleFallbackActive).toBe(false)
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('falls back to plain textContainerUpgrade in the same drain loop when rebuildPageContainer returns false or throws, and retries startup container without styles on startup failure', async () => {
+    const clock = new FakeClock()
+    const { flow, currentSocket } = createConnectedHarness(clock)
+    const sock = currentSocket()
+    sock.receive(makeSnapshot())
+
+    // 1. Test startup container fallback when first createStartUpPageContainer returns non-zero
+    let startupAttempts = 0
+    const origCreateStartUp = bridge.createStartUpPageContainer.bind(bridge)
+    ;(bridge as unknown as Record<string, unknown>).createStartUpPageContainer = async (container: unknown) => {
+      startupAttempts += 1
+      if (startupAttempts === 1) return 1 // invalid failure on styled startup
+      return origCreateStartUp(container as Parameters<typeof origCreateStartUp>[0])
+    }
+
+    const startupFallbackController = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+    try {
+      await startupFallbackController.start()
+      expect(startupAttempts).toBe(2)
+      expect(startupFallbackController.styleFallbackActive).toBe(true)
+      expect(startupFallbackController.getRenderStats().styleFallbacks).toBe(1)
+      expect(startupFallbackController.lastRenderedStyleVariant).toBe(
+        buildPlainFallbackStyleModel().variant,
+      )
+    } finally {
+      startupFallbackController.dispose()
+      ;(bridge as unknown as Record<string, unknown>).createStartUpPageContainer = origCreateStartUp
+    }
+
+    // 2. Test rebuildPageContainer returning false -> latches plain fallback and delivers text via textContainerUpgrade immediately
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+    try {
+      await controller.start()
+      transport.rebuildReturnValue = false
+
+      sock.receive({
+        type: 'confirm',
+        draft_id: 'd-fallback-1',
+        customer: 'alice',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      await controller.render(flow.getState().lensView)
+
+      expect(controller.getRenderStats().rebuildCalls).toBe(1)
+      expect(controller.getRenderStats().failedRebuilds).toBe(1)
+      expect(controller.getRenderStats().styleFallbacks).toBe(1)
+      expect(controller.styleFallbackActive).toBe(true)
+      expect(controller.lastRenderedRegions).toEqual({
+        status: 'Confirm | MOCK',
+        primary: '0.5 GRAM -> @alice',
+        footer: 'Tap to send',
+      })
+
+      // Because plain fallback is latched, confirmation tap works immediately and leaving CONFIRM does not attempt another rebuild
+      transport.emitTap()
+      expect(sock.sent.filter(m => m.type === 'confirm')).toHaveLength(1)
+
+      const createdOrder = makeOrder({
+        code: 'TILL-FB0001',
+        display_ref: '...FB0001',
+        amount_nano: '500000000',
+        remaining_nano: '500000000',
+      })
+      sock.receive(makeSnapshot({ open_orders: [createdOrder] }))
+      await controller.render(flow.getState().lensView)
+      expect(controller.getRenderStats().rebuildCalls).toBe(1)
+      expect(controller.lastRenderedRegions?.primary).toBe('0.5 GRAM | @alice')
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('blocks native confirmation tap while CONFIRM rebuildPageContainer is in flight, converges when superseded by OFFLINE or PAID, and halts on double-tap exit during rebuild', async () => {
+    const clock = new FakeClock()
+    const { flow, currentSocket } = createConnectedHarness(clock)
+    const sock = currentSocket()
+    sock.receive(makeSnapshot())
+
+    const controller = bridgeModule.createTillG2Controller(bridge, flow, {
+      now: clock.now,
+      scheduler: clock.scheduler,
+    })
+
+    try {
+      await controller.start()
+      sock.receive({
+        type: 'confirm',
+        draft_id: 'd-delayed-rebuild',
+        customer: 'alice',
+        amount_nano: '500000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+
+      let releaseFirstRebuild!: (ok: boolean) => void
+      let heldFirst = false
+      transport.rebuildHandler = () => {
+        if (!heldFirst) {
+          heldFirst = true
+          return new Promise<boolean>(resolve => {
+            releaseFirstRebuild = resolve
+          })
+        }
+        return true
+      }
+
+      const renderPromise = controller.render(flow.getState().lensView)
+      await Promise.resolve()
+
+      // Tap while CONFIRM rebuild is in flight -> blocked!
+      transport.emitTap()
+      expect(sock.sent.filter(m => m.type === 'confirm')).toHaveLength(0)
+
+      // Supersede CONFIRM with OFFLINE disconnect while CONFIRM rebuild is still in flight
+      flow.handleDisconnected('Connection lost')
+      const offlineRenderPromise = controller.render(flow.getState().lensView)
+
+      releaseFirstRebuild(true)
+      await Promise.all([renderPromise, offlineRenderPromise])
+
+      // Final state must converge to plain OFFLINE view, never leaving stale CONFIRM border
+      expect(controller.lastRenderedStyleVariant).toBe('plain')
+      expect(controller.lastRenderedRegions?.status).toBe('Till | OFFLINE')
+      expect(controller.lastRenderedRegions?.primary).toContain('Connection lost')
+
+      // Reconnect and test double-tap exit during an in-flight rebuild
+      sock.receive(makeSnapshot())
+      await controller.render(flow.getState().lensView)
+      sock.receive({
+        type: 'confirm',
+        draft_id: 'd-exit-during-rebuild',
+        customer: 'bob',
+        amount_nano: '1000000000',
+        asset: 'GRAM',
+        alternatives: [],
+      })
+      let releaseExitRebuild!: (ok: boolean) => void
+      transport.rebuildHandler = () =>
+        new Promise<boolean>(resolve => {
+          releaseExitRebuild = resolve
+        })
+
+      const inFlightExitRender = controller.render(flow.getState().lensView)
+      await Promise.resolve()
+      transport.emitDoubleTap()
+      const rebuildsAtExit = controller.getRenderStats().rebuildCalls
+      const upgradesAtExit = controller.getRenderStats().upgradeCalls
+      releaseExitRebuild(true)
+      await inFlightExitRender
+      await controller.render(flow.getState().lensView)
+      expect(controller.getRenderStats().rebuildCalls).toBe(rebuildsAtExit)
+      expect(controller.getRenderStats().upgradeCalls).toBe(upgradesAtExit)
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('computes deterministic BigInt 8-cell paid-progress buckets and omits the bar when inputs are invalid or collision-extended refs exceed line budget', () => {
+    expect(computePaidProgressBucket('0', '20000000000')).toBe(0)
+    expect(formatEightCellBar(0)).toBe('[--------]')
+    // 1 nano of 20 GRAM -> floor(8 / 20_000_000_000) = 0
+    expect(computePaidProgressBucket('1', '20000000000')).toBe(0)
+    // 0.3 of 0.5 GRAM -> floor(2.4) = 4
+    expect(computePaidProgressBucket('300000000', '500000000')).toBe(4)
+    expect(formatEightCellBar(4)).toBe('[####----]')
+    // 1 of 1.5 GRAM -> floor(8 / 1.5) = 5
+    expect(computePaidProgressBucket('1000000000', '1500000000')).toBe(5)
+    expect(formatEightCellBar(5)).toBe('[#####---]')
+    // 19.999999999 of 20 GRAM -> floor(159999999992 / 20000000000) = 7 (never prematurely 8)
+    expect(computePaidProgressBucket('19999999999', '20000000000')).toBe(7)
+    expect(formatEightCellBar(7)).toBe('[#######-]')
+    // >= requested clamps to 8
+    expect(computePaidProgressBucket('20000000000', '20000000000')).toBe(8)
+    expect(computePaidProgressBucket('25000000000', '20000000000')).toBe(8)
+    expect(formatEightCellBar(8)).toBe('[########]')
+    // Invalid or zero requested amount -> null
+    expect(computePaidProgressBucket('100', '0')).toBeNull()
+    expect(computePaidProgressBucket('invalid', '500000000')).toBeNull()
+    expect(computePaidProgressBucket('100', null)).toBeNull()
+
+    // Collision-extended 24-char full code omits the 8-cell bar so the full ref and paid ratio are preserved without truncation
+    const longRefOrder = makeOrder({
+      code: 'TILL-LONGPREFIX-1-ABCDEF',
+      display_ref: 'TILL-LONGPREFIX-1-ABCDEF',
+      status: 'underpaid',
+      amount_nano: '1500000000',
+      received_nano: '1000000000',
+      remaining_nano: '500000000',
+    })
+    const vm = buildLensViewModel(
+      makeBaseInput({
+        screen: 'PROBLEM',
+        openOrders: [longRefOrder],
+        displayRefs: new Map([['TILL-LONGPREFIX-1-ABCDEF', 'TILL-LONGPREFIX-1-ABCDEF']]),
+        activeProblems: [
+          {
+            key: 'underpaid:TILL-LONGPREFIX-1-ABCDEF',
+            kind: 'underpaid',
+            fullCode: 'TILL-LONGPREFIX-1-ABCDEF',
+            displayRef: 'TILL-LONGPREFIX-1-ABCDEF',
+            customer: 'alice',
+            amountNano: '1500000000',
+            receivedNano: '1000000000',
+            remainingNano: '500000000',
+            message: null,
+            dismissible: true,
+            observedAt: '2026-11-22T12:00:00Z',
+          },
+        ],
+      }),
+      Date.parse('2026-11-22T12:00:00Z'),
+    )
+    expect(vm.progress).toEqual({
+      kind: 'paid',
+      bucket: 5,
+      bar: '[#####---]',
+      includedInLayout: false,
+    })
+    expect(vm.regions.footer).toBe('TILL-LONGPREFIX-1-ABCDEF\n1 / 1.5 paid')
+  })
+
+  it('computes deterministic 8-cell countdown progress buckets from authoritative backend created_at and expires_at and omits on invalid or expired ranges', () => {
+    const createdIso = '2026-03-23T12:00:00Z'
+    const expiresIso = '2026-03-23T12:02:00Z' // 120s window
+    const createdMs = Date.parse(createdIso)
+    const expiresMs = Date.parse(expiresIso)
+
+    expect(computeCountdownProgressBucket(createdIso, expiresIso, createdMs)).toBe(8)
+    expect(computeCountdownProgressBucket(createdIso, expiresIso, createdMs + 60_000)).toBe(4)
+    expect(computeCountdownProgressBucket(createdIso, expiresIso, expiresMs - 1_000)).toBe(0)
+    // Expired or invalid ranges return null
+    expect(computeCountdownProgressBucket(createdIso, expiresIso, expiresMs)).toBeNull()
+    expect(computeCountdownProgressBucket(createdIso, expiresIso, expiresMs + 5_000)).toBeNull()
+    expect(computeCountdownProgressBucket(expiresIso, createdIso, createdMs)).toBeNull()
+    expect(computeCountdownProgressBucket('not-a-date', expiresIso, createdMs)).toBeNull()
+  })
+
+  it('keeps optional one-shot 150ms PAID accent reveal disabled by default, honors reducedMotion, never replays on hydrate, and cancels cleanly before 150ms', () => {
+    // 1. Default (disabled): static immediately, no 150ms timer
+    const defaultClock = new FakeClock()
+    const defaultFlow = new TillFlowStore({
+      sendCommand: () => true,
+      now: defaultClock.now,
+      scheduler: defaultClock.scheduler,
+    })
+    defaultFlow.applySnapshot(makeSnapshot(), true)
+    const paidOrder = makeOrder({
+      code: 'TILL-ACC01',
+      display_ref: '...ACC01',
+      status: 'paid',
+      amount_nano: '500000000',
+      received_nano: '500000000',
+      remaining_nano: '0',
+    })
+    defaultFlow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [paidOrder] }),
+      false,
+    )
+    expect(defaultFlow.getState().lensView.accentPhase).toBe('static')
+    expect(defaultFlow.getState().lensView.regions.status).toBe('[OK] PAID | MOCK')
+    expect(defaultFlow.getState().lensView.regions.footer).toBe('Sale complete')
+    defaultFlow.dispose()
+
+    // 2. Enabled + reducedMotion: stays static, no 150ms step
+    const reducedClock = new FakeClock()
+    const reducedFlow = new TillFlowStore({
+      sendCommand: () => true,
+      now: reducedClock.now,
+      scheduler: reducedClock.scheduler,
+      enablePaidAccentReveal: true,
+      reducedMotion: true,
+    })
+    reducedFlow.applySnapshot(makeSnapshot(), true)
+    reducedFlow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [paidOrder] }),
+      false,
+    )
+    expect(reducedFlow.getState().lensView.accentPhase).toBe('static')
+    reducedClock.advance(150)
+    expect(reducedFlow.getState().lensView.regions.footer).toBe('Sale complete')
+    reducedFlow.dispose()
+
+    // 3. Enabled: 0ms initial ('Sale complete') -> 150ms revealed ('[OK] Sale complete') -> 4000ms total returns to IDLE
+    const activeClock = new FakeClock()
+    const activeFlow = new TillFlowStore({
+      sendCommand: () => true,
+      now: activeClock.now,
+      scheduler: activeClock.scheduler,
+      enablePaidAccentReveal: true,
+    })
+    // First track TILL-ACC01 while open, then reconnect hydrate with TILL-ACC01 settled -> static settled view, never celebrates or schedules accent reveal
+    activeFlow.applySnapshot(
+      makeSnapshot({ open_orders: [makeOrder({ code: 'TILL-ACC01', amount_nano: '500000000' })] }),
+      true,
+    )
+    activeFlow.handleDisconnected('network drop')
+    activeFlow.applySnapshot(
+      makeSnapshot({ open_orders: [], recent_terminal_orders: [paidOrder] }),
+      true,
+    )
+    expect(activeFlow.getState().lensView.layoutVariant).toBe('paid-settled')
+    expect(activeFlow.getState().lensView.accentPhase).toBe('static')
+    expect(activeClock.pendingTimerCount).toBe(0)
+
+    // Live settlement triggers celebration + 150ms one-shot accent reveal
+    const paidOrder2 = makeOrder({
+      code: 'TILL-ACC02',
+      display_ref: '...ACC02',
+      status: 'paid',
+      amount_nano: '500000000',
+      received_nano: '500000000',
+      remaining_nano: '0',
+    })
+    activeFlow.applySnapshot(
+      makeSnapshot({
+        open_orders: [],
+        recent_terminal_orders: [paidOrder2, paidOrder],
+      }),
+      false,
+    )
+    expect(activeFlow.getState().lensView.screen).toBe('PAID')
+    expect(activeFlow.getState().lensView.accentPhase).toBe('initial')
+    expect(activeFlow.getState().lensView.regions.status).toBe('[OK] PAID | MOCK')
+    expect(activeFlow.getState().lensView.regions.primary).toBe('0.5 GRAM | @alice')
+    expect(activeFlow.getState().lensView.regions.footer).toBe('Sale complete')
+
+    activeClock.advance(150)
+    expect(activeFlow.getState().lensView.accentPhase).toBe('revealed')
+    expect(activeFlow.getState().lensView.regions.footer).toBe('[OK] Sale complete')
+
+    // Celebration ends at 4000ms total (3850ms remaining), not 4150ms
+    activeClock.advance(3849)
+    expect(activeFlow.getState().lensView.screen).toBe('PAID')
+    activeClock.advance(1)
+    expect(activeFlow.getState().lensView.screen).toBe('IDLE')
+
+    // 4. Cancellation before 150ms on tap dismiss or replacement
+    const paidOrder3 = makeOrder({
+      code: 'TILL-ACC03',
+      display_ref: '...ACC03',
+      status: 'paid',
+      amount_nano: '500000000',
+      received_nano: '500000000',
+      remaining_nano: '0',
+    })
+    activeFlow.applySnapshot(
+      makeSnapshot({
+        open_orders: [],
+        recent_terminal_orders: [paidOrder3, paidOrder2, paidOrder],
+      }),
+      false,
+    )
+    expect(activeFlow.getState().lensView.accentPhase).toBe('initial')
+    activeClock.advance(50)
+    // Dismiss celebration via tap before 150ms
+    activeFlow.handleTap()
+    expect(activeFlow.getState().lensView.screen).toBe('IDLE')
+    expect(activeClock.pendingTimerCount).toBe(0)
+    activeFlow.dispose()
+  })
+})
+

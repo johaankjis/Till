@@ -1,17 +1,24 @@
 /**
- * Pure state-to-view-model formatter for the Till Even G2 576x288 three-region lens UI.
+ * Pure state-to-view-model formatter for the Till Even G2 576x288 three-region lens UI
+ * (Milestone 5B: Visual Polish and Bounded Optional Motion).
  *
  * Shared by:
  * - Native SDK 0.0.16 renderer (`src/sdk-bridge.ts`)
  * - Browser companion mirror and explicitly labelled `?preview=1` mock lens (`src/main.ts`)
  *
- * Design & safety invariants (`docs/23-glasses-design-system.md`, `docs/24-milestone-5a-handoff.md`):
- * - Three non-overlapping static regions inside 576x288:
- *   1. status  (containerID=1): x24 y24  w528 h40, isEventCapture=0
- *   2. primary (containerID=2): x24 y94  w528 h64, isEventCapture=1 (single input capture)
- *   3. footer  (containerID=3): x24 y194 w528 h60, isEventCapture=0
- * - Pure printable ASCII default (`|`, `->`, `...`, `PAID`, `*` only for live capturing mic).
+ * Design & safety invariants (`docs/23-glasses-design-system.md` v1.1, `docs/26-milestone-5b-handoff.md`):
+ * - Three non-overlapping compact regions inside 576x288 (12px vertical gaps, effective text x=32, 44px bottom clearance):
+ *   1. status  (containerID=1): x32 y20  w512 h36, paddingLength=0, isEventCapture=0, textColor=2
+ *   2. primary (containerID=2): x24 y68  w528 h88, paddingLength=8, isEventCapture=1 (single input capture), textColor=4
+ *   3. footer  (containerID=3): x32 y168 w512 h76, paddingLength=0, isEventCapture=0, textColor=2
+ * - CONFIRM screen uses a subtle outlined primary card (`borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 8`)
+ *   via SDK 0.0.16 `RebuildPageContainer`, with plain unstyled fallback (`borderWidth: 0`, default brightness) when unsupported.
+ * - Pure printable ASCII default (`|`, `->`, `...`, `[TILL]`, `[OK] PAID`, `[######--]`, `*` only for live capturing mic).
  * - Exact BigInt/decimal-string nano formatting only; never round or ellipsize confirmable amounts.
+ * - Efficient 8-cell ASCII progress bars (`[######--]`) for WAITING countdown and UNDERPAID payment progress
+ *   rendered only when critical amounts, handles, and full/collision-safe order refs fit within the region line budget.
+ * - Optional one-shot 150ms PAID accent reveal (off by default; immediate PAID/amount/customer/icon unconditional;
+ *   static under reduced motion or settled reconnect).
  * - Explicit multi-line safe layout variants for long exact amounts, long customer handles,
  *   collision-extended/full order codes, and long daily totals.
  * - Never silently shorten or enable confirmation for an ambiguous/unrenderable customer identity.
@@ -37,7 +44,9 @@ export const LENS_CANVAS = Object.freeze({
   height: 288,
   insetX: 24,
   contentWidth: 528,
-  bottomClearance: 34,
+  effectiveTextX: 32,
+  verticalGap: 12,
+  bottomClearance: 44,
 })
 
 /** Firmware & simulator text container payload cap in UTF-8 bytes (`FINDINGS.md`). */
@@ -52,6 +61,19 @@ export const LENS_SINGLE_LINE_BUDGET = 28
  */
 export const LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS = 34
 
+/** 8-cell ASCII progress bar cell count (`docs/23-glasses-design-system.md` §4). */
+export const LENS_PROGRESS_CELLS = 8
+
+/** Candidate SDK 0.0.16 text brightness values (`0..4`, device default `4`). */
+export const LENS_SECONDARY_TEXT_BRIGHTNESS = 2
+export const LENS_PRIMARY_TEXT_BRIGHTNESS = 4
+
+/** Candidate SDK 0.0.16 CONFIRM primary card outline values (`docs/23-glasses-design-system.md` §2.3). */
+export const LENS_CONFIRM_BORDER_WIDTH = 1
+export const LENS_CONFIRM_BORDER_COLOR = 5
+export const LENS_CONFIRM_BORDER_RADIUS = 8
+export const LENS_PRIMARY_PADDING_LENGTH = 8
+
 export type LensRegionRole = 'status' | 'primary' | 'footer'
 
 export interface LensRegionSpec {
@@ -62,6 +84,9 @@ export interface LensRegionSpec {
   readonly yPosition: number
   readonly width: number
   readonly height: number
+  readonly paddingLength: number
+  readonly effectiveTextX: number
+  readonly defaultTextColor: number
   readonly isEventCapture: 0 | 1
   readonly maxLines: number
 }
@@ -71,10 +96,13 @@ export const LENS_REGIONS: readonly LensRegionSpec[] = Object.freeze([
     role: 'status',
     containerID: 1,
     containerName: 'status',
-    xPosition: 24,
-    yPosition: 24,
-    width: 528,
-    height: 40,
+    xPosition: 32,
+    yPosition: 20,
+    width: 512,
+    height: 36,
+    paddingLength: 0,
+    effectiveTextX: 32,
+    defaultTextColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
     isEventCapture: 0,
     maxLines: 1,
   }),
@@ -83,9 +111,12 @@ export const LENS_REGIONS: readonly LensRegionSpec[] = Object.freeze([
     containerID: 2,
     containerName: 'primary',
     xPosition: 24,
-    yPosition: 94,
+    yPosition: 68,
     width: 528,
-    height: 64,
+    height: 88,
+    paddingLength: LENS_PRIMARY_PADDING_LENGTH,
+    effectiveTextX: 32,
+    defaultTextColor: LENS_PRIMARY_TEXT_BRIGHTNESS,
     isEventCapture: 1,
     maxLines: 2,
   }),
@@ -93,10 +124,13 @@ export const LENS_REGIONS: readonly LensRegionSpec[] = Object.freeze([
     role: 'footer',
     containerID: 3,
     containerName: 'footer',
-    xPosition: 24,
-    yPosition: 194,
-    width: 528,
-    height: 60,
+    xPosition: 32,
+    yPosition: 168,
+    width: 512,
+    height: 76,
+    paddingLength: 0,
+    effectiveTextX: 32,
+    defaultTextColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
     isEventCapture: 0,
     maxLines: 2,
   }),
@@ -109,6 +143,33 @@ export interface LensRegionContent {
   readonly primary: string
   readonly footer: string
 }
+
+export type LensStyleVariant = 'plain' | 'confirm-card'
+
+export interface LensRegionStyle {
+  readonly borderWidth: number
+  readonly borderColor: number
+  readonly borderRadius: number
+  readonly paddingLength: number
+  /** Validated SDK 0.0.16 `textColor` (`0..4`), or `null` when plain fallback omits `textColor`. */
+  readonly textColor: number | null
+}
+
+export interface LensStyleModel {
+  readonly variant: LensStyleVariant
+  readonly status: LensRegionStyle
+  readonly primary: LensRegionStyle
+  readonly footer: LensRegionStyle
+}
+
+export interface LensProgressIndicator {
+  readonly kind: 'countdown' | 'paid' | null
+  readonly bucket: number | null
+  readonly bar: string | null
+  readonly includedInLayout: boolean
+}
+
+export type LensPaidAccentPhase = 'static' | 'initial' | 'revealed'
 
 export type LensLayoutVariant =
   | 'idle-standard'
@@ -142,6 +203,9 @@ export interface LensViewModel {
   readonly layoutVariant: LensLayoutVariant
   readonly glyphMode: 'ascii'
   readonly regions: LensRegionContent
+  readonly styles: LensStyleModel
+  readonly progress: LensProgressIndicator
+  readonly accentPhase: LensPaidAccentPhase
   readonly combinedText: string
   readonly confirmationBlocked: boolean
   readonly confirmationBlockedReason: string | null
@@ -160,6 +224,8 @@ export interface LensVoiceInput {
 export interface LensPaidViewInput {
   readonly order: OrderSnapshot
   readonly isCelebration: boolean
+  /** Optional one-shot 150ms accent reveal phase (`'static'` when disabled or settled). */
+  readonly accentPhase?: LensPaidAccentPhase
 }
 
 export type LensConnectionKind =
@@ -204,7 +270,155 @@ export interface CountdownFormatResult {
 }
 
 const PRINTABLE_ASCII_NO_SPACE_RE = /^[\x21-\x7e]+$/
-const DEFAULT_SHORT_REF_LEN = 9 // "...XXXXXX"
+
+const NO_PROGRESS: LensProgressIndicator = Object.freeze({
+  kind: null,
+  bucket: null,
+  bar: null,
+  includedInLayout: false,
+})
+
+const PLAIN_STYLE_MODEL: LensStyleModel = Object.freeze({
+  variant: 'plain',
+  status: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
+  }),
+  primary: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: LENS_PRIMARY_PADDING_LENGTH,
+    textColor: LENS_PRIMARY_TEXT_BRIGHTNESS,
+  }),
+  footer: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
+  }),
+})
+
+const CONFIRM_CARD_STYLE_MODEL: LensStyleModel = Object.freeze({
+  variant: 'confirm-card',
+  status: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
+  }),
+  primary: Object.freeze({
+    borderWidth: LENS_CONFIRM_BORDER_WIDTH,
+    borderColor: LENS_CONFIRM_BORDER_COLOR,
+    borderRadius: LENS_CONFIRM_BORDER_RADIUS,
+    paddingLength: LENS_PRIMARY_PADDING_LENGTH,
+    textColor: LENS_PRIMARY_TEXT_BRIGHTNESS,
+  }),
+  footer: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: LENS_SECONDARY_TEXT_BRIGHTNESS,
+  }),
+})
+
+const PLAIN_FALLBACK_STYLE_MODEL: LensStyleModel = Object.freeze({
+  variant: 'plain',
+  status: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: null,
+  }),
+  primary: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: LENS_PRIMARY_PADDING_LENGTH,
+    textColor: null,
+  }),
+  footer: Object.freeze({
+    borderWidth: 0,
+    borderColor: 0,
+    borderRadius: 0,
+    paddingLength: 0,
+    textColor: null,
+  }),
+})
+
+/**
+ * Returns the candidate native style model for a screen (`confirm-card` for CONFIRM, `plain` otherwise).
+ */
+export function buildScreenStyleModel(screen: FrontendScreen): LensStyleModel {
+  return screen === 'CONFIRM' ? CONFIRM_CARD_STYLE_MODEL : PLAIN_STYLE_MODEL
+}
+
+/**
+ * Returns the plain unstyled fallback style model (zero borders, default device brightness,
+ * preserving compact coordinates and primary `paddingLength: 8` for `x = 32` text alignment).
+ */
+export function buildPlainFallbackStyleModel(): LensStyleModel {
+  return PLAIN_FALLBACK_STYLE_MODEL
+}
+
+/**
+ * Formats an 8-cell ASCII progress bar (`[######--]`, 10 chars total) from a clamped bucket `0..8`.
+ */
+export function formatEightCellBar(bucket: number): string {
+  const clamped = Math.min(LENS_PROGRESS_CELLS, Math.max(0, Math.trunc(bucket)))
+  return `[${'#'.repeat(clamped)}${'-'.repeat(LENS_PROGRESS_CELLS - clamped)}]`
+}
+
+/**
+ * Computes the underpaid payment-progress bucket (`0..8`) using exact `BigInt` integer floor math:
+ * `floor((received_nano * 8) / amount_nano)` clamped to `0..8`.
+ * Returns `null` if either nano string is invalid or `amount_nano <= 0`.
+ */
+export function computePaidProgressBucket(
+  receivedNano: string | null | undefined,
+  requestedNano: string | null | undefined,
+): number | null {
+  if (!receivedNano || !requestedNano) return null
+  if (!isValidNanoString(receivedNano) || !isValidNanoString(requestedNano)) return null
+  const requestedBig = BigInt(requestedNano)
+  if (requestedBig <= 0n) return null
+  const receivedBig = BigInt(receivedNano)
+  if (receivedBig <= 0n) return 0
+  const rawBucket = (receivedBig * BigInt(LENS_PROGRESS_CELLS)) / requestedBig
+  if (rawBucket <= 0n) return 0
+  if (rawBucket >= BigInt(LENS_PROGRESS_CELLS)) return LENS_PROGRESS_CELLS
+  return Number(rawBucket)
+}
+
+/**
+ * Computes the WAITING countdown progress bucket (`0..8`) from authoritative backend
+ * `created_at` and `expires_at` timestamps against `referenceNowMs`.
+ * Returns `null` if timestamps are missing/invalid, `expires_at <= created_at`, or the invoice is expired.
+ */
+export function computeCountdownProgressBucket(
+  createdAtIso: string | null | undefined,
+  expiresAtIso: string | null | undefined,
+  referenceNowMs: number,
+): number | null {
+  if (!createdAtIso || !expiresAtIso || !Number.isFinite(referenceNowMs)) return null
+  const createdMs = Date.parse(createdAtIso)
+  const expiresMs = Date.parse(expiresAtIso)
+  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs)) return null
+  const totalMs = expiresMs - createdMs
+  if (totalMs <= 0) return null
+  const remainingMs = expiresMs - referenceNowMs
+  if (remainingMs <= 0) return null
+  const clampedRemainingMs = Math.min(totalMs, Math.max(0, remainingMs))
+  const rawBucket = Math.floor((clampedRemainingMs * LENS_PROGRESS_CELLS) / totalMs)
+  return Math.min(LENS_PROGRESS_CELLS, Math.max(0, rawBucket))
+}
 
 export function modeBadgeLabel(paymentMode: PaymentModeKind): string {
   if (paymentMode === 'mock') return 'MOCK'
@@ -348,6 +562,9 @@ function buildViewModel(params: {
   status: string
   primary: string
   footer: string
+  styles?: LensStyleModel
+  progress?: LensProgressIndicator
+  accentPhase?: LensPaidAccentPhase
   confirmationBlocked?: boolean
   confirmationBlockedReason?: string | null
   cadenceHint?: 'immediate' | 'transcript' | 'countdown'
@@ -363,6 +580,9 @@ function buildViewModel(params: {
     layoutVariant: params.layoutVariant,
     glyphMode: 'ascii',
     regions,
+    styles: params.styles ?? buildScreenStyleModel(params.screen),
+    progress: params.progress ?? NO_PROGRESS,
+    accentPhase: params.accentPhase ?? 'static',
     combinedText,
     confirmationBlocked: params.confirmationBlocked === true,
     confirmationBlockedReason: params.confirmationBlockedReason ?? null,
@@ -536,6 +756,7 @@ function buildConfirmView(state: LensViewStateInput, draft: ConfirmDraftMessage)
       status: `Check phone | ${mode}`,
       primary: `${amountLabel}\nCheck customer on phone`,
       footer: 'Confirm blocked | Use phone',
+      styles: CONFIRM_CARD_STYLE_MODEL,
       confirmationBlocked: true,
       confirmationBlockedReason: identity.reason,
       cadenceHint: 'immediate',
@@ -585,6 +806,7 @@ function buildConfirmView(state: LensViewStateInput, draft: ConfirmDraftMessage)
     status: `Confirm | ${mode}`,
     primary,
     footer,
+    styles: CONFIRM_CARD_STYLE_MODEL,
     confirmationBlocked: false,
     confirmationBlockedReason: null,
     cadenceHint: 'immediate',
@@ -609,12 +831,23 @@ function buildPaidView(state: LensViewStateInput, paidView: LensPaidViewInput): 
       : `${amountLabel}\n${customerHandle}`
 
   if (paidView.isCelebration) {
+    const accentPhase: LensPaidAccentPhase = paidView.accentPhase ?? 'static'
+    const baseFooter = extraLabel ?? 'Sale complete'
+    const revealedFooter = `[OK] ${baseFooter}`
+    const footer =
+      accentPhase === 'revealed'
+        ? revealedFooter.length <= LENS_SINGLE_LINE_BUDGET
+          ? revealedFooter
+          : `${baseFooter}\n[OK] Confirmed`
+        : baseFooter
+
     return buildViewModel({
       screen: 'PAID',
       layoutVariant: hasExtra ? 'paid-celebration-extra' : 'paid-celebration',
-      status: `PAID | ${mode}`,
+      status: `[OK] PAID | ${mode}`,
       primary,
-      footer: extraLabel ?? 'Sale complete',
+      footer,
+      accentPhase,
       cadenceHint: 'immediate',
     })
   }
@@ -627,9 +860,10 @@ function buildPaidView(state: LensViewStateInput, paidView: LensPaidViewInput): 
   return buildViewModel({
     screen: 'PAID',
     layoutVariant: hasExtra ? 'paid-settled-extra' : 'paid-settled',
-    status: `PAID settled | ${mode}`,
+    status: `[OK] PAID settled | ${mode}`,
     primary,
     footer,
+    accentPhase: 'static',
     cadenceHint: 'immediate',
   })
 }
@@ -670,21 +904,34 @@ function buildUnderpaidShortageView(params: {
   const compactPaidRatio =
     paidNum !== null && totalNum !== null ? `${paidNum}/${totalNum} paid` : null
 
-  const refIsCollisionExtended =
-    displayRef !== null && toAsciiSafe(displayRef).trim().length > DEFAULT_SHORT_REF_LEN
+  const paidBucket = computePaidProgressBucket(receivedNano, amountNano)
+  const paidBar = paidBucket !== null ? formatEightCellBar(paidBucket) : null
+  let progressIncluded = false
+
+  const safeRef = displayRef ? toAsciiSafe(displayRef).trim() : null
+  const barLineCandidate =
+    paidBar !== null ? (safeRef ? `${paidBar} | ${safeRef}` : paidBar) : null
+  const barLineFits =
+    barLineCandidate !== null && barLineCandidate.length <= LENS_SINGLE_LINE_BUDGET
 
   let footer: string
   if (handle && paidRatio) {
     const oneLine = `${handle} | ${paidRatio}`
-    if (!refIsCollisionExtended && oneLine.length <= LENS_SINGLE_LINE_BUDGET) {
-      footer = oneLine
+    if (oneLine.length <= LENS_SINGLE_LINE_BUDGET && barLineFits && barLineCandidate) {
+      footer = `${oneLine}\n${barLineCandidate}`
+      progressIncluded = true
+    } else if (oneLine.length <= LENS_SINGLE_LINE_BUDGET && !paidBar) {
+      footer =
+        safeRef && safeRef.length <= LENS_SINGLE_LINE_BUDGET
+          ? `${oneLine}\n${safeRef}`
+          : oneLine
     } else {
       stacked = true
       const line1 =
-        refIsCollisionExtended && displayRef
-          ? `${handle} | ${toAsciiSafe(displayRef).trim()}`.length <= LENS_SINGLE_LINE_BUDGET
-            ? `${handle} | ${toAsciiSafe(displayRef).trim()}`
-            : toAsciiSafe(displayRef).trim()
+        safeRef
+          ? `${handle} | ${safeRef}`.length <= LENS_SINGLE_LINE_BUDGET
+            ? `${handle} | ${safeRef}`
+            : safeRef
           : handle
       const line2 =
         paidRatio.length <= LENS_SINGLE_LINE_BUDGET
@@ -693,12 +940,27 @@ function buildUnderpaidShortageView(params: {
       footer = `${line1}\n${line2}`
     }
   } else if (paidRatio) {
-    footer = displayRef ? formatRefFooter(displayRef, paidRatio) : paidRatio
+    if (paidRatio.length <= LENS_SINGLE_LINE_BUDGET && barLineFits && barLineCandidate) {
+      footer = `${paidRatio}\n${barLineCandidate}`
+      progressIncluded = true
+    } else {
+      footer = displayRef ? formatRefFooter(displayRef, paidRatio) : paidRatio
+    }
   } else if (handle && displayRef) {
     footer = formatRefFooter(displayRef, handle)
   } else {
     footer = displayRef ? formatRefFooter(displayRef, 'Check phone') : 'Check phone'
   }
+
+  const progress: LensProgressIndicator =
+    paidBucket !== null && paidBar !== null
+      ? Object.freeze({
+          kind: 'paid',
+          bucket: paidBucket,
+          bar: paidBar,
+          includedInLayout: progressIncluded,
+        })
+      : NO_PROGRESS
 
   return buildViewModel({
     screen: 'PROBLEM',
@@ -706,6 +968,7 @@ function buildUnderpaidShortageView(params: {
     status,
     primary,
     footer,
+    progress,
     cadenceHint: 'immediate',
   })
 }
@@ -871,12 +1134,27 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
         : `${paidNum}/${totalNum} paid`
     const timingRef = `${countdown.text} | ${ref}`
     const line2 = timingRef.length <= LENS_SINGLE_LINE_BUDGET ? timingRef : ref
+
+    const paidBucket = computePaidProgressBucket(selected.received_nano, selected.amount_nano)
+    const paidBar = paidBucket !== null ? formatEightCellBar(paidBucket) : null
+    const progress: LensProgressIndicator =
+      paidBucket !== null && paidBar !== null
+        ? Object.freeze({
+            kind: 'paid',
+            bucket: paidBucket,
+            bar: paidBar,
+            // Both footer lines are occupied by critical paid ratio and countdown/ref.
+            includedInLayout: false,
+          })
+        : NO_PROGRESS
+
     return buildViewModel({
       screen: 'WAITING',
       layoutVariant: countdown.expired ? 'waiting-expired' : 'waiting-underpaid',
       status,
       primary,
       footer: `${line1}\n${line2}`,
+      progress,
       cadenceHint: 'countdown',
     })
   }
@@ -893,18 +1171,39 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
       ? `Waiting (+${moreCount} more) | ${mode}`
       : `Waiting | ${mode}`
 
+  const countdownBucket = countdown.expired
+    ? null
+    : computeCountdownProgressBucket(selected.created_at, selected.expires_at, referenceNowMs)
+  const countdownBar = countdownBucket !== null ? formatEightCellBar(countdownBucket) : null
+  let progressIncluded = false
+
   let footer: string
   if (countdown.expired) {
     footer = formatRefFooter(ref, 'Expired | Check phone')
   } else {
     const singleFooter = `${countdown.text} | ${ref}`
     if (singleFooter.length <= LENS_SINGLE_LINE_BUDGET) {
-      footer = singleFooter
+      if (countdownBar) {
+        footer = `${singleFooter}\n${countdownBar}`
+        progressIncluded = true
+      } else {
+        footer = singleFooter
+      }
     } else {
       // Preserve full collision-safe ref intact on its own line (never ambiguously truncated).
       footer = `${countdown.text}\n${ref}`
     }
   }
+
+  const progress: LensProgressIndicator =
+    countdownBucket !== null && countdownBar !== null
+      ? Object.freeze({
+          kind: 'countdown',
+          bucket: countdownBucket,
+          bar: countdownBar,
+          includedInLayout: progressIncluded,
+        })
+      : NO_PROGRESS
 
   return buildViewModel({
     screen: 'WAITING',
@@ -916,13 +1215,14 @@ function buildWaitingView(state: LensViewStateInput, referenceNowMs: number): Le
     status,
     primary,
     footer,
+    progress,
     cadenceHint: 'countdown',
   })
 }
 
 function buildIdleView(state: LensViewStateInput): LensViewModel {
   const mode = modeBadgeLabel(state.paymentMode)
-  const status = `Till | ${mode}`
+  const status = `[TILL] | ${mode}`
 
   const primary =
     state.inputMode === 'voice_simulation'

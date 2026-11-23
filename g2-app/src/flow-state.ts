@@ -13,7 +13,11 @@
  */
 
 import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
-import { buildLensViewModel, type LensViewModel } from './lens-view-model'
+import {
+  buildLensViewModel,
+  type LensPaidAccentPhase,
+  type LensViewModel,
+} from './lens-view-model'
 import {
   CANDIDATE_AUDIO_FORMAT,
   DEFAULT_SIMULATION_VOICE_TEXT,
@@ -48,6 +52,7 @@ import {
 import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
 
 export const DEFAULT_CELEBRATION_DURATION_MS = 4000
+export const DEFAULT_PAID_ACCENT_REVEAL_DELAY_MS = 150
 export const DEFAULT_CONFIRM_RETRY_TIMEOUT_MS = 5000
 export const DEFAULT_MAX_VOICE_DURATION_MS = MAX_VOICE_SECONDS * 1000
 export const DEFAULT_VOICE_SILENCE_STOP_MS = VOICE_SILENCE_STOP_MS
@@ -91,6 +96,7 @@ export interface PaidViewState {
   order: OrderSnapshot
   isCelebration: boolean
   expiresAtMs: number | null
+  accentPhase?: LensPaidAccentPhase
 }
 
 export interface VoiceSessionState {
@@ -169,6 +175,16 @@ export interface TillFlowOptions {
   now?: () => number
   scheduler?: TimerScheduler
   celebrationDurationMs?: number
+  /**
+   * Optional one-shot 150ms PAID accent reveal (off by default pending native verification).
+   * When enabled (`true`) and `reducedMotion` is `false`, performs at most one extra content-only
+   * accent update 150ms after PAID settlement while keeping `[OK] PAID`, exact amount, and customer
+   * immediately visible at 0ms.
+   */
+  enablePaidAccentReveal?: boolean
+  /** When true, forces immediate static PAID celebration even if `enablePaidAccentReveal` is true. */
+  reducedMotion?: boolean
+  paidAccentRevealDelayMs?: number
   confirmRetryTimeoutMs?: number
   maxVoiceDurationMs?: number
   voiceSilenceStopMs?: number
@@ -385,6 +401,9 @@ export class TillFlowStore {
   private readonly now: () => number
   private readonly scheduler: TimerScheduler
   private readonly celebrationDurationMs: number
+  private readonly enablePaidAccentReveal: boolean
+  private readonly reducedMotion: boolean
+  private readonly paidAccentRevealDelayMs: number
   private readonly confirmRetryTimeoutMs: number
   private readonly maxVoiceDurationMs: number
   private readonly voiceSilenceStopMs: number
@@ -427,6 +446,7 @@ export class TillFlowStore {
   private lastTimedLensText: string | null = null
 
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null
+  private paidAccentTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
   private voiceMaxDurationTimer: ReturnType<typeof setTimeout> | null = null
   private voiceSilenceTimer: ReturnType<typeof setTimeout> | null = null
@@ -441,6 +461,12 @@ export class TillFlowStore {
       clearTimeout: handle => globalThis.clearTimeout(handle),
     }
     this.celebrationDurationMs = options.celebrationDurationMs ?? DEFAULT_CELEBRATION_DURATION_MS
+    this.enablePaidAccentReveal = options.enablePaidAccentReveal === true
+    this.reducedMotion = options.reducedMotion === true
+    this.paidAccentRevealDelayMs = Math.max(
+      0,
+      options.paidAccentRevealDelayMs ?? DEFAULT_PAID_ACCENT_REVEAL_DELAY_MS,
+    )
     this.confirmRetryTimeoutMs = options.confirmRetryTimeoutMs ?? DEFAULT_CONFIRM_RETRY_TIMEOUT_MS
     this.maxVoiceDurationMs = options.maxVoiceDurationMs ?? DEFAULT_MAX_VOICE_DURATION_MS
     this.voiceSilenceStopMs = options.voiceSilenceStopMs ?? DEFAULT_VOICE_SILENCE_STOP_MS
@@ -1082,6 +1108,7 @@ export class TillFlowStore {
       this.voiceError = null
     }
 
+    this.clearPaidAccentTimer()
     this.prepareInFlight = false
     this.clearConfirmRetryTimer()
     this.draft = {
@@ -1356,6 +1383,7 @@ export class TillFlowStore {
   handleDoubleTapExit(): void {
     this.stopNativeCaptureIfActive('double_tap_exit')
     this.clearVoiceTimers()
+    this.clearPaidAccentTimer()
     const hadTransient = this.draft !== null || this.prepareInFlight || this.voice !== null
     if (hadTransient && this.connection === 'authenticated') {
       this.sendCommand({ type: 'discard_draft' })
@@ -1444,7 +1472,8 @@ export class TillFlowStore {
     simulationText?: string
     selectedOrderCode?: string
   }): void {
-    // New listen replaces any prior unconfirmed draft or voice error.
+    // New listen replaces any prior unconfirmed draft or voice error, and cancels any pending PAID accent reveal.
+    this.clearPaidAccentTimer()
     this.discardLocalDraftOnly()
     this.voiceError = null
     this.lastAcceptedVoiceId = null
@@ -1558,13 +1587,47 @@ export class TillFlowStore {
   private startPaidCelebration(order: OrderSnapshot): void {
     this.clearCelebrationTimer()
     const expiresAtMs = this.now() + this.celebrationDurationMs
+    const shouldRevealAccent =
+      this.enablePaidAccentReveal &&
+      !this.reducedMotion &&
+      this.paidAccentRevealDelayMs > 0 &&
+      this.paidAccentRevealDelayMs < this.celebrationDurationMs
+
     this.paidView = {
       order,
       isCelebration: true,
       expiresAtMs,
+      accentPhase: shouldRevealAccent ? 'initial' : 'static',
     }
+
+    if (shouldRevealAccent) {
+      this.paidAccentTimer = this.scheduler.setTimeout(() => {
+        this.paidAccentTimer = null
+        if (
+          this.exited ||
+          !this.paidView?.isCelebration ||
+          this.paidView.order.code !== order.code ||
+          this.paidView.accentPhase !== 'initial'
+        ) {
+          return
+        }
+        // Only reveal if PAID is still the active screen (never fire after superseding state).
+        const current = this.getState()
+        if (current.screen !== 'PAID') {
+          return
+        }
+        this.paidView = {
+          ...this.paidView,
+          accentPhase: 'revealed',
+        }
+        this.lastEventLabel = `paid_accent_reveal:${order.code}`
+        this.emit()
+      }, this.paidAccentRevealDelayMs)
+    }
+
     this.celebrationTimer = this.scheduler.setTimeout(() => {
       this.celebrationTimer = null
+      this.clearPaidAccentTimer()
       if (this.paidView?.isCelebration && this.paidView.order.code === order.code) {
         this.paidView = null
         this.lastEventLabel = `paid_celebration_end:${order.code}`
@@ -1619,7 +1682,15 @@ export class TillFlowStore {
     this.knownOrderCodesAtDraft.clear()
   }
 
+  private clearPaidAccentTimer(): void {
+    if (this.paidAccentTimer !== null) {
+      this.scheduler.clearTimeout(this.paidAccentTimer)
+      this.paidAccentTimer = null
+    }
+  }
+
   private clearCelebrationTimer(): void {
+    this.clearPaidAccentTimer()
     if (this.celebrationTimer !== null) {
       this.scheduler.clearTimeout(this.celebrationTimer)
       this.celebrationTimer = null

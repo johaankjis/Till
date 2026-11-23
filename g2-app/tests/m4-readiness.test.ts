@@ -429,7 +429,7 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
     // Mock mode IDLE + M2 default CONFIRM
     store.applySnapshot(makeSnapshot({ simulation: true, mode: 'mock' }), true)
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensView.regions.status).toBe('Till | MOCK')
+    expect(store.getState().lensView.regions.status).toBe('[TILL] | MOCK')
 
     store.handleConfirmDraft({
       type: 'confirm',
@@ -449,7 +449,7 @@ describe('M4 provenance separation, pre-ACK voice recovery, and lens readability
       false,
     )
     assertLensReadable(store.getState().lensText)
-    expect(store.getState().lensView.regions.status).toBe('Till | TESTNET')
+    expect(store.getState().lensView.regions.status).toBe('[TILL] | TESTNET')
 
     store.setInputMode('voice_simulation')
     store.handleTap()

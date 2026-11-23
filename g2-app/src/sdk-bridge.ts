@@ -1,33 +1,37 @@
 /**
- * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for Till (Milestone 5A).
+ * Actual `@evenrealities/even_hub_sdk@0.0.16` bridge integration for Till
+ * (Milestone 5B: Visual Polish and Bounded Optional Motion).
  *
- * Contract invariants:
- * - Static three-region 576x288 layout with stable container IDs:
- *   - status  (`containerID: 1`, x24 y24  w528 h40, isEventCapture: 0)
- *   - primary (`containerID: 2`, x24 y94  w528 h64, isEventCapture: 1)
- *   - footer  (`containerID: 3`, x24 y194 w528 h60, isEventCapture: 0)
- * - Exactly ONE event-capture container (`primary`), zero `menuObject`, zero unverified
- *   `textColor`/`zOrderIndex`/font/image properties.
- * - Serialized, latest-state-wins renderer with last-success bookkeeping:
- *   - Updates committed region text ONLY after `textContainerUpgrade` resolves `true`.
+ * Contract invariants (`docs/23-glasses-design-system.md` v1.1, `docs/26-milestone-5b-handoff.md`):
+ * - Compact three-region 576x288 layout with stable container IDs, 12px gaps, and effective text x=32:
+ *   - status  (`containerID: 1`, x32 y20  w512 h36, paddingLength: 0, isEventCapture: 0, textColor: 2)
+ *   - primary (`containerID: 2`, x24 y68  w528 h88, paddingLength: 8, isEventCapture: 1, textColor: 4)
+ *   - footer  (`containerID: 3`, x32 y168 w512 h76, paddingLength: 0, isEventCapture: 0, textColor: 2)
+ * - Exactly ONE event-capture container (`primary`), zero `menuObject`, zero `zOrderIndex`/font/image properties.
+ * - Validated SDK 0.0.16 hierarchy & CONFIRM card styles:
+ *   - `textColor` (`0..4` text brightness: header/footer `2`, primary `4`) passed on startup, rebuild, and text upgrades.
+ *   - CONFIRM screen outlines `primary` (`borderWidth: 1, borderColor: 5, borderRadius: 8, paddingLength: 8`)
+ *     via `bridge.rebuildPageContainer(new RebuildPageContainer(...))`, returning to `borderWidth: 0` on exit.
+ *   - Graceful plain fallback: if styled startup or `rebuildPageContainer` returns false/throws or is unavailable,
+ *     automatically switches to plain unstyled mode (`borderWidth: 0`, omitting `textColor`) and delivers content via
+ *     `textContainerUpgrade` without entering a rebuild loop.
+ * - Serialized, latest-state-wins renderer with last-success bookkeeping across rebuilds and content upgrades:
+ *   - Updates committed region text and style variant ONLY after `rebuildPageContainer` or `textContainerUpgrade` resolves `true`.
  *   - Only upgrades regions whose content actually changed.
  *   - Bounded cadence for partial transcripts (<= 2 Hz / 500ms) and countdown ticks (<= 1 Hz / 1000ms),
  *     while immediately flushing screen changes and important state transitions (shortage/PAID/CONFIRM/OFFLINE).
- *   - Bounded retries on `false` or rejected upgrades; cancelled immediately on newer state or disposal.
- * - Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST, then calls
+ *   - Bounded retries on `false` or rejected content upgrades; cancelled immediately on newer state or disposal.
+ * - Root double-tap ALWAYS stops recording/discards transient voice/draft FIRST, halts render queue, then calls
  *   `bridge.shutDownPageContainer(1)` (never cancels persisted orders).
- * - Verified native microphone path uses `bridge.audioControl(true, AudioInputSource.Glasses)`
- *   and `event.audioEvent.audioPcm` ONLY when explicitly unlocked by the verified-format gate
- *   and explicitly live-voice backend ACK; stopped on next tap, silence/byte/time bound, error, disconnect, or exit.
- * - NO `menuObject`, NO `LONG_PRESS_EVENT` / `LONG_PRESS_RELEASE_EVENT` / `menuItemClickEvent` bindings.
- * - `CLICK_EVENT` (0) is resolved ONLY inside an existing `sysEvent` or `textEvent` envelope via `eventTypeOf`.
- * - Non-preview mode waits for the real Even Hub bridge and reports unavailability honestly rather than faking hardware.
+ * - Native CONFIRM tap guard: never confirms until the complete current proposal (all 3 regions + CONFIRM style
+ *   or active plain fallback) has been delivered.
  */
 
 import {
   AudioInputSource,
   CreateStartUpPageContainer,
   OsEventTypeList,
+  RebuildPageContainer,
   StartUpPageCreateResult,
   TextContainerProperty,
   TextContainerUpgrade,
@@ -39,10 +43,15 @@ import type { TillFlowStore } from './flow-state'
 import {
   LENS_CAPTURE_REGION,
   LENS_REGIONS,
+  buildPlainFallbackStyleModel,
+  buildScreenStyleModel,
   sanitizeLensRegionText,
   type LensRegionContent,
   type LensRegionRole,
   type LensRegionSpec,
+  type LensRegionStyle,
+  type LensStyleModel,
+  type LensStyleVariant,
   type LensViewModel,
 } from './lens-view-model'
 import { eventTypeOf } from './probe'
@@ -79,16 +88,24 @@ export type TillEvenBridge = Pick<
   | 'shutDownPageContainer'
   | 'onEvenHubEvent'
   | 'audioControl'
->
+> & {
+  rebuildPageContainer?: EvenAppBridge['rebuildPageContainer']
+}
 
 export interface TillRenderStats {
   startupCalls: number
+  rebuildCalls: number
+  successfulRebuilds: number
+  failedRebuilds: number
+  styleFallbacks: number
   upgradeCalls: number
   successfulUpgrades: number
   failedUpgrades: number
   skippedNoOpRenders: number
   throttledRenders: number
   retriesScheduled: number
+  styleFallbackActive: boolean
+  committedStyleVariant: LensStyleVariant | null
   inFlight: boolean
 }
 
@@ -97,6 +114,8 @@ export interface TillG2Controller {
   readonly startupResult: StartUpPageCreateResult | null
   readonly lastRenderedText: string | null
   readonly lastRenderedRegions: LensRegionContent | null
+  readonly lastRenderedStyleVariant: LensStyleVariant | null
+  readonly styleFallbackActive: boolean
   readonly micOpen: boolean
   start(): Promise<StartUpPageCreateResult>
   render(content: LensViewModel | string): Promise<void>
@@ -116,6 +135,11 @@ export interface TillG2ControllerOptions {
   retryDelayMs?: number
   /** Maximum consecutive retry attempts for the same desired state (defaults to 3). */
   maxRetryAttempts?: number
+  /**
+   * When false, starts directly in plain unstyled fallback mode (`borderWidth: 0`, omitting `textColor`)
+   * without issuing style rebuilds. Defaults to true.
+   */
+  enableNativeStyles?: boolean
   onExit?: (reason: string) => void
   /**
    * When false (e.g. browser `?preview=1` mock transport), does not attach native mic capture hooks
@@ -159,11 +183,35 @@ function normalizeToRegions(initial: LensViewModel | LensRegionContent | string)
   }
 }
 
+function resolveStyleModel(
+  input: LensViewModel | LensRegionContent | string,
+  plainFallback = false,
+): LensStyleModel {
+  if (plainFallback) {
+    return buildPlainFallbackStyleModel()
+  }
+  if (typeof input === 'object' && input !== null && 'styles' in input && input.styles) {
+    return input.styles
+  }
+  if (typeof input === 'object' && input !== null && 'screen' in input) {
+    return buildScreenStyleModel(input.screen)
+  }
+  return buildScreenStyleModel('IDLE')
+}
+
 function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
   if (typeof input !== 'string') {
     const regions = normalizeToRegions(input)
     return {
       ...input,
+      styles: input.styles ?? buildScreenStyleModel(input.screen),
+      progress: input.progress ?? {
+        kind: null,
+        bucket: null,
+        bar: null,
+        includedInLayout: false,
+      },
+      accentPhase: input.accentPhase ?? 'static',
       regions,
       combinedText: joinRegions(regions),
     }
@@ -174,6 +222,14 @@ function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
     layoutVariant: 'idle-standard',
     glyphMode: 'ascii',
     regions,
+    styles: buildScreenStyleModel('IDLE'),
+    progress: {
+      kind: null,
+      bucket: null,
+      bar: null,
+      includedInLayout: false,
+    },
+    accentPhase: 'static',
     combinedText: joinRegions(regions),
     confirmationBlocked: false,
     confirmationBlockedReason: null,
@@ -181,27 +237,61 @@ function normalizeToViewModel(input: LensViewModel | string): LensViewModel {
   }
 }
 
-export function buildTillStartupContainer(
-  initial: LensViewModel | LensRegionContent | string,
-): CreateStartUpPageContainer {
-  const initialRegions = normalizeToRegions(initial)
-  const textObject = LENS_REGIONS.map(spec => {
-    return new TextContainerProperty({
+function buildTextObjectList(
+  regions: LensRegionContent,
+  styles: LensStyleModel,
+  plainFallback: boolean,
+): TextContainerProperty[] {
+  return LENS_REGIONS.map(spec => {
+    const regionStyle: LensRegionStyle = styles[spec.role]
+    const payload: ConstructorParameters<typeof TextContainerProperty>[0] = {
       xPosition: spec.xPosition,
       yPosition: spec.yPosition,
       width: spec.width,
       height: spec.height,
-      borderWidth: 0,
-      borderColor: 0,
-      paddingLength: 0,
+      borderWidth: plainFallback ? 0 : regionStyle.borderWidth,
+      borderColor: plainFallback ? 0 : regionStyle.borderColor,
+      paddingLength: regionStyle.paddingLength,
       containerID: spec.containerID,
       containerName: spec.containerName,
-      content: initialRegions[spec.role],
+      content: regions[spec.role],
       isEventCapture: spec.isEventCapture,
-    })
+    }
+    if (!plainFallback && regionStyle.borderRadius > 0) {
+      payload.borderRadius = regionStyle.borderRadius
+    }
+    if (!plainFallback && regionStyle.textColor !== null && regionStyle.textColor !== undefined) {
+      payload.textColor = regionStyle.textColor
+    }
+    return new TextContainerProperty(payload)
   })
+}
+
+export function buildTillStartupContainer(
+  initial: LensViewModel | LensRegionContent | string,
+  options?: { plainFallback?: boolean },
+): CreateStartUpPageContainer {
+  const plainFallback = options?.plainFallback === true
+  const initialRegions = normalizeToRegions(initial)
+  const styles = resolveStyleModel(initial, plainFallback)
+  const textObject = buildTextObjectList(initialRegions, styles, plainFallback)
 
   return new CreateStartUpPageContainer({
+    containerTotalNum: textObject.length,
+    textObject,
+  })
+}
+
+export function buildTillRebuildContainer(
+  view: LensViewModel | LensRegionContent | string,
+  options?: { plainFallback?: boolean },
+): RebuildPageContainer {
+  const plainFallback = options?.plainFallback === true
+  const regions = normalizeToRegions(view)
+  const styles = resolveStyleModel(view, plainFallback)
+  const textObject = buildTextObjectList(regions, styles, plainFallback)
+
+  return new RebuildPageContainer({
     containerTotalNum: textObject.length,
     textObject,
   })
@@ -223,6 +313,7 @@ export function createTillG2Controller(
   )
   const retryDelayMs = Math.max(0, options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS)
   const maxRetryAttempts = Math.max(0, options?.maxRetryAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS)
+  const enableNativeStyles = options?.enableNativeStyles ?? true
   const allowNativeAudioHooks = options?.allowNativeAudioHooks ?? true
   const now = options?.now ?? (() => Date.now())
   const scheduler: TimerScheduler = options?.scheduler ?? {
@@ -238,6 +329,8 @@ export function createTillG2Controller(
 
   let committedRegions: LensRegionContent | null = null
   let committedScreen: FrontendScreen | null = null
+  let committedStyleVariant: LensStyleVariant | null = null
+  let styleFallbackActive = !enableNativeStyles
   let desiredView: LensViewModel | null = null
   let inFlight = false
   let drainPromise: Promise<void> | null = null
@@ -254,6 +347,10 @@ export function createTillG2Controller(
 
   const stats = {
     startupCalls: 0,
+    rebuildCalls: 0,
+    successfulRebuilds: 0,
+    failedRebuilds: 0,
+    styleFallbacks: !enableNativeStyles ? 1 : 0,
     upgradeCalls: 0,
     successfulUpgrades: 0,
     failedUpgrades: 0,
@@ -279,6 +376,14 @@ export function createTillG2Controller(
   const clearRenderTimers = (): void => {
     clearCadenceTimer()
     clearRetryTimer()
+  }
+
+  const activateStyleFallback = (): void => {
+    if (!styleFallbackActive) {
+      styleFallbackActive = true
+      stats.styleFallbacks += 1
+    }
+    committedStyleVariant = 'plain'
   }
 
   const stopNativeMic = (): void => {
@@ -336,6 +441,11 @@ export function createTillG2Controller(
   ): LensRegionRole[] =>
     LENS_REGIONS.map(spec => spec.role).filter(role => target[role] !== committed[role])
 
+  const needsStyleRebuild = (target: LensViewModel): boolean => {
+    if (styleFallbackActive) return false
+    return target.styles.variant !== committedStyleVariant
+  }
+
   const scheduleRetry = (): void => {
     clearRetryTimer()
     if (disposed || renderStopped || !started) return
@@ -352,15 +462,66 @@ export function createTillG2Controller(
       while (!disposed && !renderStopped && started && desiredView !== null && committedRegions !== null) {
         const targetView = desiredView
         const targetRegions = targetView.regions
+        const styleChangeNeeded = needsStyleRebuild(targetView)
         const diffKeys = getChangedRegionKeys(targetRegions, committedRegions)
 
-        if (diffKeys.length === 0) {
+        if (!styleChangeNeeded && diffKeys.length === 0) {
           committedScreen = targetView.screen
           retryAttempts = 0
           if (desiredView === targetView) {
             break
           }
           continue
+        }
+
+        // If container border style changed (e.g. entering/leaving CONFIRM outlined card),
+        // attempt a serialized `rebuildPageContainer` first. If unavailable, false, or rejected,
+        // degrade once to plain unstyled fallback and immediately deliver changed text via
+        // `textContainerUpgrade` in the same drain iteration (never looping rebuilds).
+        if (styleChangeNeeded) {
+          if (typeof bridge.rebuildPageContainer !== 'function') {
+            activateStyleFallback()
+          } else {
+            stats.rebuildCalls += 1
+            let rebuildOk = false
+            try {
+              rebuildOk = await bridge.rebuildPageContainer(buildTillRebuildContainer(targetView))
+            } catch {
+              rebuildOk = false
+            }
+
+            if (disposed || renderStopped || !started) return
+
+            if (rebuildOk === true) {
+              stats.successfulRebuilds += 1
+              committedRegions = { ...targetRegions }
+              committedScreen = targetView.screen
+              committedStyleVariant = targetView.styles.variant
+              retryAttempts = 0
+              if (desiredView !== targetView) {
+                continue
+              }
+              break
+            }
+
+            // Rebuild failed or was rejected: activate plain fallback and fall through to
+            // textContainerUpgrade so critical confirmation/payment text is still delivered.
+            stats.failedRebuilds += 1
+            activateStyleFallback()
+            if (desiredView !== targetView) {
+              retryAttempts = 0
+              continue
+            }
+          }
+
+          if (diffKeys.length === 0) {
+            committedScreen = targetView.screen
+            retryAttempts = 0
+            if (desiredView === targetView) {
+              break
+            }
+            continue
+          }
         }
 
         const isPartialTranscriptOnly =
@@ -407,17 +568,25 @@ export function createTillG2Controller(
 
           const spec = REGION_SPEC_BY_ROLE[role]
           const content = targetRegions[role]
+          const regionStyle = targetView.styles[role]
           stats.upgradeCalls += 1
+
+          const upgradePayload: ConstructorParameters<typeof TextContainerUpgrade>[0] = {
+            containerID: spec.containerID,
+            containerName: spec.containerName,
+            content,
+          }
+          if (
+            !styleFallbackActive &&
+            regionStyle.textColor !== null &&
+            regionStyle.textColor !== undefined
+          ) {
+            upgradePayload.textColor = regionStyle.textColor
+          }
 
           let ok = false
           try {
-            ok = await bridge.textContainerUpgrade(
-              new TextContainerUpgrade({
-                containerID: spec.containerID,
-                containerName: spec.containerName,
-                content,
-              }),
-            )
+            ok = await bridge.textContainerUpgrade(new TextContainerUpgrade(upgradePayload))
           } catch {
             ok = false
           }
@@ -499,13 +668,21 @@ export function createTillG2Controller(
     const nextView = normalizeToViewModel(input)
 
     const diffKeys = getChangedRegionKeys(nextView.regions, committedRegions)
-    if (diffKeys.length === 0 && !inFlight && retryTimer === null && cadenceTimer === null) {
+    const styleChangeNeeded = needsStyleRebuild(nextView)
+    if (
+      !styleChangeNeeded &&
+      diffKeys.length === 0 &&
+      !inFlight &&
+      retryTimer === null &&
+      cadenceTimer === null
+    ) {
       committedScreen = nextView.screen
       stats.skippedNoOpRenders += 1
       return
     }
 
     const isPartialTranscriptOnly =
+      !styleChangeNeeded &&
       nextView.screen === 'LISTENING' &&
       nextView.cadenceHint === 'transcript' &&
       committedScreen === 'LISTENING' &&
@@ -513,6 +690,7 @@ export function createTillG2Controller(
       diffKeys[0] === 'primary'
 
     const isCountdownOnly =
+      !styleChangeNeeded &&
       nextView.screen === 'WAITING' &&
       nextView.cadenceHint === 'countdown' &&
       committedScreen === 'WAITING' &&
@@ -549,7 +727,7 @@ export function createTillG2Controller(
       return
     }
 
-    // Immediate transition (screen change, status change, shortage/PAID/CONFIRM/OFFLINE, final transcript):
+    // Immediate transition (screen change, style rebuild, status change, shortage/PAID/CONFIRM/OFFLINE, final transcript):
     // cancel any pending cadence/retry timers and drain immediately.
     clearRenderTimers()
     await ensureDrain()
@@ -648,10 +826,17 @@ export function createTillG2Controller(
 
     if (sysType === OsEventTypeList.CLICK_EVENT || textType === OsEventTypeList.CLICK_EVENT) {
       const current = flow.getState()
-      // A multi-region proposal is confirmable only after every region has
-      // actually arrived. Never accept a tap against the preceding lens view.
-      if (current.screen === 'CONFIRM' &&
-          (committedScreen !== 'CONFIRM' || !regionsEqual(committedRegions, current.lensView.regions))) {
+      // A multi-region proposal is confirmable only after every region and its
+      // CONFIRM container layout (or active plain fallback) have actually arrived.
+      // Never accept a tap against the preceding lens view or while a CONFIRM rebuild is still in flight.
+      const styleCommittedForConfirm =
+        styleFallbackActive || committedStyleVariant === current.lensView.styles.variant
+      if (
+        current.screen === 'CONFIRM' &&
+        (committedScreen !== 'CONFIRM' ||
+          !regionsEqual(committedRegions, current.lensView.regions) ||
+          !styleCommittedForConfirm)
+      ) {
         return
       }
       flow.handleTap()
@@ -674,7 +859,28 @@ export function createTillG2Controller(
   const start = async (): Promise<StartUpPageCreateResult> => {
     const initialView = flow.getState().lensView
     stats.startupCalls += 1
-    const result = await bridge.createStartUpPageContainer(buildTillStartupContainer(initialView))
+    let result: StartUpPageCreateResult
+    try {
+      result = await bridge.createStartUpPageContainer(
+        buildTillStartupContainer(initialView, { plainFallback: styleFallbackActive }),
+      )
+    } catch {
+      result = StartUpPageCreateResult.invalid
+    }
+
+    // If styled startup container is rejected by host, retry once with plain fallback styles.
+    if (result !== StartUpPageCreateResult.success && !styleFallbackActive && !disposed) {
+      activateStyleFallback()
+      stats.startupCalls += 1
+      try {
+        result = await bridge.createStartUpPageContainer(
+          buildTillStartupContainer(initialView, { plainFallback: true }),
+        )
+      } catch {
+        result = StartUpPageCreateResult.invalid
+      }
+    }
+
     startupResult = result
     if (disposed) {
       return result
@@ -683,6 +889,7 @@ export function createTillG2Controller(
       started = true
       committedRegions = { ...initialView.regions }
       committedScreen = initialView.screen
+      committedStyleVariant = styleFallbackActive ? 'plain' : initialView.styles.variant
       if (allowNativeAudioHooks) {
         flow.attachNativeAudioHooks({
           startCapture: startNativeMic,
@@ -693,7 +900,7 @@ export function createTillG2Controller(
 
       // Reconcile if flow state changed while createStartUpPageContainer was in flight.
       const latestView = flow.getState().lensView
-      if (!regionsEqual(latestView.regions, committedRegions)) {
+      if (!regionsEqual(latestView.regions, committedRegions) || needsStyleRebuild(latestView)) {
         void render(latestView)
       }
     }
@@ -713,6 +920,12 @@ export function createTillG2Controller(
     get lastRenderedRegions() {
       return committedRegions ? { ...committedRegions } : null
     },
+    get lastRenderedStyleVariant() {
+      return committedStyleVariant
+    },
+    get styleFallbackActive() {
+      return styleFallbackActive
+    },
     get micOpen() {
       return micOpen
     },
@@ -722,6 +935,8 @@ export function createTillG2Controller(
     getRenderStats(): TillRenderStats {
       return {
         ...stats,
+        styleFallbackActive,
+        committedStyleVariant,
         inFlight,
       }
     },

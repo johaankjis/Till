@@ -441,10 +441,12 @@ async function bootstrap(): Promise<void> {
     const blockedSuffix = state.lensView.confirmationBlocked
       ? ` | CONFIRM BLOCKED: ${state.lensView.confirmationBlockedReason ?? 'identity unreadable'}`
       : ''
+    const isConfirmCardStyle = state.lensView.styles.variant === 'confirm-card'
     companionLensMeta.textContent =
-      `Companion Lens Mirror (Illustrative 576x288 3-Region View-Model | variant: ${state.lensView.layoutVariant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
+      `Companion Lens Mirror (Illustrative 576x288 Compact 3-Region View-Model | variant: ${state.lensView.layoutVariant} | style: ${state.lensView.styles.variant}${blockedSuffix} — NOT Calibrated Optical/LVGL Parity)`
     companionLensStatus.textContent = state.lensView.regions.status
     companionLensPrimary.textContent = state.lensView.regions.primary
+    companionLensPrimary.classList.toggle('confirm-card', isConfirmCardStyle)
     companionLensFooter.textContent = state.lensView.regions.footer
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
@@ -462,12 +464,16 @@ async function bootstrap(): Promise<void> {
     setVisible(btnRestoreProblems, state.dismissedProblemKeys.size > 0)
 
     if (config.previewMode && mockTransport) {
+      simLensPrimary.classList.toggle(
+        'confirm-card',
+        g2Controller?.lastRenderedStyleVariant === 'confirm-card',
+      )
       const renderStats = g2Controller?.getRenderStats()
       const statsNote = renderStats
-        ? ` | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders})`
+        ? ` | rebuilds: ${renderStats.rebuildCalls} (ok ${renderStats.successfulRebuilds}, fail ${renderStats.failedRebuilds}, fallback ${renderStats.styleFallbacks}) | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders})`
         : ''
       simMeta.textContent =
-        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | style: ${g2Controller?.lastRenderedStyleVariant ?? 'plain'} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
       const controlsDisabled = state.exited
       btnTap.disabled = controlsDisabled
       btnScrollUp.disabled = controlsDisabled

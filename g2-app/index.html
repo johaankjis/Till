@@ -168,10 +168,7 @@
       }
       .lens-region {
         position: absolute;
-        left: 4.1667%;
-        width: 91.6667%;
         margin: 0;
-        padding: 0;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         color: var(--lens-fg);
         white-space: pre-wrap;
@@ -179,24 +176,41 @@
         overflow: hidden;
         border: 1px dashed rgba(89, 255, 122, 0.14);
       }
+      /* status: x32 y20 w512 h36 inside 576x288 (textColor=2) */
       .lens-region-status {
-        top: 8.3333%;
-        height: 13.8889%;
+        left: 5.5556%;
+        top: 6.9444%;
+        width: 88.8889%;
+        height: 12.5%;
+        padding: 0;
         font-size: clamp(11px, 2.2vw, 15px);
         line-height: 1.25;
         color: #7ee392;
       }
+      /* primary: x24 y68 w528 h88 paddingLength=8 inside 576x288 (textColor=4, effective text x=32) */
       .lens-region-primary {
-        top: 32.6389%;
-        height: 22.2222%;
+        left: 4.1667%;
+        top: 23.6111%;
+        width: 91.6667%;
+        height: 30.5556%;
+        padding: 4px 1.3889%;
         font-size: clamp(14px, 3vw, 20px);
         line-height: 1.28;
         font-weight: 600;
         color: var(--lens-fg);
       }
+      .lens-region-primary.confirm-card {
+        border: 1px solid rgba(89, 255, 122, 0.55);
+        border-radius: 8px;
+        background: rgba(89, 255, 122, 0.04);
+      }
+      /* footer: x32 y168 w512 h76 inside 576x288 (textColor=2) */
       .lens-region-footer {
-        top: 67.3611%;
-        height: 20.8333%;
+        left: 5.5556%;
+        top: 58.3333%;
+        width: 88.8889%;
+        height: 26.3889%;
+        padding: 0;
         font-size: clamp(11px, 2.2vw, 15px);
         line-height: 1.28;
         color: #7ee392;

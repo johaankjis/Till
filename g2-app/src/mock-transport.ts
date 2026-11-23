@@ -29,17 +29,25 @@ export interface MockTextContainerState {
   containerName: string
   content: string
   isEventCapture: number
+  xPosition?: number
+  yPosition?: number
+  width?: number
+  height?: number
+  borderWidth?: number
+  borderColor?: number
+  borderRadius?: number
+  paddingLength?: number
+  textColor?: number
 }
 
+export type MockRenderMethod =
+  | 'createStartUpPageContainer'
+  | 'rebuildPageContainer'
+  | 'textContainerUpgrade'
+
 export interface MockNativeTransportListeners {
-  onRenderText?: (
-    content: string,
-    method: 'createStartUpPageContainer' | 'textContainerUpgrade',
-  ) => void
-  onRenderRegions?: (
-    regions: LensRegionContent,
-    method: 'createStartUpPageContainer' | 'textContainerUpgrade',
-  ) => void
+  onRenderText?: (content: string, method: MockRenderMethod) => void
+  onRenderRegions?: (regions: LensRegionContent, method: MockRenderMethod) => void
   onShutDownRequested?: (exitMode: number) => void
   onAudioControl?: (isOpen: boolean, source: string) => void
 }
@@ -48,14 +56,21 @@ export type MockUpgradeHandler = (
   data: Record<string, unknown>,
 ) => boolean | Promise<boolean>
 
+export type MockRebuildHandler = (
+  data: Record<string, unknown>,
+) => boolean | Promise<boolean>
+
 export interface MockNativeTransport {
   readonly isMockTransport: true
   readonly label: string
   readonly calls: RecordedSdkWireCall[]
   startupReturnCode: number
+  rebuildReturnValue: boolean
   audioControlReturnValue: boolean
   /** Optional hook to simulate delayed, rejected, or `false`-returning `textContainerUpgrade` responses. */
   upgradeHandler: MockUpgradeHandler | null
+  /** Optional hook to simulate delayed, rejected, or `false`-returning `rebuildPageContainer` responses. */
+  rebuildHandler: MockRebuildHandler | null
   lastRenderedText: string
   lastRenderedRegions: LensRegionContent
   readonly containers: ReadonlyMap<number, MockTextContainerState>
@@ -117,13 +132,76 @@ export function installMockNativeTransport(
     transport.lastRenderedRegions = regions
   }
 
+  const applyPageTextObjects = (
+    textObjects: Array<{
+      containerID?: number
+      containerName?: string
+      content?: string
+      isEventCapture?: number
+      xPosition?: number
+      yPosition?: number
+      width?: number
+      height?: number
+      borderWidth?: number
+      borderColor?: number
+      borderRadius?: number
+      paddingLength?: number
+      textColor?: number
+    }>,
+    method: 'createStartUpPageContainer' | 'rebuildPageContainer',
+  ): void => {
+    containers.clear()
+    containerOrder = []
+    let foundCapture: { containerID: number; containerName: string } | null = null
+    for (let idx = 0; idx < textObjects.length; idx += 1) {
+      const item = textObjects[idx]
+      const containerID = Number(item.containerID ?? idx + 1)
+      const containerName = String(item.containerName ?? `text_${containerID}`)
+      const content = String(item.content ?? '')
+      const isEventCapture = Number(item.isEventCapture ?? 0)
+      containers.set(containerID, {
+        containerID,
+        containerName,
+        content,
+        isEventCapture,
+        xPosition: item.xPosition !== undefined ? Number(item.xPosition) : undefined,
+        yPosition: item.yPosition !== undefined ? Number(item.yPosition) : undefined,
+        width: item.width !== undefined ? Number(item.width) : undefined,
+        height: item.height !== undefined ? Number(item.height) : undefined,
+        borderWidth: item.borderWidth !== undefined ? Number(item.borderWidth) : undefined,
+        borderColor: item.borderColor !== undefined ? Number(item.borderColor) : undefined,
+        borderRadius: item.borderRadius !== undefined ? Number(item.borderRadius) : undefined,
+        paddingLength: item.paddingLength !== undefined ? Number(item.paddingLength) : undefined,
+        textColor: item.textColor !== undefined ? Number(item.textColor) : undefined,
+      })
+      containerOrder.push(containerID)
+      if (isEventCapture === 1 && !foundCapture) {
+        foundCapture = { containerID, containerName }
+      }
+    }
+    if (foundCapture) {
+      captureContainer = foundCapture
+    } else if (containerOrder.length > 0) {
+      const first = containers.get(containerOrder[0])!
+      captureContainer = {
+        containerID: first.containerID,
+        containerName: first.containerName,
+      }
+    }
+    syncDerivedRenderState()
+    listeners?.onRenderText?.(transport.lastRenderedText, method)
+    listeners?.onRenderRegions?.({ ...transport.lastRenderedRegions }, method)
+  }
+
   const transport: MockNativeTransport = {
     isMockTransport: true,
     label: MOCK_TRANSPORT_LABEL,
     calls,
     startupReturnCode: 0,
+    rebuildReturnValue: true,
     audioControlReturnValue: true,
     upgradeHandler: null,
+    rebuildHandler: null,
     lastRenderedText: '',
     lastRenderedRegions: emptyRegions(),
     containers,
@@ -211,8 +289,10 @@ export function installMockNativeTransport(
       containerOrder = []
       captureContainer = { containerID: 1, containerName: 'main' }
       transport.startupReturnCode = 0
+      transport.rebuildReturnValue = true
       transport.audioControlReturnValue = true
       transport.upgradeHandler = null
+      transport.rebuildHandler = null
       transport.lastRenderedText = ''
       transport.lastRenderedRegions = emptyRegions()
       transport.lastShutDownExitMode = null
@@ -228,50 +308,32 @@ export function installMockNativeTransport(
 
       if (envelope.method === 'createStartUpPageContainer') {
         if (transport.startupReturnCode === 0) {
-          containers.clear()
-          containerOrder = []
           const textObjects =
-            (envelope.data?.textObject as Array<{
-              containerID?: number
-              containerName?: string
-              content?: string
-              isEventCapture?: number
-            }>) ?? []
-          let foundCapture: { containerID: number; containerName: string } | null = null
-          for (let idx = 0; idx < textObjects.length; idx += 1) {
-            const item = textObjects[idx]
-            const containerID = Number(item.containerID ?? idx + 1)
-            const containerName = String(item.containerName ?? `text_${containerID}`)
-            const content = String(item.content ?? '')
-            const isEventCapture = Number(item.isEventCapture ?? 0)
-            containers.set(containerID, {
-              containerID,
-              containerName,
-              content,
-              isEventCapture,
-            })
-            containerOrder.push(containerID)
-            if (isEventCapture === 1 && !foundCapture) {
-              foundCapture = { containerID, containerName }
-            }
-          }
-          if (foundCapture) {
-            captureContainer = foundCapture
-          } else if (containerOrder.length > 0) {
-            const first = containers.get(containerOrder[0])!
-            captureContainer = {
-              containerID: first.containerID,
-              containerName: first.containerName,
-            }
-          }
-          syncDerivedRenderState()
-          listeners?.onRenderText?.(transport.lastRenderedText, 'createStartUpPageContainer')
-          listeners?.onRenderRegions?.(
-            { ...transport.lastRenderedRegions },
-            'createStartUpPageContainer',
-          )
+            (envelope.data?.textObject as Parameters<typeof applyPageTextObjects>[0]) ?? []
+          applyPageTextObjects(textObjects, 'createStartUpPageContainer')
         }
         return transport.startupReturnCode
+      }
+
+      if (envelope.method === 'rebuildPageContainer') {
+        const data = envelope.data ?? {}
+        if (transport.rebuildHandler) {
+          const ok = await transport.rebuildHandler(data)
+          if (ok !== true) {
+            return false
+          }
+        } else if (!transport.rebuildReturnValue) {
+          return false
+        } else if (transport.upgradeHandler) {
+          const ok = await transport.upgradeHandler(data)
+          if (ok !== true) {
+            return false
+          }
+        }
+        const textObjects =
+          (data.textObject as Parameters<typeof applyPageTextObjects>[0]) ?? []
+        applyPageTextObjects(textObjects, 'rebuildPageContainer')
+        return true
       }
 
       if (envelope.method === 'textContainerUpgrade') {
@@ -290,12 +352,16 @@ export function installMockNativeTransport(
         const existing = containers.get(containerID)
         if (existing) {
           existing.content = content
+          if (data.textColor !== undefined) {
+            existing.textColor = Number(data.textColor)
+          }
         } else {
           containers.set(containerID, {
             containerID,
             containerName,
             content,
             isEventCapture: containerID === captureContainer.containerID ? 1 : 0,
+            textColor: data.textColor !== undefined ? Number(data.textColor) : undefined,
           })
           containerOrder.push(containerID)
         }
