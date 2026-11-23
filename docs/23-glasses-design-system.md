@@ -1,11 +1,13 @@
 # Till — Glasses Design System
 
-**Version:** 1.1 · M5B implementation candidate · Simulator-first  
+**Version:** 1.2 · M5C native-first presentation/motion candidate  
 **Target:** Even G2, 576 × 288 px per lens  
-**Baseline:** Milestone 5A (`487cadc5eb5224b0d1b80e5342d0c6c1281bca48`). M5A v1.0 remains in Git history; this v1.1 updates presentation only.  
+**Baseline:** Milestone 5B (`088ad4f949cec75b798d70965712114ebd59f93d`). Earlier v1.0/v1.1 remain in Git history; v1.2 changes presentation only.  
 **Concept:** A quiet, glanceable checkout terminal. One glance tells the seller what happened and what to do next.
 
 M5B input: Johaan reports successful Mac native rendering of IDLE, CONFIRM, WAITING, UNDERPAID and OFFLINE, and successful PAID settlement. The layout is readable but too spread out and visually uniform. These are operator-reported M5A results, not validation of the new v1.1 coordinates, styles or effects. Physical G2 and native microphone remain unverified.
+
+M5C treats the native Even Hub simulator as the visual authority. Prior operator M5A results remain the only supplied native evidence; no measured M5B font/brightness/card/motion calibration or new captures are available in this workspace. Browser/native parity is a validation target, not a fact inferred from mocked tests.
 
 ## 1. Design principles
 
@@ -36,9 +38,9 @@ Coordinate origin is the upper-left. All values below are **proposed native cont
 
 Use the three stable text regions/IDs from M5A, with primary ID2 as the sole input capture. CONFIRM applies the primary outline; plain states omit its border, retaining the same padding/alignment. Border changes require a serialized page rebuild on CONFIRM entry/exit. Installed SDK 0.0.16 exposes borders/padding on create/rebuild and textColor on create/rebuild **and** textContainerUpgrade. Startup rejection retries once with borderWidth0 and textColor omitted. Rebuild rejection/unavailability latches content-only fallback, omits textColor from future content updates and suppresses further rebuild attempts; it cannot prove an already drawn border/brightness was removed. Preserve last-success style telemetry and keep exact content current; relaunch with controller option enableNativeStyles=false if a fully plain startup is needed. Never loop rebuilds. Use the same complete view model/styles for native and browser mirror. No SDK font-size/alignment API is assumed.
 
-Use three text regions as the implementation target. Each contains one short line in its normal state, with explicit layout variants for long amounts or names. Keep native text left aligned unless the installed SDK proves alignment support. Do not simulate bigger font sizes in browser CSS and claim the native lens matches. Never render full wallet addresses.
+Use three text regions as the implementation target. Each contains one short line in its normal state, with explicit layout variants for long amounts or names. Keep native text left aligned unless the installed SDK proves alignment support. Remove browser-only hero font sizes, bold primary weight, card fills, dashed guides and artificial lens chrome. Browser lens regions must use the same geometry/padding/style data as the native model, a uniform normal text treatment and one calibrated scale. Until actual native font metrics are measured, label the mirror approximate and expose its calibration limitation; do not claim pixel parity. Do not simulate bigger font sizes in browser CSS and claim the native lens matches. Never render full wallet addresses.
 
-**Monochrome palette:** author preview assets in white/gray on black; optics present green light. Use bright text for essentials and dimmer strokes or text only where verified. Black is absence of light, not an opaque privacy panel. Never rely on red versus green to communicate a warning. Preview green is illustrative, not a calibrated hardware color.
+**Monochrome palette:** author preview assets in white/gray on black; optics present green light. Use bright text for essentials and dimmer strokes or text only where verified. Black is absence of light, not an opaque privacy panel. Never rely on red versus green to communicate a warning. Use a neutral monochrome browser lens by default. Any green optics illustration must be explicitly separate from parity mode. Brightness mapping in browser CSS is a labelled proxy unless measured against the native simulator.
 
 ### Installed SDK validation and runtime boundary
 
@@ -48,7 +50,7 @@ The pinned declarations document `textColor` brightness **0..4**, with device de
 
 ## 3. Visual storyboard
 
-Each table is a wireframe of the three regions from top to bottom (not a screenshot). The compact v1.1 coordinate mapping in §2 is the implementation target; native acceptance remains pending. Bracketed labels in this document describe positions; do not render them. Examples assume a 0.5 GRAM request to @alex.
+Each table is a wireframe of the three regions from top to bottom (not a screenshot). The compact v1.2 coordinate mapping in §2 is the implementation target; native acceptance remains pending. Bracketed labels in this document describe positions; do not render them. Examples assume a 0.5 GRAM request to @alex.
 
 ### IDLE — Ready to charge
 
@@ -135,20 +137,30 @@ Do not show a stale PAID as a new event. Disable charge confirmation and payment
 
 The contextual action menu (today's total, cancel, back) is a separate gated feature. The new design must not bind an unverified gesture or hijack system exit; implement only after checking the actual installed SDK, simulator events, current docs and any required hardware validation. Cancel always needs an explicit order target and confirmation.
 
-### Motion: subtle, bounded, optional
+### Motion v1.2: finite, interruptible and subordinate to state
 
-| Event | Proposed behavior | Native-safe implementation / fallback |
-|---|---|---|
-| Start listening | Static listening mark and explicit live/sim label | No pulse/flashing/continuous timer in this release |
-| Partial transcript | Replace only the changing text | Coalesce updates (initial target ≤2/s), no animation or full-page redraw per token |
-| Countdown | Update changed whole seconds and changed 8-cell bucket only | At most 1/s; text-only bar in available space; static countdown fallback |
-| Underpayment | Immediate exact shortage + optional text progress bucket | No animation or extra tick; update only on authoritative received amount change |
-| Settlement | Immediate authoritative PAID/icon/amount; optional one-step accent reveal after 150ms | Off by default pending native validation; at most one additional text update, never hide/delay PAID or extend 4s |
-| Reconnect | OFFLINE → authoritative snapshot | Restore state without replaying stale success animations |
+Expose an explicit **Animations on/off** companion setting that also applies to native rendering. Default off pending Mac validation. The setting is presentation-only, never sent as a financial command. Respect the OS reduced-motion preference: it selects the complete static final frame regardless of the stored setting. Switching off mid-transition cancels remaining frames and renders the current authoritative static view. No recording/mic/provider gate changes.
 
-Any optional 150ms accent reveal belongs to the shared presentation model, is non-financial and disabled by default (`enablePaidAccentReveal=false`). The application entrypoint does not enable it. Constructor `reducedMotion=true` forces static output even if explicitly enabled. At t=0, `[OK] PAID`, exact amount/customer and `Sale complete`/exact extra are already visible; at t=150ms one optional footer-only `[OK]` accent appears (wrapping to two lines if needed). Cancel it on superseding state, disconnect, exit/disposal and reconnect hydration; reduced-motion selects the stable final state. Do not replay it for an already-paid snapshot. The four-second acknowledgement ends at t=4000ms from settlement observation, never t=4150ms. No delayed confirmation or settlement. A native style rebuild or effect must preserve latest-state-wins, last-success bookkeeping and the delivered-proposal confirmation guard from M5A.
+The following is the concrete sequence target; final supported mechanisms/frame values must be reconciled in the integration report. Geometry remains the compact §2 layout unless a source-validated icon needs a documented non-overlapping variant; exact financial content takes priority. Financial status, amount/customer, mode and action are visible at t=0. Decorative frames do not extend timers or enable/disable a charge.
 
-Do not use 60fps animation, scrolling marquees, full-screen flashes, CSS transforms on the lens, or repeated heavy image uploads. No motion is required for correctness. If an optional effect flickers, delays input, consumes excessive bridge calls, or is unsupported, ship the static variant. In browser preview, honor reduced-motion preference and identify any preview-only styling.
+| Transition | Authoritative frame t=0 | Optional finite sequence | Static fallback |
+|---|---|---|---|
+| IDLE → CONFIRM | Full exact proposal and deliberate action immediately; native card created once if supported | One content accent at150–200ms; never rebuild the full page per frame | Complete outlined/plain proposal |
+| IDLE → LISTENING | Starting/Listening or Sim voice, with honest source label | At most two small indicator frames at150/300ms, then stable; no continuous pulse | Static listening/source label |
+| CONFIRM → WAITING | Only after backend order creation, immediate WAITING/countdown/full-identity reference | One180ms acknowledgement accent, preserving countdown and without claiming Telegram delivery | Complete WAITING view |
+| WAITING | Exact backend-time countdown and optional8-cell bucket | Existing whole-second changed-content updates only, <=1Hz; no extra timer | Exact countdown/ref only |
+| UNDERPAID | New exact remaining/paid/requested values immediately | Immediate decorative bucket change from the same authoritative received amount; optional one150ms accent if space permits | Exact shortage/identity without indicator |
+| WAITING → PAID | Immediate unmistakable PAID/success stamp and exact amount/customer/extra | Priority sequence: at most two small check/accent frames at150/300ms, then stable until t=4000ms | `[OK] PAID` + complete exact details |
+| PAID → IDLE/active order | At the existing4-second endpoint, immediately restore current authoritative target | At most one150ms settling accent on the target; no lingering PAID | Complete target view immediately |
+
+Use installed SDK0.0.16 `textContainerUpgrade` for supported content/brightness changes and `rebuildPageContainer` only for actual layout/style changes. Evaluate `ImageContainerProperty`/`updateImageRawData`, but declarations accepting bytes are not proof of an encoding. A real checkmark graphic is allowed only with verified publisher format/size/return semantics, a small documented payload/call budget and no critical-text overlap. Unknown/rejected/slow image effects choose static ASCII; do not invent raw pixel/PNG semantics or add an image dependency. No animation may delay the first financial frame while waiting for image preparation/upload.
+
+Finite transition budget: <=300ms nominal duration, <=2 additional decorative SDK updates after t=0 per transition, no continuous loops, high-frequency animation, flashes, marquee, repeated large image upload or browser CSS transforms pretending to be native motion. Several changed text regions in the initial authoritative frame are financial content, not licence for repeated full-page redraws. Default fallback uses no decorative frames. Record actual bridge-call/frame sizes and timing, not only nominal timer durations.
+
+One transition generation owns its pending timers/frames. Authoritative replacement, new draft/order identity, disconnect, exit/dispose or a newer transition cancels obsolete frames immediately. After an in-flight SDK call returns, converge to newest state; never enqueue the remainder of an old animation. SDK-issued requests cannot be assumed cancellable. Reconnect hydration is static, including already-paid orders. Delayed/rejected/missing optional transports cannot create a fake success or suppress required content.
+
+Preserve M5A/M5B last-success bookkeeping, no-op-drain liveness, cadence, capture count, exit halt and confirmation safety. **Decorative readiness is not financial readiness:** once the exact current proposal/action/layout is delivered, a pending accent must not block a confirmation tap. Conversely, motion may not let a different/undelivered proposal be confirmed. Separate the proposal delivery identity from changing decorative phase and test both cases. Four-second PAID acknowledgement starts at observation of backend settlement and is never extended by animation.
+
 
 ## 5. Engineering contract
 
@@ -185,8 +197,6 @@ Manual test environment already verified by Johaan: macOS, Node 22.23.4, native 
 
 ## 8. T3 implementation handoff
 
-**Milestone 5B: Visual polish and bounded optional motion.** Codex manages design/docs/integration; one `antigravity / gemini-4-argon` worker owns `g2-app/` and frontend tests in a T3-created isolated worktree from a committed handoff descended from clean M5A SHA above. No backend/contracts/dependency/manifest changes without explicit approval; no Fable/substitution/additional agents/push/main merge/deploy/credentials/paid APIs/system installs. Read [M5A results](25-milestone-5a-results.md) and the M5B ownership handoff before editing.
+**Milestone5C: Native visual parity and premium bounded motion.** Codex owns design/docs/review/integration. One `antigravity / gemini-4-argon` editing worker owns `g2-app/` and frontend tests in a T3-created isolated worktree from a committed handoff descended from the exact user M5B base. Read the [M5B report](27-milestone-5b-results.md) and M5C ownership handoff. No backend/contracts/dependency/manifest changes, Fable, substitution, extra worker, push, main merge, deployment, credentials, paid API calls or system installation.
 
-Implement static compact layout, native-supported hierarchy/card and shared-model text progress first. Preserve all M5A race fixes, exact financial data and existing payment/voice/input behavior. No unverified gesture or microphone activation. Build only SDK-declared/validated effects with deterministic static fallbacks; all new native visuals remain pending Mac smoke tests. If validation cannot justify an effect, ship the static variant and report the limitation. Return actual provider/model, thread/worktree/base/source commit, tests, capability evidence and pending native checks. Manager integrates accepted changes, reconciles exact final styles/timings/fallbacks and runs final-SHA regressions/typecheck/build/package.
-
-Final M5B implementation and validation are recorded in [Milestone 5B results](27-milestone-5b-results.md). All new native styling/progress/reveal checks remain pending the Mac run; M5A operator success does not establish M5B acceptance.
+Native simulator captures/measurements are visual authority. This headless host has known browser/native library blockers; do not install around them or invent native-verified metrics. Remove misleading browser styling now; document unknown calibration and new Mac native acceptance gates. Implement finite supported transitions with explicit user switch and complete static fallback, prioritizing PAID. If an image/typography mechanism cannot be source-verified, defer it and explain the SDK limitation. Manager reconciles final coordinates, frames/timing/budgets/fallbacks, integrates accepted changes, runs exact-SHA regression/typecheck/build/package, and supplies Mac validation instructions. Return actual provider/model, thread/worktree/base/source commit, evidence and pending checks.
