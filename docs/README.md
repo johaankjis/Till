@@ -70,6 +70,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 
 | 37 | [Milestone 6C deployment preparation](37-milestone-6c-deployment-preparation.md) | One-origin Quick Tunnel topology, exact ZimaOS/Mac commands, private runtime files and approval gates |
 
+| 38 | [F1 genuine TON record review](38-f1-genuine-ton-record-review.md) | Proposed external WalletV5R1 profile, rejected positive aborted cases, genuine fixtures and pinned semantic evidence |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place

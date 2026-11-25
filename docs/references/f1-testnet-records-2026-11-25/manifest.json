@@ -1,0 +1,58 @@
+{
+  "status": "EVIDENCE ONLY \u2014 no profile enabled; no engine/database/checkpoint accessed",
+  "capture": {
+    "receiver": "0:7d05a97cbc8662cf1c6aaa807515994794562e39d070c34547a53a8c4f9e18f1",
+    "endpoint": "https://testnet.toncenter.com/api/v3/transactions",
+    "limit": 20,
+    "captured_at": "2026-11-25T15:20:15.146667+00:00",
+    "rows": 4,
+    "representation": "till-cjson.v1 parsed rows, not original HTTP bytes",
+    "sha256": "81aeede910e572e9304000b5c10bdd760b3f86fb94dbcb340a5302a33bcba254"
+  },
+  "continuity_check": "existing inspect_history_window returned no findings; oldest predecessor is zero/0",
+  "scope": "Current capture matches operator counts (1 accepted, 3 unsupported); exact Stage6 hash match must be confirmed from the saved operator report.",
+  "fixtures": [
+    {
+      "file": "tx-112006266000003.json",
+      "sha256": "a288b87244ab4b6203c1fbc89bfcf85fd1c5fce9df3e179b897e93f3bb62d324",
+      "representation": "till-cjson.v1 plus final newline; no synthetic field/semantic alteration",
+      "tx_hash_base64": "iyiJDd+Pk7BXuk6yom8hnaiJgi4rwxCXBjcOXNSJ7qY=",
+      "lt": "112006266000003",
+      "prev_hash_base64": "vVz+R/CMCqd2jBL53zMjZJ9TKJMSISorv3FRekTC7lo=",
+      "prev_lt": "112003666000001"
+    },
+    {
+      "file": "tx-112003666000001.json",
+      "sha256": "d22ec476573821a8ec5868281d68bdbfe097129ba9fa7902b6ffccf185db8388",
+      "representation": "till-cjson.v1 plus final newline; no synthetic field/semantic alteration",
+      "tx_hash_base64": "vVz+R/CMCqd2jBL53zMjZJ9TKJMSISorv3FRekTC7lo=",
+      "lt": "112003666000001",
+      "prev_hash_base64": "CVC0BrUk/uHUXUdoi6JiefahgwSMqP4GJ+WMbK4ZAa8=",
+      "prev_lt": "112001505000003"
+    },
+    {
+      "file": "tx-112001505000003.json",
+      "sha256": "ce9dfa50330c5e4e82b385e9bbf7e11f2f9034725711dc7022ee20bbf07198db",
+      "representation": "till-cjson.v1 plus final newline; no synthetic field/semantic alteration",
+      "tx_hash_base64": "CVC0BrUk/uHUXUdoi6JiefahgwSMqP4GJ+WMbK4ZAa8=",
+      "lt": "112001505000003",
+      "prev_hash_base64": "KILvb3LdFxaP7KWSdoVXtPAQuj+7LgvdR09/WTgyy3k=",
+      "prev_lt": "112001405000004"
+    },
+    {
+      "file": "tx-112001405000004.json",
+      "sha256": "33f6146b96d588cf7d12739ab76a91e798fcf0582a905ef11211c067f7b70887",
+      "representation": "till-cjson.v1 plus final newline; no synthetic field/semantic alteration",
+      "tx_hash_base64": "KILvb3LdFxaP7KWSdoVXtPAQuj+7LgvdR09/WTgyy3k=",
+      "lt": "112001405000004",
+      "prev_hash_base64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "prev_lt": "0"
+    }
+  ],
+  "additional_read_attempt": {
+    "endpoint": "https://testnet.toncenter.com/api/v2/getTransactions",
+    "scope": "anonymous bounded raw transaction-BOC request (limit4)",
+    "outcome": "HTTP542; stopped; no body used, no credentials or authenticated retry",
+    "limitation": "No independent raw transaction/full-envelope BOC captured; use pinned v3 provider mapping within existing provider-trust boundary."
+  }
+}

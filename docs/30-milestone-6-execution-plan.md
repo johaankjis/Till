@@ -46,6 +46,8 @@ M6A updates: F3–F6 have offline-verified corrections; F1 has bounded retry/rec
 
 **F1 contract approved and infrastructure implemented in M6B:** [contract](34-f1-recovery-contract-proposal.md), [results/migration](36-milestone-6b-results.md). Evidence and dispositions are append-only, and the journal is the only checkpoint advancement path. Production non-credit profiles remain disabled; no new transaction family has semantic approval. F1 availability therefore remains partial.
 
+The later [genuine Stage6 record review](38-f1-genuine-ton-record-review.md) proposes one externally typed WalletV5R1 activation candidate, pending approval. Both positive-value aborted records remain blocking. No profile is enabled by that proposal.
+
 ### Why the review recommendations are not automatic implementation contracts
 
 F1's quarantine suggestion changes the approved payment/recovery contract and likely schema/snapshot interfaces. First agree exactly which validated non-credit records may advance, how raw evidence is retained safely, how unknown incoming value is surfaced/reconciled and how restart/dedup remain atomic. Unsupported evidence is not proof of failure or harmlessness. Missing identity, broken continuity and uncertain credited value still block. Never create fictional allocated ledger payments or an unrestricted skip command.
