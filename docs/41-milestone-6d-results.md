@@ -168,3 +168,17 @@ The new tests cover:
 A mutation check confirmed the tests catch the removal of spacing (5 failures) or of retries (10 failures).
 
 The runbook §0 is now a generic backend-only in-place upgrade from `ebce9c5` or `2154fe5` to `d196617`. It uses Python comparisons because ZimaOS has no `diff`. The backend tag is `till6c-backend:d196617`; the web image stays `till6c-web:ebce9c5`.
+
+### Replacement bundle (M6D-R1)
+
+- Artifact: `/home/node/artifacts/till-m6d-r1/till-m6d-r1-bundle.tar.gz` (197 files, 643,339 bytes), outside the repository, with a companion `.sha256`. The earlier `till-m6d` and `till-m6c` bundles are retained.
+- SHA-256 `0da691116eef1a9de3a18dfde410bfbf405248cc25aca2eb0308e30ee8a2085c`.
+- Markers: `RUNTIME_BASE_SHA=d196617cadfa7be5e9b7a0238a2fcd4950093461`, `DEPLOYMENT_PREPARATION_SHA=7ba33e06f6d81fe9c2b2b6924939bf6080bcaf9b`. This follow-up commit is docs-only.
+- Verified:
+  - the checksum;
+  - every file's git blob hash matches `d196617` plus the `7ba33e0` `deploy/m6c` overlay;
+  - the runbook's exact §0 Python comparison passes against the extracted `2154fe5` bundle now on ZimaOS, and stops on a tampered `g2-app` file;
+  - the §0 image one-liner passes with the image layout (`backend/app` only);
+  - **the full backend suite from the extracted bundle: 870 passed, 87 subtests**;
+  - a byte-identical deterministic rebuild.
+- Docker is still unavailable in this container, so the image build must be confirmed on ZimaOS.
