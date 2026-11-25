@@ -47,6 +47,14 @@ Handoff notes for the manager (contract interpretations, see also final report):
   the exact allocated sum reaches the amount, otherwise it stays ``expired`` with the
   allocation retained (no reopenable state). Cancelled and paid orders never change;
   the payment-only ``process_batch`` keeps the conservative processing-time rule.
+* docs/43 (schema v5): an existing immutable ``late`` receipt can be allocated once to
+  the order it references only through the offline, owner-approved
+  :meth:`apply_allocation_correction` (plan with ``app.allocation_correction``). The
+  ``allocation_corrections`` row and the order's ``expired`` -> ``paid`` settlement are
+  inseparable (SQL trigger). The effective order credit used by every read
+  (single/bulk orders, payment page, snapshot, notification ack fingerprint) is the
+  allocated ledger sum plus correction credit (:meth:`_received`); the original
+  payment keeps classification ``late`` and leaves the active problems feed.
 """
 from __future__ import annotations
 
@@ -61,7 +69,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import boundary, db, history, journal
+from . import allocation_correction, boundary, db, history, journal
 from .contracts import Checkpoint, DomainError, PaymentObservation
 
 __all__ = [
@@ -408,16 +416,23 @@ class OrderEngine:
 
     @staticmethod
     def _received(conn: Any, code: str) -> int:
-        # Exact Python integer accumulation (SQLite SUM would overflow past int64).
+        """Effective order credit (docs/43): allocated ledger rows plus correction credit.
+
+        Exact Python integer accumulation (SQLite SUM would overflow past int64).
+        """
         return sum(r[0] for r in conn.execute(
-            "SELECT amount_nano FROM payments WHERE order_code = ?", (code,)))
+            "SELECT amount_nano FROM payments WHERE order_code = ? "
+            "UNION ALL SELECT amount_nano FROM allocation_corrections WHERE order_code = ?", (code, code)))
 
     @staticmethod
     def _received_map(conn: Any, seller_id: int) -> dict[str, int]:
+        """Effective credit of every credited order of a seller (same definition as :meth:`_received`)."""
         totals: dict[str, int] = {}
         for code, amount in conn.execute(
                 "SELECT order_code, amount_nano FROM payments "
-                "WHERE seller_id = ? AND order_code IS NOT NULL", (seller_id,)):
+                "WHERE seller_id = ? AND order_code IS NOT NULL "
+                "UNION ALL SELECT order_code, amount_nano FROM allocation_corrections WHERE seller_id = ?",
+                (seller_id, seller_id)):
             totals[code] = totals.get(code, 0) + amount
         return totals
 
@@ -1149,10 +1164,17 @@ class OrderEngine:
 
     @_locked
     def list_payments(self, seller_id: int) -> list[dict[str, Any]]:
+        """Immutable ledger rows; ``allocation_correction_id`` references a docs/43 correction."""
         sid = self._seller_id(seller_id)
         with self._tx.transaction() as conn:
-            return [self._serialize_payment(r) for r in conn.execute(
-                "SELECT * FROM payments WHERE seller_id = ? ORDER BY id", (sid,))]
+            result = []
+            for r in conn.execute("SELECT p.*, k.id AS correction_id FROM payments p LEFT JOIN "
+                                  "allocation_corrections k ON k.payment_id = p.id WHERE p.seller_id = ? "
+                                  "ORDER BY p.id", (sid,)):
+                item = self._serialize_payment(r)
+                item["allocation_correction_id"] = r["correction_id"]
+                result.append(item)
+            return result
 
     # -- seller views -----------------------------------------------------
 
@@ -1197,9 +1219,13 @@ class OrderEngine:
                 {"sid": sid, "start": start, "end": end}).fetchall()
             terminal_rows.sort(key=lambda r: r["code"])
             terminal_rows.sort(key=lambda r: self._terminal_at(r), reverse=True)
+            # A late receipt resolved by an audited allocation correction (docs/43) is no
+            # longer an active problem; the payment keeps its original classification.
             payment_rows = conn.execute(
-                "SELECT * FROM payments WHERE seller_id = ? AND classification <> 'allocated' "
-                "AND observed_at >= ? AND observed_at < ? ORDER BY observed_at DESC, id DESC",
+                "SELECT * FROM payments p WHERE seller_id = ? AND classification <> 'allocated' "
+                "AND observed_at >= ? AND observed_at < ? "
+                "AND NOT EXISTS (SELECT 1 FROM allocation_corrections k WHERE k.payment_id = p.id) "
+                "ORDER BY observed_at DESC, id DESC",
                 (sid, start, end)).fetchall()
             partial_rows = [r for r in terminal_rows
                             if r["status"] in ("expired", "cancelled") and received.get(r["code"], 0) > 0]
@@ -1270,6 +1296,7 @@ class OrderEngine:
                                   "ORDER BY created_at ASC, code ASC", (sid,)).fetchall():
                 item = self._serialize_order(r, received.get(r["code"], 0))
                 item["delayed_confirmation"] = self._delayed_confirmation(conn, r["code"])
+                item["allocation_correction"] = self._allocation_correction(conn, r["code"])
                 result.append(item)
             return result
 
@@ -1282,6 +1309,46 @@ class OrderEngine:
             return None
         return {"chain_time": row["chain_time"], "processed_at": row["processed_at"], "outcome": row["outcome"],
                 "amount_nano": str(row["amount_nano"])}
+
+    @staticmethod
+    def _allocation_correction(conn: Any, code: str) -> dict[str, Any] | None:
+        """The docs/43 audited allocation correction of an order (notification wording), or None."""
+        row = conn.execute("SELECT chain_time, observed_at, corrected_at, amount_nano FROM allocation_corrections "
+                           "WHERE order_code = ?", (code,)).fetchone()
+        if row is None:
+            return None
+        return {"chain_time": row["chain_time"], "observed_at": row["observed_at"],
+                "corrected_at": row["corrected_at"], "amount_nano": str(row["amount_nano"])}
+
+    @_locked
+    def allocation_corrections(self, seller_id: int) -> list[dict[str, Any]]:
+        """Read-only audit list of applied allocation corrections (docs/43)."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            return allocation_correction.list_corrections(conn, sid)
+
+    @_locked
+    def plan_allocation_correction(self, payment_id: int) -> dict[str, Any]:
+        """Read-only docs/43 plan (no write). The offline CLI uses a read-only connection instead."""
+        with self._tx.transaction() as conn:
+            return allocation_correction.build_plan(conn, payment_id)
+
+    @_locked
+    def apply_allocation_correction(self, approval: dict, *, plan_digest: str, approval_digest: str) -> dict[str, Any]:
+        """Apply one owner-approved correction in ONE ``BEGIN IMMEDIATE`` transaction (docs/43).
+
+        Exact replay of an applied approval is verified and returns ``status = "replay"``
+        without any write or notification, also after its deadline or later watcher
+        advancement. Any refusal, drift or post-check failure rolls back everything.
+        """
+        try:
+            with self._tx.transaction() as conn:
+                return allocation_correction.apply(
+                    conn, approval, acknowledged_plan_digest=plan_digest,
+                    acknowledged_approval_digest=approval_digest, now=self._now_ts(), fault=self._fault)
+        except sqlite3.IntegrityError as exc:
+            raise allocation_correction.CorrectionRefused("schema_guard", str(exc)) from None
 
     @_locked
     def delayed_confirmations(self, seller_id: int) -> list[dict[str, Any]]:

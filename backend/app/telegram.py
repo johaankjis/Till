@@ -34,6 +34,11 @@ Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-re
   because the network confirmation was delayed, and paid on chain at the exact UTC
   chain time before the order expired. It always follows an earlier EXPIRED edit
   through the ordinary ``telegram_sync_pending`` flow; no new message type or path.
+* docs/43: when the engine attaches an ``allocation_correction`` (an existing late
+  receipt allocated by the offline, owner-approved correction), the SAME message is
+  edited to the PAID text with a distinct line: "Payment reconciled after review.
+  Received on-chain before expiry." plus the exact UTC chain time. It is never the
+  automatic delayed-confirmation wording and uses the same outbox and ack fingerprint.
 """
 
 from __future__ import annotations
@@ -273,7 +278,7 @@ class BotAdapter:
             return
         text, reply_markup = self._compose(
             status, seller_name, code, order.get("customer"), amount, received, remaining,
-            delayed=order.get("delayed_confirmation"),
+            delayed=order.get("delayed_confirmation"), correction=order.get("allocation_correction"),
         )
         try:
             if message_id is None:
@@ -299,9 +304,11 @@ class BotAdapter:
         return f"{match.group(1)} {match.group(2)} UTC" if match else None
 
     def _compose(self, status: str, seller_name: str, code: str, customer: object,
-                 amount: int, received: int, remaining: int, *, delayed: object = None) -> tuple[str, dict | None]:
+                 amount: int, received: int, remaining: int, *, delayed: object = None,
+                 correction: object = None) -> tuple[str, dict | None]:
         """Render the request text and keyboard for the CURRENT order state."""
         chain_time = self._chain_time_text(delayed)
+        corrected_chain_time = self._chain_time_text(correction)
         pay_url = f"{self._base}/pay/{code}"
         who = f"@{customer}" if isinstance(customer, str) and customer else "customer"
         amount_gram = payments.format_gram(amount)
@@ -320,7 +327,10 @@ class BotAdapter:
         elif status == "paid":
             overpaid = f"\nReceived {received_gram} GRAM" if received > amount else ""
             late = ""
-            if chain_time is not None:
+            if corrected_chain_time is not None:
+                late = (f"\nPayment reconciled after review. Received on-chain before expiry "
+                        f"(sent on chain at {corrected_chain_time}).")
+            elif chain_time is not None:
                 late = (f"\nConfirmed late: the network confirmation was delayed. "
                         f"Paid on chain at {chain_time}, before the order expired.")
             text = f"PAID · {amount_gram} GRAM to {seller_name}{overpaid}{late}\n{code} · {who}"

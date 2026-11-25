@@ -15,20 +15,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+CORRECTION_SCHEMA_VERSION = 5  # the v5 audited late-allocation correction layer (docs/43)
 RECONCILIATION_SCHEMA_VERSION = 4  # the v4 chain-time reconciliation layer (M6D-R2)
 BOUNDARY_SCHEMA_VERSION = 3  # the v3 provisioning-boundary layer (boundary_schema_origin.to_schema_version)
 JOURNAL_SCHEMA_VERSION = 2   # the v2 audited-history journal layer (legacy_audit_boundary.to_schema_version)
 LEGACY_SCHEMA_VERSION = 1
-MIGRATABLE_VERSIONS = (LEGACY_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION, BOUNDARY_SCHEMA_VERSION)
+MIGRATABLE_VERSIONS = (LEGACY_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION, BOUNDARY_SCHEMA_VERSION,
+                       RECONCILIATION_SCHEMA_VERSION)
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")  # unchanged version-1 base
 JOURNAL_SCHEMA_PATH = Path(__file__).with_name("schema_v2_journal.sql")  # unchanged v2 journal
 BOUNDARY_SCHEMA_PATH = Path(__file__).with_name("schema_v3_boundary.sql")  # unchanged v3 boundary
-RECONCILIATION_SCHEMA_PATH = Path(__file__).with_name("schema_v4_reconciliation.sql")
-SOURCE_VERSION = "till-backend m6d-r2 history-head-verification v4"
+RECONCILIATION_SCHEMA_PATH = Path(__file__).with_name("schema_v4_reconciliation.sql")  # unchanged v4 layer
+CORRECTION_SCHEMA_PATH = Path(__file__).with_name("schema_v5_allocation_correction.sql")
+SOURCE_VERSION = "till-backend m6d late-allocation-correction v5"
 #: Chain-time reconciliation rule recorded by the v4 layer (docs/42 §5).
 RECONCILIATION_RULE_VERSION = "till-chain-time-grace.v1"
 RECONCILIATION_GRACE_SECONDS = 86_400
+#: Audited allocation correction rule recorded by the v5 layer (docs/43).
+CORRECTION_RULE_VERSION = "till-late-allocation-correction.v1"
 
 #: Immutable provenance rows written with the v2 journal (unchanged; ``schema_version``
 #: here names the journal layer and can never be updated) ...
@@ -50,8 +55,14 @@ RECONCILIATION_SCHEMA_META = {
     "reconciliation_schema_version": "4",
     "reconciliation": RECONCILIATION_RULE_VERSION,
 }
+#: ... plus the rows added by the v5 layer. Startup requires exactly this union.
+CORRECTION_SCHEMA_META = {
+    "correction_schema_version": "5",
+    "allocation_correction": CORRECTION_RULE_VERSION,
+}
 V3_SCHEMA_META = {**JOURNAL_SCHEMA_META, **BOUNDARY_SCHEMA_META}
-SCHEMA_META = {**V3_SCHEMA_META, **RECONCILIATION_SCHEMA_META}
+V4_SCHEMA_META = {**V3_SCHEMA_META, **RECONCILIATION_SCHEMA_META}
+SCHEMA_META = {**V4_SCHEMA_META, **CORRECTION_SCHEMA_META}
 
 #: Objects whose absence means a damaged or foreign database.
 _V1_TABLES = frozenset({"sellers", "customers", "seller_customers", "orders", "payments",
@@ -78,7 +89,7 @@ class SchemaError(RuntimeError):
 def connect(database_path: str | Path, *, migrate_legacy: bool = False) -> sqlite3.Connection:
     """Open (and if new, initialise) the Till database.
 
-    A schema-version-1, -2 or -3 database is migrated to v4 only with
+    A schema-version-1, -2, -3 or -4 database is migrated to v5 only with
     ``migrate_legacy=True`` (the explicit offline operator step,
     ``python -m app.cli migrate``, after an operator-owned backup); otherwise it
     is refused unchanged.
@@ -250,13 +261,42 @@ def _apply_reconciliation_layer(conn: sqlite3.Connection, from_version: int) -> 
         conn.execute("INSERT INTO till_schema_meta (key, value) VALUES (?, ?)", (key, value))
     now = datetime.now(timezone.utc).strftime(TIMESTAMP_FORMAT)
     origin = {0: "created_v4", 1: "migrated_v1", 2: "migrated_v2", 3: "migrated_v3"}[from_version]
-    record = {"origin": origin, "from_schema_version": from_version, "to_schema_version": SCHEMA_VERSION,
+    record = {"origin": origin, "from_schema_version": from_version,
+              "to_schema_version": RECONCILIATION_SCHEMA_VERSION,
               "rule_version": RECONCILIATION_RULE_VERSION, "grace_seconds": RECONCILIATION_GRACE_SECONDS,
               "source_version": SOURCE_VERSION, "migrated_at": now}
     conn.execute("INSERT INTO reconciliation_schema_origin (id, origin, from_schema_version, to_schema_version, "
                  "rule_version, grace_seconds, source_version, migrated_at, origin_digest) "
                  "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
                  tuple(record.values()) + (reconciliation_origin_digest(record),))
+
+
+CORRECTION_ORIGIN_COLUMNS = ("origin", "from_schema_version", "to_schema_version", "rule_version",
+                             "source_version", "migrated_at")
+
+
+def correction_origin_digest(record: dict) -> str:
+    """SHA-256 of the ``till-cjson.v1`` encoding of the v5 origin record (columns above)."""
+    from . import history
+    return history.digest_of({key: record[key] for key in CORRECTION_ORIGIN_COLUMNS})
+
+
+def _apply_correction_layer(conn: sqlite3.Connection, from_version: int) -> None:
+    """Additive v5 layer (docs/43): DDL (two guards replaced by narrower variants),
+    provenance and the immutable origin record. No existing row is touched and nothing
+    is settled: a correction exists only through the separate approved apply step."""
+    for statement in _statements(CORRECTION_SCHEMA_PATH.read_text(encoding="utf-8")):
+        conn.execute(statement)
+    for key, value in CORRECTION_SCHEMA_META.items():
+        conn.execute("INSERT INTO till_schema_meta (key, value) VALUES (?, ?)", (key, value))
+    now = datetime.now(timezone.utc).strftime(TIMESTAMP_FORMAT)
+    origin = {0: "created_v5", 1: "migrated_v1", 2: "migrated_v2", 3: "migrated_v3", 4: "migrated_v4"}[from_version]
+    record = {"origin": origin, "from_schema_version": from_version, "to_schema_version": CORRECTION_SCHEMA_VERSION,
+              "rule_version": CORRECTION_RULE_VERSION, "source_version": SOURCE_VERSION, "migrated_at": now}
+    conn.execute("INSERT INTO allocation_correction_schema_origin (id, origin, from_schema_version, "
+                 "to_schema_version, rule_version, source_version, migrated_at, origin_digest) "
+                 "VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+                 tuple(record.values()) + (correction_origin_digest(record),))
 
 
 def _verify_v1(conn: sqlite3.Connection) -> None:
@@ -298,44 +338,81 @@ def _verify_v3(conn: sqlite3.Connection) -> None:
         raise SchemaError(f"provisioning boundary metadata does not verify ({exc}); refusing to migrate") from None
 
 
-def verify_current(conn: sqlite3.Connection) -> None:
-    """Exact v4 objects/provenance plus recomputation of every boundary and origin record."""
-    from . import boundary
-    tables, triggers = _expected_objects(SCHEMA_PATH, JOURNAL_SCHEMA_PATH, BOUNDARY_SCHEMA_PATH,
-                                         RECONCILIATION_SCHEMA_PATH)
-    present_tables, present_triggers = _objects(conn, "table"), _objects(conn, "trigger")
-    if tables != present_tables or triggers != present_triggers:
-        raise SchemaError(f"schema version {SCHEMA_VERSION} objects are missing or unexpected; refusing to start")
-    meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM till_schema_meta")}
-    if meta != SCHEMA_META:
-        raise SchemaError("schema provenance does not match this release; refusing to start")
-    if conn.execute("SELECT count(*) FROM legacy_audit_boundary").fetchone()[0] != 1:
-        raise SchemaError("legacy audit boundary missing; refusing to start")
-    try:
-        boundary.verify_database(conn)
-    except boundary.BoundaryIntegrityError as exc:
-        raise SchemaError(f"provisioning boundary metadata does not verify ({exc}); refusing to start") from None
+def _verify_reconciliation_origin(conn: sqlite3.Connection, action: str) -> None:
     origins = conn.execute("SELECT * FROM reconciliation_schema_origin").fetchall()
     if len(origins) != 1:
-        raise SchemaError("reconciliation schema origin missing; refusing to start")
+        raise SchemaError(f"reconciliation schema origin missing; refusing to {action}")
     origin = origins[0]
     record = {key: origin[key] for key in RECONCILIATION_ORIGIN_COLUMNS}
     if reconciliation_origin_digest(record) != origin["origin_digest"] \
             or origin["rule_version"] != RECONCILIATION_RULE_VERSION \
-            or origin["grace_seconds"] != RECONCILIATION_GRACE_SECONDS:
-        raise SchemaError("reconciliation schema origin does not verify; refusing to start")
+            or origin["grace_seconds"] != RECONCILIATION_GRACE_SECONDS \
+            or origin["to_schema_version"] != RECONCILIATION_SCHEMA_VERSION:
+        raise SchemaError(f"reconciliation schema origin does not verify; refusing to {action}")
+
+
+def _verify_layers(conn: sqlite3.Connection, version: int, scripts: tuple[Path, ...], meta_expected: dict,
+                   action: str) -> None:
+    """Exact objects/provenance of one supported version plus boundary/origin recomputation."""
+    from . import boundary
+    tables, triggers = _expected_objects(*scripts)
+    present_tables, present_triggers = _objects(conn, "table"), _objects(conn, "trigger")
+    if tables != present_tables or triggers != present_triggers:
+        raise SchemaError(f"schema version {version} objects are missing or unexpected; refusing to {action}")
+    meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM till_schema_meta")}
+    if meta != meta_expected:
+        raise SchemaError(f"schema version {version} provenance does not match; refusing to {action}")
+    if conn.execute("SELECT count(*) FROM legacy_audit_boundary").fetchone()[0] != 1:
+        raise SchemaError(f"legacy audit boundary missing; refusing to {action}")
+    try:
+        boundary.verify_database(conn)
+    except boundary.BoundaryIntegrityError as exc:
+        raise SchemaError(f"provisioning boundary metadata does not verify ({exc}); refusing to {action}") from None
+    if version >= RECONCILIATION_SCHEMA_VERSION:
+        _verify_reconciliation_origin(conn, action)
+
+
+V4_SCRIPTS = (SCHEMA_PATH, JOURNAL_SCHEMA_PATH, BOUNDARY_SCHEMA_PATH, RECONCILIATION_SCHEMA_PATH)
+CURRENT_SCRIPTS = V4_SCRIPTS + (CORRECTION_SCHEMA_PATH,)
+
+
+def _verify_v4(conn: sqlite3.Connection) -> None:
+    """The exact M6D-R2 v4 schema (verified before a v4 -> v5 migration)."""
+    _verify_layers(conn, RECONCILIATION_SCHEMA_VERSION, V4_SCRIPTS, V4_SCHEMA_META, "migrate")
+
+
+def verify_current(conn: sqlite3.Connection) -> None:
+    """Exact v5 objects/provenance, recomputation of every boundary and origin record, and
+    coherence of every allocation correction with its approval, receipt and settled order."""
+    from . import allocation_correction
+    action = "start"
+    _verify_layers(conn, SCHEMA_VERSION, CURRENT_SCRIPTS, SCHEMA_META, action)
+    origins = conn.execute("SELECT * FROM allocation_correction_schema_origin").fetchall()
+    if len(origins) != 1:
+        raise SchemaError("allocation correction schema origin missing; refusing to start")
+    origin = origins[0]
+    record = {key: origin[key] for key in CORRECTION_ORIGIN_COLUMNS}
+    if correction_origin_digest(record) != origin["origin_digest"] \
+            or origin["rule_version"] != CORRECTION_RULE_VERSION \
+            or origin["to_schema_version"] != CORRECTION_SCHEMA_VERSION:
+        raise SchemaError("allocation correction schema origin does not verify; refusing to start")
+    try:
+        allocation_correction.verify_database(conn)
+    except allocation_correction.CorrectionIntegrityError as exc:
+        raise SchemaError(f"allocation correction does not verify ({exc}); refusing to start") from None
 
 
 def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) -> None:
-    """Create v4, migrate v1/v2/v3 -> v4 atomically, or verify v4. Anything else is refused.
+    """Create v5, migrate v1/v2/v3/v4 -> v5 atomically, or verify v5. Anything else is refused.
 
     The whole upgrade (base tables for a new file, journal tables/triggers, v3
-    boundary tables/triggers, the v4 reconciliation layer, provenance, legacy journal
-    boundary, unattested checkpoint disclosures, the origin records and
-    ``user_version``) runs in one ``BEGIN IMMEDIATE`` transaction: an interruption
-    leaves the previous valid schema. Older binaries refuse ``user_version = 4``;
-    rollback means restoring a whole consistent backup, never dropping audit,
-    boundary or reconciliation tables.
+    boundary tables/triggers, the v4 reconciliation layer, the v5 allocation-correction
+    layer, provenance, legacy journal boundary, unattested checkpoint disclosures, the
+    origin records and ``user_version``) runs in one ``BEGIN IMMEDIATE`` transaction: an
+    interruption leaves the previous valid schema. Older binaries refuse
+    ``user_version = 5``; rollback means restoring a whole consistent backup, never
+    dropping audit, boundary, reconciliation or correction tables. The migration itself
+    settles nothing and rewrites no row.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
@@ -362,6 +439,7 @@ def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) ->
             _apply_journal(conn, 0)
             _apply_boundary_layer(conn, 0)
             _apply_reconciliation_layer(conn, 0)
+            _apply_correction_layer(conn, 0)
         elif version == LEGACY_SCHEMA_VERSION:
             if migrate_legacy is not True:
                 raise SchemaError("schema version 1 database requires the explicit offline migration")
@@ -369,17 +447,25 @@ def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) ->
             _apply_journal(conn, LEGACY_SCHEMA_VERSION)
             _apply_boundary_layer(conn, LEGACY_SCHEMA_VERSION)
             _apply_reconciliation_layer(conn, LEGACY_SCHEMA_VERSION)
+            _apply_correction_layer(conn, LEGACY_SCHEMA_VERSION)
         elif version == JOURNAL_SCHEMA_VERSION:
             if migrate_legacy is not True:
                 raise SchemaError("schema version 2 database requires the explicit offline migration")
             _verify_v2(conn)
             _apply_boundary_layer(conn, JOURNAL_SCHEMA_VERSION)
             _apply_reconciliation_layer(conn, JOURNAL_SCHEMA_VERSION)
+            _apply_correction_layer(conn, JOURNAL_SCHEMA_VERSION)
         elif version == BOUNDARY_SCHEMA_VERSION:
             if migrate_legacy is not True:
                 raise SchemaError("schema version 3 database requires the explicit offline migration")
             _verify_v3(conn)
             _apply_reconciliation_layer(conn, BOUNDARY_SCHEMA_VERSION)
+            _apply_correction_layer(conn, BOUNDARY_SCHEMA_VERSION)
+        elif version == RECONCILIATION_SCHEMA_VERSION:
+            if migrate_legacy is not True:
+                raise SchemaError("schema version 4 database requires the explicit offline migration")
+            _verify_v4(conn)
+            _apply_correction_layer(conn, RECONCILIATION_SCHEMA_VERSION)
         elif version != SCHEMA_VERSION:
             raise SchemaError(f"unsupported schema version {version}")
         if version != SCHEMA_VERSION:

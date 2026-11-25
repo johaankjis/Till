@@ -32,15 +32,15 @@ def main():
 
 
 def migrate(database, backup_verified):
-    """Offline additive schema v1/v2/v3 -> v4 (audited history journal, docs/34 §7, the
-    provisioning-boundary layer, docs/39 §3.2, and the M6D-R2 chain-time reconciliation
-    layer, docs/42 §6).
+    """Offline additive schema v1/v2/v3/v4 -> v5 (audited history journal, docs/34 §7, the
+    provisioning-boundary layer, docs/39 §3.2, the M6D-R2 chain-time reconciliation layer,
+    docs/42 §6, and the audited allocation-correction layer, docs/43).
 
     Atomic: an interruption leaves the valid previous schema. Existing payments, orders,
-    receiver and checkpoint are preserved; a v1 source also gets the immutable legacy
-    journal boundary. Every existing checkpoint is disclosed as an immutable
+    receiver, journal and checkpoint are preserved; a v1 source also gets the immutable
+    legacy journal boundary. Every pre-v3 checkpoint is disclosed as an immutable
     ``legacy_unattested_boundary``; no provisioning boundary and no historical evidence
-    is fabricated. Rollback = restore the backup.
+    is fabricated. The migration settles nothing. Rollback = restore the backup.
     """
     if not backup_verified:
         raise SystemExit("Refusing to migrate: stop Till, back up the whole database (and verify the "
@@ -53,13 +53,17 @@ def migrate(database, backup_verified):
                                "FROM legacy_audit_boundary").fetchone()
             layer = conn.execute("SELECT origin, unattested_count FROM boundary_schema_origin").fetchone()
             reconciliation = conn.execute("SELECT origin FROM reconciliation_schema_origin").fetchone()
+            correction = conn.execute("SELECT origin FROM allocation_correction_schema_origin").fetchone()
             current = [conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                       for table in ("payments", "orders", "watcher_checkpoints")]
+                       for table in ("payments", "orders", "watcher_checkpoints", "allocation_corrections")]
+            _, ledger, _ = db._ledger_digest(conn)
     print(f"Schema v{db.SCHEMA_VERSION} ready (journal {row['origin']} at {row['migrated_at']}; "
-          f"boundary layer {layer['origin']}; reconciliation layer {reconciliation['origin']}); "
+          f"boundary layer {layer['origin']}; reconciliation layer {reconciliation['origin']}; "
+          f"correction layer {correction['origin']}); "
           f"{row['payment_count']} existing payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
     print(f"Now: {current[0]} payment(s), {current[1]} order(s) and {current[2]} checkpoint(s), all preserved "
-          "unchanged (the migration adds tables and guards only; it rewrites no row).")
+          "unchanged (the migration adds tables and guards only; it rewrites no row); "
+          f"current ledger digest {ledger}; {current[3]} allocation correction(s).")
     print(f"{layer['unattested_count']} existing checkpoint(s) disclosed as legacy_unattested_boundary; "
           "no provisioning boundary was fabricated.")
     print("Audited history coverage starts after the existing checkpoint; no evidence was backfilled.")

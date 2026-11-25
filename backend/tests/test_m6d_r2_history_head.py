@@ -1137,12 +1137,14 @@ class TestSchemaGuards:
     def test_schema_v4_objects_and_provenance(self, mock_env):
         engine, chain, clock = mock_env
         names = {r[0] for r in raw(engine, "SELECT name FROM sqlite_master WHERE type = 'trigger'")}
-        assert {"orders_terminal_never_reopen_v4", "payments_allocation_eligible_v4"} <= names
-        assert not {"orders_terminal_never_reopen", "payments_allocation_eligible"} & names
+        # docs/43 (v5) narrows orders_terminal_never_reopen_v4 further into *_v5; the v4 allocation guard stays.
+        assert {"orders_terminal_never_reopen_v5", "payments_allocation_eligible_v4"} <= names
+        assert not {"orders_terminal_never_reopen", "orders_terminal_never_reopen_v4",
+                    "payments_allocation_eligible"} & names
         [(origin, version, rule, grace)] = raw(
             engine, "SELECT origin, to_schema_version, rule_version, grace_seconds FROM reconciliation_schema_origin")
         assert (origin, version, rule, grace) == ("created_v4", 4, "till-chain-time-grace.v1", 86_400)
-        assert raw(engine, "PRAGMA user_version") == [(4,)]
+        assert raw(engine, "PRAGMA user_version") == [(5,)]  # docs/43: v5 is current
 
 
 class TestMigrationV3:
@@ -1169,19 +1171,20 @@ class TestMigrationV3:
         conn.execute("PRAGMA user_version = 3")
         conn.execute("COMMIT")
         conn.close()
-        with pytest.raises(db.SchemaError, match="offline audited migration to v4"):
+        with pytest.raises(db.SchemaError, match="offline audited migration to v5"):
             OrderEngine(v3)
         from app import cli
         cli.migrate(str(v3), True)  # the runbook's offline step
         out = capsys.readouterr().out
-        assert out.startswith("Schema v4 ready") and "reconciliation layer migrated_v3" in out
+        assert out.startswith("Schema v5 ready") and "reconciliation layer migrated_v3" in out
+        assert "correction layer migrated_v3" in out  # docs/43: v3 -> v4 -> v5 in one transaction
         assert "Now: 0 payment(s), 0 order(s) and 0 checkpoint(s), all preserved unchanged" in out
         with OrderEngine(v3) as engine:
             [(origin, source)] = raw(engine, "SELECT origin, from_schema_version FROM reconciliation_schema_origin")
             assert (origin, source) == ("migrated_v3", 3)
             assert raw(engine, "SELECT origin FROM boundary_schema_origin") == [("created_v3",)]
-        with OrderEngine(v3) as reopened:  # now a verified v4 database
-            assert raw(reopened, "PRAGMA user_version") == [(4,)]
+        with OrderEngine(v3) as reopened:  # now a verified v5 database
+            assert raw(reopened, "PRAGMA user_version") == [(5,)]
 
     def test_tampered_v4_origin_refuses_startup(self, tmp_path):
         target = tmp_path / "v4.db"
