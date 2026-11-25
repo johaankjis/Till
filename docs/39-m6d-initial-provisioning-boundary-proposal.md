@@ -1,6 +1,6 @@
 # 39. Milestone 6D proposal: audited initial provisioning boundary
 
-**Status: PROPOSAL ONLY. Not approved, and nothing in it is implemented.** Prepared directly by the interim Claude Code manager (`claude-opus-5-5`) on November 25, 2026, while Codex was unavailable. No workers were delegated and Fable was not used. Nothing was provisioned, no webhook was registered, nothing was deployed, no wallet transfers or paid/live API calls were made, and no credentials were read. The ZimaOS gateway, Cloudflare tunnel, private credential files and the unprovisioned live database path were not touched.
+**Status: APPROVED for Milestone 6D implementation by the user on November 25, 2026: decisions (a), (b), (c) and (d) of §6, referencing proposal commit `9a3453b6e3cba1d3447e91becfdbc65c8879b4af`. Approval does not authorize provisioning, live reads, webhook registration, deployment or transfers.** Originally prepared directly by the interim Claude Code manager (`claude-opus-5-5`) while Codex was unavailable. No workers were delegated and Fable was not used during preparation. The ZimaOS gateway, Cloudflare tunnel, private credential files and the unprovisioned live database path were not touched.
 
 Base: `d2abe2e340f80894eaedf70656cc581fce2b4e2f` (clean). Lineage: M6B runtime integration `ebce9c5` → M6C deployment preparation `c8c5d1b` → F1 genuine-record review `d2abe2e`. At that SHA the backend regression result is **705 passed, 87 subtests** (one existing Starlette/httpx deprecation warning).
 
