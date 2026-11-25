@@ -617,6 +617,25 @@ class TestApply:
             assert info.value.reason_code == "already_corrected"
         assert content(path) == settled
 
+    def test_replay_and_startup_refuse_changed_retained_evidence(self, live):
+        path, _, record = live
+        with engine_at(path, APPLY) as engine:
+            apply(engine, record)
+            # Simulate damage outside the application, preserving the schema for reopening.
+            with sqlite3.connect(path) as conn:
+                trigger = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE name = 'history_evidence_no_update'"
+                ).fetchone()[0]
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DROP TRIGGER history_evidence_no_update")
+                conn.execute("UPDATE history_evidence SET raw_json = ' ' || substr(raw_json, 2) WHERE tx_lt = ?",
+                             (NEW_LT,))
+                conn.execute(trigger)
+            with pytest.raises(ac.CorrectionIntegrityError, match="provenance no longer verifies"):
+                apply(engine, record)
+        with pytest.raises(db.SchemaError, match="provenance no longer verifies"):
+            engine_at(path, APPLY)
+
     def test_fresh_transfer_to_a_corrected_order_takes_the_after_paid_path(self, live):
         path, _, record = live
         with engine_at(path, APPLY) as engine:

@@ -146,6 +146,7 @@ WHEN NOT EXISTS (
   JOIN history_dispositions d ON d.id = NEW.disposition_id
   JOIN history_evidence e ON e.id = d.evidence_id
   JOIN history_assessments a ON a.id = d.assessment_id
+  JOIN history_profile_approvals pa ON pa.id = d.profile_approval_id AND pa.id = a.profile_approval_id
   JOIN history_batches b ON b.id = d.batch_id
   JOIN allocation_correction_approvals ap ON ap.id = NEW.approval_id
   JOIN watcher_checkpoints c ON c.seller_id = NEW.seller_id
@@ -162,8 +163,11 @@ WHEN NOT EXISTS (
     AND d.network = NEW.network AND d.receiving_account = NEW.receiving_account
     AND d.tx_hash = NEW.tx_hash AND d.tx_lt = NEW.tx_lt AND d.incoming_value_nano = CAST(NEW.amount_nano AS TEXT)
     AND e.simulated = 0 AND e.tx_hash = NEW.tx_hash AND e.tx_lt = NEW.tx_lt AND e.seller_id = NEW.seller_id
+    AND e.network = d.network AND e.receiving_account = d.receiving_account
+    AND e.prev_tx_hash = d.prev_tx_hash AND e.prev_tx_lt = d.prev_tx_lt
     AND a.evidence_id = e.id AND a.verdict = 'eligible' AND a.disposition_kind = 'payment_recorded'
     AND a.incoming_value_nano = d.incoming_value_nano
+    AND pa.synthetic = 0 AND pa.disposition_kind = 'payment_recorded'
     AND b.seller_id = NEW.seller_id AND d.batch_position < b.member_count
     AND (SELECT count(*) FROM history_dispositions x WHERE x.batch_id = b.id) = b.member_count
     AND ap.payment_id = NEW.payment_id AND ap.order_code = NEW.order_code AND ap.plan_digest = NEW.plan_digest
@@ -177,6 +181,7 @@ WHEN NOT EXISTS (
   OR NEW.observed_at > strftime('%Y-%m-%dT%H:%M:%SZ', NEW.order_expires_at, '+' || NEW.observation_grace_seconds || ' seconds')
   OR strftime('%Y-%m-%dT%H:%M:%SZ', NEW.order_expires_at, '+' || NEW.observation_grace_seconds || ' seconds') IS NULL
   OR EXISTS (SELECT 1 FROM payments q WHERE q.order_code = NEW.order_code)
+  OR EXISTS (SELECT 1 FROM legacy_unattested_boundary l WHERE l.seller_id = NEW.seller_id)
   OR EXISTS (SELECT 1 FROM payments q WHERE q.referenced_code = NEW.order_code AND q.id <> NEW.payment_id)
   OR EXISTS (SELECT 1 FROM delayed_confirmations dc WHERE dc.order_code = NEW.order_code
              OR (dc.network = NEW.network AND dc.receiving_account = NEW.receiving_account

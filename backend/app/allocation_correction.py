@@ -567,10 +567,28 @@ def _verify_correction(conn: Any, c: Any) -> None:
             or conn.execute("SELECT 1 FROM delayed_confirmations WHERE order_code = ?", (c["order_code"],)).fetchone():
         raise CorrectionIntegrityError(f"{label} order has other credit")
     d = conn.execute("SELECT * FROM history_dispositions WHERE id = ?", (c["disposition_id"],)).fetchone()
-    if d is None or d["payment_id"] != c["payment_id"] or d["kind"] != history.PAYMENT_RECORDED:
+    if d is None or (
+        d["payment_id"], d["kind"], d["network"], d["seller_id"], d["receiving_account"],
+        d["tx_hash"], d["tx_lt"], d["incoming_value_nano"],
+    ) != (
+        c["payment_id"], history.PAYMENT_RECORDED, c["network"], c["seller_id"], c["receiving_account"],
+        c["tx_hash"], c["tx_lt"], str(c["amount_nano"]),
+    ):
         raise CorrectionIntegrityError(f"{label} disposition link does not verify")
     if c["rule_version"] != RULE_VERSION or c["observation_grace_seconds"] != OBSERVATION_GRACE_SECONDS:
         raise CorrectionIntegrityError(f"{label} rule mismatch")
+    try:
+        evidence, _, _, batch = _verify_evidence(conn, d, p, c["receiving_account"])
+        pb, chain, _ = _journal_coverage(conn, c["seller_id"], c["receiving_account"], p, batch["id"])
+        _evidence_variants(conn, c["receiving_account"], p, evidence)
+    except CorrectionRefused as exc:
+        raise CorrectionIntegrityError(f"{label} provenance no longer verifies ({exc.reason_code})") from None
+    if pb["boundary_digest"] != c["boundary_digest"] or not any(
+        (tx_hash, tx_lt) == (c["checkpoint_tx_hash"], c["checkpoint_tx_lt"])
+        and batch_id >= batch["id"]
+        for batch_id, _, tx_hash, tx_lt in chain
+    ):
+        raise CorrectionIntegrityError(f"{label} original boundary or checkpoint is missing from verified history")
 
 
 def verify_database(conn: Any) -> None:
