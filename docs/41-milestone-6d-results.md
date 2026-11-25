@@ -289,4 +289,15 @@ Created 20:03:10Z, expired 20:13:10Z, paid on chain 20:04:16Z.
   - **§0R** is the gated, backend-only upgrade of the running provisioned deployment from `d196617` to `till6c-backend:50618ca`. It is labelled **do not run until approved**. Steps: build, offline image check, stop the backend only, verified whole-database backup, source swap, offline `app.cli migrate --backup-verified` (v3 → v4), start with the new tag, read-only observation, and a rollback.
   - §0 (unprovisioned), §1, §2 and §7 now target `50618ca`.
 - [Operator helper](../deploy/m6c/operator-functions.sh): `till_python` uses `till6c-backend:50618ca` (the R1 pattern).
-- **Replacement bundle:** recorded in the follow-up commit below. Docker is not available in this container, so the image build and the live behaviour must be confirmed on ZimaOS.
+- **Replacement bundle (M6D-R2):** `/home/node/artifacts/till-m6d-r2/till-m6d-r2-bundle.tar.gz` (212 files, 682,458 bytes), outside the repository, with a companion `.sha256`. The earlier `till-m6d-r1`, `till-m6d` and `till-m6c` bundles are retained.
+  - SHA-256 `33dddd8cdc29a413b384176384c7e4a6151582a2419e66938198480c43062151`.
+  - Markers: `RUNTIME_BASE_SHA=50618ca4c2668b21b302495444c77004c20f44b0`, `DEPLOYMENT_PREPARATION_SHA=63852fed9eeb0923b7dd72ccbd5b2ec28f586661`. This follow-up commit is docs-only, because a bundle cannot contain the commit that records its own checksum.
+  - Verified:
+    - the checksum;
+    - every file's git blob hash matches `50618ca` plus the `63852fe` `deploy/m6c` overlay, and both markers are exact;
+    - the bundled fixture `SHA256SUMS` passes (11/11);
+    - the runbook's §0R identity check passes against the extracted R1 bundle (`g2-app`, lock, both Dockerfiles, `nginx.conf`, template, credential helper);
+    - the image layout (`backend/app` only) imports schema v4 with the 24 h grace and account-head verification;
+    - **the full backend suite from the extracted bundle: 950 passed, 87 subtests**;
+    - a byte-identical deterministic rebuild.
+  - Docker is still unavailable in this container, so the image build, the offline migration of the real ZimaOS database and the live watcher behaviour must be confirmed on ZimaOS, after approval.
