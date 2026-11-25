@@ -125,3 +125,46 @@ The new suite covers the docs39 §4 matrix:
 - **Locking** uses `flock` and assumes a local filesystem. `state/` is a local bind mount.
 - **Integrity scope:** digests and triggers guard application writes, not an administrator editing SQLite files.
 - **Separate approvals** are still required for: the §0 upgrade on ZimaOS, the read-only `provision-plan`, the boundary acknowledgement and `provision`, backend/gateway start, webhook registration, customer onboarding and any transfer. The WalletV5R1 activation profile (docs38) is still not implemented, and is not needed for this boundary.
+
+## Addendum: provider pacing reliability patch (M6D-R1)
+
+**Approved by the user on November 25, 2026, after a ZimaOS diagnosis.** The first confirmed `provision` run stopped with `BLOCKED (provider_unavailable): history read failed: WatcherNetworkError` and created nothing. Read-only diagnostics on ZimaOS found:
+
+- a single request: pass;
+- a burst like provision: requests B1 and B2 pass, B3 returns **HTTP 429**;
+- the same three requests spaced 1.5 s apart: all pass;
+- head unchanged at `112006266000003`;
+- state directory empty.
+
+Cause: `provision` sends three anonymous reads back to back (history page, the capture's head re-read, the pre-publish head re-read), and the anonymous testnet provider rate-limits the third. The old message hid the status because it kept only the exception type.
+
+Implemented directly by the interim manager (Claude Code `claude-opus-5-5`), with no worker and no Fable. **Runtime commit `d196617cadfa7be5e9b7a0238a2fcd4950093461`**, based on `5bf675c`:
+
+- **Spacing.** `boundary.PacedHistoryClient` wraps every provisioning read: `provision-plan`, the capture pages, the capture head re-read and the pre-publish head re-read. One pacer is shared per run. Each read starts at least `ToncenterClient.provisioning_min_interval` (**1.5 s**) after the previous one ends. Offline fixture clients default to 0. Ordinary watcher polling is unchanged.
+- **Bounded 429 backoff.** Only HTTP 429 (`WatcherRateLimited`, a `WatcherNetworkError` subclass, so watcher polling treats it as before) is retried, at most **3 times**. The waits are 2, 4 and 8 s, never less than 1.5 s and **never sooner than `Retry-After`** (delta-seconds or HTTP-date). A single wait is capped at 20 s, and cumulative waits per run at 45 s. If `Retry-After` exceeds 20 s, provisioning stops at once with no retry. Exhaustion fails closed with `provider_rate_limited`. The existing 45 s capture time bound still applies; with pacing, that limits capturable pre-Till history to roughly 30 pages, which is ample for this 4-row wallet and still refuses rather than truncates.
+- **Sanitized, actionable errors.** `WatcherNetworkError` now carries `category` and `status`, so no message text is parsed. Provisioning refusals map to `provider_rate_limited`, `provider_timeout`, `provider_unavailable` (HTTP 5xx), `provider_unreachable`, `provider_access_refused`, `provider_http_error` and `provider_invalid_response`. Each says what to do and that nothing was provisioned. No provider body, URL, account or credential is included. Non-429 errors are not retried.
+- **Unchanged:** plan digest (still `df7bdd79…a9c5` for the genuine window), evidence capture and retention, every validation, `plan_mismatch` and `head_moved`, atomic temp-file/link publication and the schema. Rows pass through the pacer untouched.
+
+### Verification at `d196617`
+
+| Command | Result |
+|---|---|
+| `backend/.venv/bin/python -m pytest backend/tests -q --tb=short` | **870 passed, 87 subtests** (821 + 49 new in `test_m6d_provider_pacing.py`); 1 existing deprecation warning |
+| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | 86 passed, 10 files (two consecutive runs) |
+| `npm --prefix g2-app run typecheck` / `pack` | Passed; 69,036 bytes |
+| `npm --prefix probes/stt test`; `python3 -m unittest` in `probes/ton` | 27 passed; 6 passed |
+
+The new tests cover:
+
+- `Retry-After` parsing;
+- the real `ToncenterClient` over a fake HTTPS connection (429 with and without `Retry-After`, 5xx, 404, 401/403, timeout, transport, body never surfaced);
+- spacing of every provisioning read with an unchanged plan digest;
+- the exact ZimaOS B3 case (retried, with a database **identical** to an unthrottled run: boundary, evidence, checkpoint, no payments/orders/dispositions);
+- `Retry-After` respected, 2/4/8 s backoff, retry exhaustion, the `Retry-After` and total-wait bounds (all leaving an empty directory);
+- a head change during backoff giving `plan_mismatch`, a head move after a 429 giving `head_moved`, and a continuity gap still refused after a retry;
+- non-429 errors failing closed without retry;
+- the CLI's `BLOCKED (provider_rate_limited)` message.
+
+A mutation check confirmed the tests catch the removal of spacing (5 failures) or of retries (10 failures).
+
+The runbook §0 is now a generic backend-only in-place upgrade from `ebce9c5` or `2154fe5` to `d196617`. It uses Python comparisons because ZimaOS has no `diff`. The backend tag is `till6c-backend:d196617`; the web image stays `till6c-web:ebce9c5`.

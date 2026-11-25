@@ -1,6 +1,6 @@
 # 37. Milestone 6C: dedicated live-testnet deployment preparation
 
-**PREPARED ONLY — paused for execution approval.** **M6D update:** the backend runtime is replaced by M6D integration `2154fe57ad6f2cae2655a87eb6a316e3e5898edf`, with two-phase audited provisioning. See [docs41](41-milestone-6d-results.md) and the updated [runbook](../deploy/m6c/README.md). Codex handled this directly. No workers, host changes, Docker pulls/builds, public listeners/tunnels, credential reads/creation, database access/provisioning, webhook writes, bot/chain/paid API calls or deployment were performed.
+**PREPARED ONLY — paused for execution approval.** **M6D update:** the backend runtime is replaced by M6D integration `2154fe57ad6f2cae2655a87eb6a316e3e5898edf` (two-phase audited provisioning), then by the provider pacing patch `d196617cadfa7be5e9b7a0238a2fcd4950093461`. See [docs41](41-milestone-6d-results.md) and the updated [runbook](../deploy/m6c/README.md). Codex handled this directly. No workers, host changes, Docker pulls/builds, public listeners/tunnels, credential reads/creation, database access/provisioning, webhook writes, bot/chain/paid API calls or deployment were performed.
 
 Runtime base: `ebce9c5d43f4a802f6fd94ae9f77fdc73d2f880a`. The prepared source bundle exports that exact tracked tree and adds only deployment files. Backend/frontend application source, dependency locks, profile registry and payment/voice behavior remain unchanged. No production non-credit profile is enabled. No push or main merge.
 

@@ -1,6 +1,6 @@
 # Till M6C operator procedure — PREPARED, NOT EXECUTED
 
-Runtime source is exactly `2154fe57ad6f2cae2655a87eb6a316e3e5898edf` (M6D: audited initial provisioning boundary, on top of M6B). The `till-m6d-bundle.tar.gz` bundle contains that exported source, plus this updated `deploy/m6c` and its SHA marker files. Compared with the original M6C bundle (`ebce9c5`), only the backend changed. `g2-app`, `backend/requirements.lock`, `Dockerfile.backend`, `Dockerfile.web` and `nginx.conf` are byte-identical, so an existing `till6c-web:ebce9c5` image stays valid. **If the M6C stages were already partly executed on ZimaOS, follow [§0](#0-upgrade-an-existing-m6c-preparation-to-m6d) instead of §1–§2.** Do not run these deployment commands until the user approves execution. Commands are for a **ZimaOS administrator terminal**, not this T3 container.
+Runtime source is exactly `d196617cadfa7be5e9b7a0238a2fcd4950093461` (M6D audited initial provisioning boundary plus the provider pacing patch, on top of M6B). The `till-m6d-r1-bundle.tar.gz` bundle contains that exported source, plus this `deploy/m6c` and its SHA marker files. Compared with the original M6C bundle (`ebce9c5`), only the backend changed. `g2-app`, `backend/requirements.lock`, `Dockerfile.backend`, `Dockerfile.web` and `nginx.conf` are byte-identical, so an existing `till6c-web:ebce9c5` image stays valid. **If the M6C stages were already partly executed on ZimaOS, follow [§0](#0-upgrade-an-existing-preparation-in-place-backend-only) instead of §1–§2.** Do not run these deployment commands until the user approves execution. Commands are for a **ZimaOS administrator terminal**, not this T3 container.
 
 Operator confirms cloudflared2025.8.1 and funded/active WalletV5r1 contracts:
 
@@ -22,57 +22,76 @@ One public Quick Tunnel origin serves both the compiled companion and root-level
 
 These ports are proposed, not host-verified from this container. Preflight must find all three unused; abort if any is occupied. Containers deliberately use host networking because `app.live serve` binds loopback; Nginx also binds loopback explicitly. There is no Docker `-p` and no `0.0.0.0` service listener. Filesystems/UIDs are separate, with state owned by runtime UID10001 and only the backend mounting secrets/state. T3, Hermes and Terebi container/network/config/DNS/service files are never touched. Do not restart their cloudflared process, use global `pkill`, change wildcard routes, or run global Docker cleanup.
 
-## 0. Upgrade an existing M6C preparation to M6D
+## 0. Upgrade an existing preparation in place (backend only)
 
-Use this section when `$TILL_ROOT` already exists from the M6C runbook: source export, gateway image, Quick Tunnel and private credential files. It replaces **only the backend image and source export**. It does not touch `config/`, `secrets/`, the cloudflared process, the `till6c-web` gateway image/container, or any T3/Hermes/Terebi resource. It makes no network request except the Python dependency download inside `docker build`, with the same hash-locked file as before. It must run **before** provisioning: M6D refuses to upgrade over a live database, because none should exist yet.
+Use this section when `$TILL_ROOT` already exists from an earlier export of this runbook: the M6C export (`ebce9c5`) or the first M6D export (`2154fe5`). It replaces **only the backend image and source export**. It does not touch `config/`, `secrets/`, `state/`, the cloudflared process, the `till6c-web` image or container, or any T3/Hermes/Terebi resource. The only network access is the Python dependency download inside `docker build`, using the same hash-locked file. It must run **before** provisioning; it refuses if a live database exists.
 
-Transfer `till-m6d-bundle.tar.gz` and `till-m6d-bundle.tar.gz.sha256` to `/tmp/till-m6d-staging` on ZimaOS. Then, in an administrator Bash shell:
+The current target is `d196617cadfa7be5e9b7a0238a2fcd4950093461`: M6D plus the provider pacing patch (1.5 s spacing between provisioning reads, bounded HTTP 429 backoff and sanitized provider errors). Comparisons use Python because ZimaOS has no `diff`.
+
+Transfer `till-m6d-r1-bundle.tar.gz` and `till-m6d-r1-bundle.tar.gz.sha256` to `/tmp/till-m6d-r1-staging` on ZimaOS. Then, in an administrator Bash shell:
 
 ```sh
 set -euo pipefail
 export TILL_ROOT=/DATA/AppData/till-demo
-cd /tmp/till-m6d-staging
-sha256sum -c till-m6d-bundle.tar.gz.sha256
+cd /tmp/till-m6d-r1-staging
+sha256sum -c till-m6d-r1-bundle.tar.gz.sha256
 
-# Preconditions: existing M6C preparation, unprovisioned live database.
+# Preconditions: existing preparation, unprovisioned live database.
 test -d "$TILL_ROOT/source" && test -d "$TILL_ROOT/secrets" && test -f "$TILL_ROOT/config/base-image-digests.txt"
-test "$(cat "$TILL_ROOT/source/RUNTIME_BASE_SHA")" = ebce9c5d43f4a802f6fd94ae9f77fdc73d2f880a
+OLD_SHA="$(cat "$TILL_ROOT/source/RUNTIME_BASE_SHA")"
+case "$OLD_SHA" in
+  ebce9c5d43f4a802f6fd94ae9f77fdc73d2f880a|2154fe57ad6f2cae2655a87eb6a316e3e5898edf) echo "upgrading from $OLD_SHA" ;;
+  *) echo "Unexpected source export $OLD_SHA; stop." >&2; false ;;
+esac
+OLD_SHORT="${OLD_SHA:0:7}"
 for f in live-testnet.db live-testnet.db-wal live-testnet.db-shm live-testnet.db-journal; do
   test ! -e "$TILL_ROOT/state/$f"
 done
 docker ps -a --filter 'name=^/till6c-backend$' --format '{{.Names}} {{.Status}}'
 ```
 
-If the last command prints a container, **stop** and confirm that it is the M6C backend from this runbook. It cannot be serving, because `serve` refuses an unprovisioned database. Only then remove that exact container: `docker stop till6c-backend && docker rm till6c-backend`. Never use name patterns, `prune`, or commands on other containers. Leave `till6c-web` and cloudflared running or stopped as they are.
+If the last command prints a container, **stop** and confirm that it is the Till backend from this runbook. It cannot be serving, because `serve` refuses an unprovisioned database. Only then remove that exact container: `docker stop till6c-backend && docker rm till6c-backend`. Never use name patterns, `prune`, or commands on other containers.
 
 ```sh
-NEW="$TILL_ROOT/source.m6d-2154fe5"
-test ! -e "$NEW" && test ! -e "$TILL_ROOT/source.m6c-ebce9c5"
+NEW="$TILL_ROOT/source.new-d196617"
+test ! -e "$NEW" && test ! -e "$TILL_ROOT/source.$OLD_SHORT"
 install -d -m 0755 "$NEW"
-tar -xzf /tmp/till-m6d-staging/till-m6d-bundle.tar.gz -C "$NEW"
-test "$(cat "$NEW/RUNTIME_BASE_SHA")" = 2154fe57ad6f2cae2655a87eb6a316e3e5898edf
+tar -xzf /tmp/till-m6d-r1-staging/till-m6d-r1-bundle.tar.gz -C "$NEW"
+test "$(cat "$NEW/RUNTIME_BASE_SHA")" = d196617cadfa7be5e9b7a0238a2fcd4950093461
 
-# Gateway/frontend inputs must be byte-identical to the existing export.
-diff -r "$TILL_ROOT/source/g2-app" "$NEW/g2-app"
-for f in backend/requirements.lock deploy/m6c/Dockerfile.backend deploy/m6c/Dockerfile.web \
-         deploy/m6c/nginx.conf deploy/m6c/testnet-public.template.json deploy/m6c/create-secrets.py; do
-  cmp "$TILL_ROOT/source/$f" "$NEW/$f"
-done
+# Gateway/frontend and image inputs must be byte-identical to the existing export.
+python3 - "$TILL_ROOT/source" "$NEW" <<'CHECK'
+import filecmp, hashlib, os, sys
+old, new = sys.argv[1], sys.argv[2]
+def tree(root):
+    out = {}
+    for d, _, files in os.walk(root):
+        for f in files:
+            p = os.path.join(d, f)
+            with open(p, 'rb') as fh:
+                out[os.path.relpath(p, root)] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+assert tree(os.path.join(old, 'g2-app')) == tree(os.path.join(new, 'g2-app')), 'g2-app differs: stop'
+for f in ('backend/requirements.lock', 'deploy/m6c/Dockerfile.backend', 'deploy/m6c/Dockerfile.web',
+          'deploy/m6c/nginx.conf', 'deploy/m6c/testnet-public.template.json', 'deploy/m6c/create-secrets.py'):
+    assert filecmp.cmp(os.path.join(old, f), os.path.join(new, f), shallow=False), f + ' differs: stop'
+print('PASS frontend, lock, Dockerfiles, nginx, template and credential helper identical')
+CHECK
 
 # Rebuild only the backend image, with the already recorded Python base digest.
 PYTHON_BASE="$(sed -n '1p' "$TILL_ROOT/config/base-image-digests.txt")"
 cd "$NEW"
 docker build --build-arg PYTHON_BASE="$PYTHON_BASE" \
-  -f deploy/m6c/Dockerfile.backend -t till6c-backend:2154fe5 .
+  -f deploy/m6c/Dockerfile.backend -t till6c-backend:d196617 .
 
 # Swap source exports. The old export is kept, not deleted.
 cd "$TILL_ROOT"
-mv "$TILL_ROOT/source" "$TILL_ROOT/source.m6c-ebce9c5"
+mv "$TILL_ROOT/source" "$TILL_ROOT/source.$OLD_SHORT"
 mv "$NEW" "$TILL_ROOT/source"
 . "$TILL_ROOT/source/deploy/m6c/operator-functions.sh"
 
 # Offline image checks: no service call, no database or secret read.
-till_python -c 'import app.db, app.boundary; assert app.db.SCHEMA_VERSION == 3; print("M6D backend image: schema v3")'
+till_python -c 'import app.db, app.boundary, app.watcher as w; assert app.db.SCHEMA_VERSION == 3; assert w.ToncenterClient.provisioning_min_interval == 1.5; assert app.boundary.RATE_LIMIT_MAX_RETRIES == 3; print("PASS backend image: schema v3, 1.5 s provider spacing, bounded 429 backoff")'
 if till_python -m app.live provision --config /run/till-config/testnet-public.json --authorize-live-services; then
   echo 'UNEXPECTED: provision ran without --confirm-boundary; stop.' >&2; false
 fi
@@ -80,21 +99,21 @@ till_python -m app.live diagnose --config /run/till-config/testnet-public.json
 for f in live-testnet.db live-testnet.db-wal live-testnet.db-shm live-testnet.db-journal; do
   test ! -e "$TILL_ROOT/state/$f"
 done
-echo 'M6D backend upgrade complete; live database still unprovisioned.'
+echo 'Backend upgrade to d196617 complete; live database still unprovisioned.'
 ```
 
-The `if` check must print `BLOCKED: provision requires --confirm-boundary …` and continue. That non-zero exit proves the new two-phase CLI is in the image. The old `till6c-backend:ebce9c5` image and `source.m6c-ebce9c5` export stay available for inspection; do not use them for provisioning. Next, continue at §6 (provisioning) once its separate live-read approval is given. If the gateway was not yet started, the §7 web commands still use `till6c-web:ebce9c5`.
+The `if` check must print `BLOCKED: provision requires --confirm-boundary …` and continue. That non-zero exit proves the two-phase CLI is in the image. The previous image and `source.<old>` export stay available for inspection; do not use them for provisioning. Continue at §6 once its separate approval is given. The §7 web commands still use `till6c-web:ebce9c5`.
 
 ## 1. Transfer and preflight (execute only after approval)
 
-Transfer the reviewed `till-m6d-bundle.tar.gz` and its checksum file to a ZimaOS staging directory, e.g. `/tmp/till-m6c-staging`. Transfer commands depend on the operator's existing access; no SSH password/key is needed in chat. Docker and host Python3 are prerequisites to verify, not assumptions about installed tools.
+Transfer the reviewed `till-m6d-r1-bundle.tar.gz` and its checksum file to a ZimaOS staging directory, e.g. `/tmp/till-m6c-staging`. Transfer commands depend on the operator's existing access; no SSH password/key is needed in chat. Docker and host Python3 are prerequisites to verify, not assumptions about installed tools.
 
 Run these blocks in the same interactive Bash administrator shell. Stop-on-error is enabled so a failed preflight does not proceed:
 
 ```sh
 set -euo pipefail
 cd /tmp/till-m6c-staging
-sha256sum -c till-m6d-bundle.tar.gz.sha256
+sha256sum -c till-m6d-r1-bundle.tar.gz.sha256
 command -v docker
 command -v python3
 CLOUDFLARED_BIN="$(command -v cloudflared)"
@@ -132,9 +151,9 @@ Stop if any command fails. Initial setup requires a fresh dedicated root. On sub
 ```sh
 install -d -m 0755 "$TILL_ROOT" "$TILL_ROOT/source" "$TILL_ROOT/config" "$TILL_ROOT/logs"
 install -d -m 0700 -o 10001 -g 10001 "$TILL_ROOT/state" "$TILL_ROOT/secrets"
-tar -xzf /tmp/till-m6c-staging/till-m6d-bundle.tar.gz -C "$TILL_ROOT/source"
+tar -xzf /tmp/till-m6c-staging/till-m6d-r1-bundle.tar.gz -C "$TILL_ROOT/source"
 cd "$TILL_ROOT/source"
-test "$(cat RUNTIME_BASE_SHA)" = 2154fe57ad6f2cae2655a87eb6a316e3e5898edf
+test "$(cat RUNTIME_BASE_SHA)" = d196617cadfa7be5e9b7a0238a2fcd4950093461
 printf '{}\n' > "$TILL_ROOT/config/cloudflared.yml"
 chmod 0600 "$TILL_ROOT/config/cloudflared.yml"
 ```
@@ -155,7 +174,7 @@ NODE_BASE="$(docker image inspect --format '{{index .RepoDigests 0}}' node:24-bo
 NGINX_BASE="$(docker image inspect --format '{{index .RepoDigests 0}}' nginx:stable-alpine)"
 printf '%s\n' "$PYTHON_BASE" "$NODE_BASE" "$NGINX_BASE" > "$TILL_ROOT/config/base-image-digests.txt"
 docker build --build-arg PYTHON_BASE="$PYTHON_BASE" \
-  -f deploy/m6c/Dockerfile.backend -t till6c-backend:2154fe5 .
+  -f deploy/m6c/Dockerfile.backend -t till6c-backend:d196617 .
 . "$TILL_ROOT/source/deploy/m6c/operator-functions.sh"
 ```
 
@@ -268,6 +287,8 @@ till_python -m app.live provision --config /run/till-config/testnet-public.json 
   --authorize-live-services --confirm-boundary "$TILL_BOUNDARY"
 ```
 
+Provider reads are spaced at least 1.5 s apart, so a 4-row wallet takes about 5 seconds or more. An HTTP 429 is retried at most three times (2, 4 and 8 s, never sooner than `Retry-After`, at most 20 s per wait and 45 s in total). If the limit persists, provisioning stops with `BLOCKED (provider_rate_limited)` and nothing is created. Wait a few minutes and run the **same** command; the acknowledged value stays valid while the head is unchanged. Other provider failures stop immediately with a specific reason (`provider_timeout`, `provider_unavailable`, `provider_unreachable`, `provider_access_refused`, `provider_http_error` or `provider_invalid_response`) and are never retried automatically.
+
 Provisioning recaptures the complete history. It **fails closed** if the head or any evidence differs from the acknowledged plan, or if the head moves before publishing; if so, run the plan again and re-review. It builds a schema-v3 database in a temporary file under an exclusive lock in `state/`, verifies integrity and every digest, then links it to `live-testnet.db` without ever overwriting. On any failure no database exists at that path. Keep the database, pre-Till evidence, boundary, journal and checkpoint permanently. Never delete or reprovision after a blocker. Unsupported transactions **after** the boundary still block under M6B. Authenticated `/seller/readiness` shows the boundary summary.
 
 ## 7. Start the private backend and gateway (approval includes ongoing testnet polling/Telegram delivery)
@@ -290,7 +311,7 @@ docker run -d --name till6c-backend --init --network host --read-only \
   --mount "type=bind,src=$TILL_ROOT/state,dst=/var/lib/till" \
   --mount "type=bind,src=$TILL_ROOT/config,dst=/run/till-config,readonly" \
   --mount "type=bind,src=$TILL_ROOT/secrets,dst=/run/till-secrets,readonly" \
-  till6c-backend:2154fe5 serve --config /run/till-config/testnet-public.json \
+  till6c-backend:d196617 serve --config /run/till-config/testnet-public.json \
   --authorize-live-services --telegram-token-file /run/till-secrets/telegram.token \
   --webhook-secret-file /run/till-secrets/telegram-webhook.secret --port 18681
 
