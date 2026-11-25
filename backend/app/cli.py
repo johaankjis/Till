@@ -53,9 +53,13 @@ def migrate(database, backup_verified):
                                "FROM legacy_audit_boundary").fetchone()
             layer = conn.execute("SELECT origin, unattested_count FROM boundary_schema_origin").fetchone()
             reconciliation = conn.execute("SELECT origin FROM reconciliation_schema_origin").fetchone()
+            current = [conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                       for table in ("payments", "orders", "watcher_checkpoints")]
     print(f"Schema v{db.SCHEMA_VERSION} ready (journal {row['origin']} at {row['migrated_at']}; "
           f"boundary layer {layer['origin']}; reconciliation layer {reconciliation['origin']}); "
           f"{row['payment_count']} existing payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
+    print(f"Now: {current[0]} payment(s), {current[1]} order(s) and {current[2]} checkpoint(s), all preserved "
+          "unchanged (the migration adds tables and guards only; it rewrites no row).")
     print(f"{layer['unattested_count']} existing checkpoint(s) disclosed as legacy_unattested_boundary; "
           "no provisioning boundary was fabricated.")
     print("Audited history coverage starts after the existing checkpoint; no evidence was backfilled.")

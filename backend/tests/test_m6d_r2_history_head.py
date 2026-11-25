@@ -1146,7 +1146,7 @@ class TestSchemaGuards:
 
 
 class TestMigrationV3:
-    def test_v3_database_migrates_to_v4(self, tmp_path):
+    def test_v3_database_migrates_to_v4(self, tmp_path, capsys):
         # An exact M6D v3 file, built from the unchanged v1/v2/v3 scripts (what ZimaOS runs today).
         v3 = tmp_path / "v3.db"
         conn = sqlite3.connect(v3, isolation_level=None)
@@ -1171,7 +1171,12 @@ class TestMigrationV3:
         conn.close()
         with pytest.raises(db.SchemaError, match="offline audited migration to v4"):
             OrderEngine(v3)
-        with OrderEngine(v3, migrate_legacy=True) as engine:
+        from app import cli
+        cli.migrate(str(v3), True)  # the runbook's offline step
+        out = capsys.readouterr().out
+        assert out.startswith("Schema v4 ready") and "reconciliation layer migrated_v3" in out
+        assert "Now: 0 payment(s), 0 order(s) and 0 checkpoint(s), all preserved unchanged" in out
+        with OrderEngine(v3) as engine:
             [(origin, source)] = raw(engine, "SELECT origin, from_schema_version FROM reconciliation_schema_origin")
             assert (origin, source) == ("migrated_v3", 3)
             assert raw(engine, "SELECT origin FROM boundary_schema_origin") == [("created_v3",)]
