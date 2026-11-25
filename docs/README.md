@@ -72,6 +72,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 
 | 38 | [F1 genuine TON record review](38-f1-genuine-ton-record-review.md) | Proposed external WalletV5R1 profile, rejected positive aborted cases, genuine fixtures and pinned semantic evidence |
 
+| 39 | [M6D initial provisioning boundary proposal](39-m6d-initial-provisioning-boundary-proposal.md) | Proposed one-time audited head boundary: retained/disclosed pre-Till evidence, schema v3 guards, two-phase atomic provisioning |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place
