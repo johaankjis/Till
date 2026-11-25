@@ -1,0 +1,10 @@
+{
+  "TILL_MODE": "testnet-demo",
+  "TON_NETWORK": "testnet",
+  "DATABASE_PATH": "/var/lib/till/live-testnet.db",
+  "PUBLIC_BASE_URL": "https://REPLACE_WITH_ACTUAL_HOST.trycloudflare.com",
+  "ALLOWED_ORIGINS": "https://REPLACE_WITH_ACTUAL_HOST.trycloudflare.com",
+  "TILL_RECEIVER_ADDRESS": "0QB9Bal8vIZizxxqqoB1FZlHlFYuOdBww0VHpTqMT54Y8axv",
+  "TILL_RECEIVER_OWNED": "true",
+  "TILL_POLL_INTERVAL": "2.0"
+}

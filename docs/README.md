@@ -68,6 +68,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 35 | [Milestone 6B handoff](35-milestone-6b-handoff.md) | Single Claude worker, journal/migration ownership and disabled production non-credit profiles |
 | 36 | [Milestone 6B results](36-milestone-6b-results.md) | Integration, schema migration, regression evidence and remaining semantic approvals |
 
+| 37 | [Milestone 6C deployment preparation](37-milestone-6c-deployment-preparation.md) | One-origin Quick Tunnel topology, exact ZimaOS/Mac commands, private runtime files and approval gates |
+
 ## References
 
 * [references/links.md](references/links.md): every doc, SDK and tool link in one place
