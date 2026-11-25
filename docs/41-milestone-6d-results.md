@@ -103,7 +103,18 @@ The new suite covers the docs39 §4 matrix:
 - [Runbook](../deploy/m6c/README.md): adds §0 (in-place upgrade of an existing M6C preparation) and the two-phase §6 provisioning, and moves backend image tags to `till6c-backend:2154fe5`. `till6c-web:ebce9c5` stays, because `g2-app`, the locks, both Dockerfiles and `nginx.conf` are byte-identical.
 - [Operator helper](../deploy/m6c/operator-functions.sh): uses `till6c-backend:2154fe5`.
 - [Docs30](30-milestone-6-execution-plan.md) carries the approved decision (b) amendment. [Docs05](05-payment-flow.md), [docs21](21-live-demo-setup.md) and [docs37](37-milestone-6c-deployment-preparation.md) are updated to match.
-- The replacement bundle is `till-m6d-bundle.tar.gz`. It contains the exported runtime tree at `2154fe5`, this commit's `deploy/m6c`, and `RUNTIME_BASE_SHA` / `DEPLOYMENT_PREPARATION_SHA` marker files. Its checksum and verification are recorded in the follow-up commit below.
+- The replacement bundle is `till-m6d-bundle.tar.gz`. It contains the exported runtime tree at `2154fe5`, this commit's `deploy/m6c`, and `RUNTIME_BASE_SHA` / `DEPLOYMENT_PREPARATION_SHA` marker files. Artifact: `/home/node/artifacts/till-m6d/till-m6d-bundle.tar.gz` (195 files, 630,271 bytes). It is outside the repository.
+
+  - SHA-256 `9c360015c50ea0a2de9cbf1e256a7a93401ec37705bf8f72411550193de1f7a9`, with a companion `.sha256` file.
+  - Markers: `RUNTIME_BASE_SHA=2154fe57ad6f2cae2655a87eb6a316e3e5898edf`, `DEPLOYMENT_PREPARATION_SHA=fbe0a6614952faa3651b27c89bdc7489074b786c`. The bundle cannot contain the commit that records its own checksum, so this follow-up commit is docs-only.
+  - Verified:
+    - the checksum;
+    - every file's git blob hash matches the `2154fe5` tree plus the `fbe0a66` `deploy/m6c` overlay;
+    - all §0 upgrade identity checks pass against the original M6C bundle (`g2-app`, lock, both Dockerfiles, `nginx.conf`, template, credential helper);
+    - the image layout (`backend/app` only) imports schema v3;
+    - **the full backend suite run from the extracted bundle: 821 passed, 87 subtests**;
+    - a byte-identical deterministic rebuild.
+  - The previous M6C bundle (`e49926ef…`) is retained, not replaced.
 
 ## Limitations and remaining gates
 
