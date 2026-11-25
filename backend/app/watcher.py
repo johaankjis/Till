@@ -78,7 +78,60 @@ class WatcherError(RuntimeError):
 
 
 class WatcherNetworkError(WatcherError):
-    """Bounded network/transport failure while reading testnet data."""
+    """Bounded network/transport failure while reading testnet data.
+
+    ``category`` (M6D reliability patch, compatible extension) classifies the
+    failure without exposing provider bodies: ``http`` (with ``status``),
+    ``timeout``, ``transport``, ``invalid_response``, ``request`` or None.
+    """
+
+    def __init__(self, message: str, *, category: str | None = None, status: int | None = None) -> None:
+        super().__init__(message)
+        self.category = category
+        self.status = status
+
+
+class WatcherRateLimited(WatcherNetworkError):
+    """HTTP 429 from the fixed testnet endpoint.
+
+    ``retry_after`` is the provider's bounded Retry-After in seconds, or None
+    when absent/invalid. Ordinary watcher polling treats it exactly like any
+    other transient network failure (it is a WatcherNetworkError).
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message, category="rate_limited", status=429)
+        self.retry_after = retry_after
+
+
+RETRY_AFTER_MAX_SECONDS = 86_400
+
+
+def parse_retry_after(value: object, now: datetime | None = None) -> float | None:
+    """Parse an HTTP Retry-After value (delta-seconds or HTTP-date) to seconds.
+
+    Returns None for a missing, oversized or malformed value; never raises.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 64:
+        return None
+    if text.isascii() and text.isdigit():
+        seconds = int(text)
+        return float(seconds) if seconds <= RETRY_AFTER_MAX_SECONDS else None
+    try:
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None or when.tzinfo is None:
+        return None
+    current = now if now is not None else datetime.now(timezone.utc)
+    seconds = (when - current).total_seconds()
+    if not math.isfinite(seconds) or seconds > RETRY_AFTER_MAX_SECONDS:
+        return None
+    return max(0.0, seconds)
 
 
 class WatcherHistoryError(WatcherError):
@@ -223,6 +276,9 @@ class ToncenterClient:
     ENDPOINT = "https://testnet.toncenter.com/api/v3/transactions"
     history_provider = "toncenter-testnet-v3"
     history_endpoint = ENDPOINT
+    # Minimum spacing between provisioning history/head requests (anonymous
+    # Toncenter rate limit; M6D reliability patch). Watcher polling is unaffected.
+    provisioning_min_interval = 1.5
 
     def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
                  api_key: str | None = None, total_timeout: float | None = None) -> None:
@@ -247,14 +303,14 @@ class ToncenterClient:
         ``end_lt`` is inclusive, matching the verified probe pagination.
         """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
-            raise WatcherNetworkError("limit must be an integer between 1 and 20")
+            raise WatcherNetworkError("limit must be an integer between 1 and 20", category="request")
         canonical = payments.canonical_address(account)
         params = {"account": canonical, "limit": str(limit), "sort": "desc"}
         if end_lt is not None:
             try:
                 params["end_lt"] = str(_lt(end_lt))
             except ValueError as exc:
-                raise WatcherNetworkError(f"invalid end_lt: {exc}") from None
+                raise WatcherNetworkError(f"invalid end_lt: {exc}", category="request") from None
         target = urlsplit(self.ENDPOINT)
         headers: dict[str, str] = {}
         if self._api_key is not None:
@@ -280,33 +336,41 @@ class ToncenterClient:
             connection.request("GET", target.path + "?" + urlencode(params), headers=headers)
             response = connection.getresponse()
             if 300 <= response.status < 400:
-                raise WatcherNetworkError("redirect rejected before following Location")
+                raise WatcherNetworkError("redirect rejected before following Location", category="http",
+                                          status=response.status)
             if response.status in (401, 403):
                 raise WatcherAccessRefused(
                     f"HTTP {response.status}: anonymous testnet access unavailable; "
-                    "credential use requires separate authorization"
+                    "credential use requires separate authorization",
+                    category="access_refused", status=response.status,
                 )
+            if response.status == 429:
+                raise WatcherRateLimited("testnet HTTP 429 (rate limited)",
+                                         retry_after=parse_retry_after(response.getheader("Retry-After")))
             if response.status != 200:
-                raise WatcherNetworkError(f"testnet HTTP {response.status}")
+                raise WatcherNetworkError(f"testnet HTTP {response.status}", category="http",
+                                          status=response.status)
             body = response.read(self._max_response + 1)
             if len(body) > self._max_response:
-                raise WatcherNetworkError("response exceeds the size bound")
+                raise WatcherNetworkError("response exceeds the size bound", category="invalid_response")
             try:
                 # Duplicate keys / non-finite constants rejected; exact numbers only.
                 parsed = history.strict_json_loads(body)
             except history.EvidenceError:
-                raise WatcherNetworkError("response is not valid strict JSON") from None
+                raise WatcherNetworkError("response is not valid strict JSON", category="invalid_response") from None
             if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
-                raise WatcherNetworkError("response payload is not a transaction list")
+                raise WatcherNetworkError("response payload is not a transaction list",
+                                          category="invalid_response")
             if expired.is_set():
-                raise WatcherNetworkError("testnet request exceeded its total deadline")
+                raise WatcherNetworkError("testnet request exceeded its total deadline", category="timeout")
             return parsed["transactions"]
         except WatcherNetworkError:
             raise
         except (http.client.HTTPException, OSError, ValueError) as exc:
             if expired.is_set():
-                raise WatcherNetworkError("testnet request exceeded its total deadline") from None
-            raise WatcherNetworkError(f"testnet request failed: {type(exc).__name__}") from None
+                raise WatcherNetworkError("testnet request exceeded its total deadline", category="timeout") from None
+            category = "timeout" if isinstance(exc, (socket.timeout, TimeoutError)) else "transport"
+            raise WatcherNetworkError(f"testnet request failed: {type(exc).__name__}", category=category) from None
         finally:
             watchdog.cancel()
             connection.close()

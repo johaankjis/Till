@@ -103,6 +103,7 @@ def plan_testnet(config, client, *, clock, **bounds) -> boundary.BoundaryCapture
     if existing_paths(target):
         raise boundary.CaptureRefused("database_exists", "Provisioning requires a new database path; preserve "
                                       "existing databases and checkpoints")
+    client = boundary.paced(client)
     return boundary.capture_boundary(client, config.canonical_receiver, clock=clock, **bounds)
 
 
@@ -223,6 +224,8 @@ def provision_testnet_database(config, client, confirm: str, *, clock, engine_fa
     from .orders import OrderEngine
     _require_testnet(config)
     want_lt, want_digest = boundary.parse_confirmation(confirm)
+    # One paced reader for every provider read in this run (capture pages, both head re-reads).
+    client = boundary.paced(client)
     hook = fault or (lambda step: None)
     target = Path(config.database_path)
     directory = target.parent

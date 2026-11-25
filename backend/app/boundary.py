@@ -77,6 +77,7 @@ bytes, and refuses to start on any mismatch.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 import time
 from typing import Any, Callable
@@ -409,13 +410,153 @@ def _check_source(provider: object, endpoint: object) -> tuple[str, str]:
     return provider, endpoint
 
 
+# ---------------------------------------------------------------------------
+# Provider pacing and bounded HTTP 429 backoff (M6D reliability patch).
+#
+# Provisioning issues several reads in quick succession (history pages, the
+# capture's head re-read and the pre-publish head re-read). The anonymous
+# testnet provider rate-limits bursts, so every read through a
+# PacedHistoryClient is spaced by the client's ``provisioning_min_interval``
+# (1.5 s for ToncenterClient; 0 for offline fixtures unless injected). HTTP 429
+# is retried a bounded number of times, never sooner than Retry-After. Rows are
+# returned untouched: pacing cannot change evidence, digests or validation,
+# and exhaustion fails closed with a stable reason code.
+# ---------------------------------------------------------------------------
+
+RATE_LIMIT_MAX_RETRIES = 3        # 4 attempts per read at most
+RATE_LIMIT_BASE_WAIT = 2.0        # seconds; doubles per retry (2, 4, 8)
+RATE_LIMIT_MAX_WAIT = 20.0        # a single wait (including Retry-After) never exceeds this
+RATE_LIMIT_TOTAL_WAIT = 45.0      # cumulative 429 waits across one provisioning run
+
+_sleep = time.sleep          # module-level seams (tests patch these, never the global time module)
+_monotonic = time.monotonic
+
+_RERUN = "Nothing was provisioned and the approved boundary is unchanged; re-run the same command later."
+
+
+def _rate_limited(exc: BaseException) -> bool:
+    from .watcher import WatcherRateLimited
+    return isinstance(exc, WatcherRateLimited)
+
+
+class PacedHistoryClient:
+    """Provisioning-only reader: request spacing plus bounded 429 backoff."""
+
+    def __init__(self, client: Any, *, min_interval: float | None = None,
+                 sleep: Callable[[float], None] | None = None, monotonic: Callable[[], float] | None = None,
+                 max_retries: int = RATE_LIMIT_MAX_RETRIES, base_wait: float = RATE_LIMIT_BASE_WAIT,
+                 max_wait: float = RATE_LIMIT_MAX_WAIT, total_wait: float = RATE_LIMIT_TOTAL_WAIT) -> None:
+        interval = getattr(client, "provisioning_min_interval", 0.0) if min_interval is None else min_interval
+        values = (interval, base_wait, max_wait, total_wait)
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0
+               for v in values) or isinstance(max_retries, bool) or not isinstance(max_retries, int) \
+                or max_retries < 0:
+            raise ValueError("invalid provider pacing policy")
+        self._client = client
+        self.history_provider = getattr(client, "history_provider", None)
+        self.history_endpoint = getattr(client, "history_endpoint", None)
+        self.min_interval = float(interval)
+        self._sleep = sleep if sleep is not None else _sleep
+        self._monotonic = monotonic if monotonic is not None else _monotonic
+        self._max_retries, self._base = max_retries, float(base_wait)
+        self._max_wait, self._total = float(max_wait), float(total_wait)
+        self._last_end: float | None = None
+        self.requests = 0
+        self.rate_limited = 0
+        self.waited = 0.0
+
+    def _space(self, seconds: float) -> None:
+        if self._last_end is None:
+            return
+        remaining = seconds - (self._monotonic() - self._last_end)
+        if remaining > 0:
+            self._sleep(remaining)
+
+    def fetch_page(self, account: str, limit: int = 20, end_lt: Any = None) -> list:
+        retries = 0
+        spacing = self.min_interval
+        while True:
+            self._space(spacing)
+            self.requests += 1
+            try:
+                return self._client.fetch_page(account, limit, end_lt)
+            except Exception as exc:
+                if not _rate_limited(exc):
+                    raise
+                self.rate_limited += 1
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after is not None and retry_after > self._max_wait:
+                    raise CaptureRefused(
+                        "provider_rate_limited",
+                        f"Toncenter testnet rate limit (HTTP 429): the provider asked to wait "
+                        f"{math.ceil(retry_after)} s, longer than the {self._max_wait:g} s bound. Wait at least "
+                        f"that long. {_RERUN}") from None
+                if retries >= self._max_retries:
+                    raise CaptureRefused(
+                        "provider_rate_limited",
+                        f"Toncenter testnet rate limit (HTTP 429) persisted after {retries + 1} attempts. Wait a "
+                        f"few minutes and make sure no other process is querying the same provider. {_RERUN}") \
+                        from None
+                wait = min(self._max_wait, max(self.min_interval, self._base * (2 ** retries),
+                                               0.0 if retry_after is None else float(retry_after)))
+                if self.waited + wait > self._total:
+                    raise CaptureRefused(
+                        "provider_rate_limited",
+                        f"Toncenter testnet rate limit (HTTP 429): backoff would exceed the {self._total:g} s "
+                        f"total bound. Wait a few minutes. {_RERUN}") from None
+                self.waited += wait
+                retries += 1
+                spacing = wait
+            finally:
+                self._last_end = self._monotonic()
+
+
+def paced(client: Any, **policy: Any) -> PacedHistoryClient:
+    """Wrap ``client`` once; an existing PacedHistoryClient is reused (shared spacing state)."""
+    if isinstance(client, PacedHistoryClient):
+        if policy:
+            raise ValueError("client is already paced")
+        return client
+    return PacedHistoryClient(client, **policy)
+
+
+def _provider_refusal(exc: BaseException) -> CaptureRefused:
+    """Stable reason code and safe, actionable text; never provider bodies, URLs or credentials."""
+    from .watcher import WatcherNetworkError
+    category = getattr(exc, "category", None) if isinstance(exc, WatcherNetworkError) else None
+    status = getattr(exc, "status", None)
+    if category == "rate_limited":
+        return CaptureRefused("provider_rate_limited", f"Toncenter testnet rate limit (HTTP 429). {_RERUN}")
+    if category == "access_refused":
+        return CaptureRefused("provider_access_refused",
+                              f"Toncenter testnet refused anonymous access (HTTP {status}). Using an API key "
+                              "requires separate credential approval. Nothing was provisioned.")
+    if category == "timeout":
+        return CaptureRefused("provider_timeout",
+                              f"Toncenter testnet request timed out. Check host network and DNS. {_RERUN}")
+    if category == "http" and isinstance(status, int) and 500 <= status <= 599:
+        return CaptureRefused("provider_unavailable",
+                              f"Toncenter testnet is unavailable (HTTP {status}). {_RERUN}")
+    if category == "http" and isinstance(status, int):
+        return CaptureRefused("provider_http_error",
+                              f"Toncenter testnet returned unexpected HTTP {status}. {_RERUN}")
+    if category == "invalid_response":
+        return CaptureRefused("provider_invalid_response",
+                              f"Toncenter testnet returned an unusable response ({exc}). {_RERUN}")
+    if category == "transport":
+        return CaptureRefused("provider_unreachable",
+                              f"Toncenter testnet could not be reached ({exc}). Check host network, DNS and TLS. "
+                              f"{_RERUN}")
+    return CaptureRefused("provider_unavailable", f"history read failed: {type(exc).__name__}. {_RERUN}")
+
+
 def _fetch(client: Any, receiver: str, limit: int, end_lt: str | None) -> list:
     try:
         page = client.fetch_page(receiver, limit, end_lt)
     except CaptureRefused:
         raise
     except Exception as exc:
-        raise CaptureRefused("provider_unavailable", f"history read failed: {type(exc).__name__}") from None
+        raise _provider_refusal(exc) from None
     if not isinstance(page, list):
         raise CaptureRefused("capture_invalid", "history page is not a list")
     return page
@@ -423,7 +564,7 @@ def _fetch(client: Any, receiver: str, limit: int, end_lt: str | None) -> list:
 
 def reread_head(client: Any, receiver: str) -> tuple[str, str] | None:
     """Independent single-row head read: the newest identity, or None for an empty account."""
-    page = _fetch(client, receiver, 1, None)
+    page = _fetch(paced(client), receiver, 1, None)
     if not page:
         return None
     if len(page) != 1:
@@ -443,6 +584,7 @@ def capture_boundary(client: Any, receiver: str, *, clock: Callable[[], Any], pa
     if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
         raise CaptureRefused("capture_invalid", "page size must be 1..20")
     provider, endpoint = _source_ids(client)
+    client = paced(client)  # spacing/429 backoff shared with the caller's later head re-read
     deadline = monotonic() + float(max_seconds)
     newest_first: list = []
     seen_hash: set[str] = set()
