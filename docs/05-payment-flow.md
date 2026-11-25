@@ -29,7 +29,8 @@ Example request: `Pay 0.5 GRAM to Sam's Coffee · TILL-7F3K9Q2M6R8X`. Confirm Te
 |---|---|
 | Valid active order and cumulative accepted sum below request | Allocate transfer; `underpaid`; request remainder using same code |
 | Sum reaches/exceeds request | Allocate transfer; `paid`; record first `paid_at`; show excess separately |
-| Deadline reached, including an underpaid order | `expired`; new transfer recorded as unallocated `late` |
+| Deadline reached, including an underpaid order | `expired`; new transfer recorded as unallocated `late`, except the M6D-R2 delayed confirmation below |
+| Order `expired`, verified chain time in [created_at, expires_at), processed ≤ expires_at + 24 h (M6D-R2) | Allocate as a delayed confirmation; `paid` once the allocated sum reaches the request, otherwise stays `expired` with the allocation retained ([docs42](42-milestone-6d-r2-history-head-verification.md) §5) |
 | Seller cancelled order | New transfer recorded as unallocated `late` |
 | Order already paid | New transfer recorded as unallocated `after_paid` |
 | No valid single code / unknown code | Unallocated `invalid_comment` / `unknown_code` |
@@ -38,14 +39,14 @@ Example request: `Pay 0.5 GRAM to Sam's Coffee · TILL-7F3K9Q2M6R8X`. Confirm Te
 
 Deadline is creation + 600 seconds; top-ups do not extend it. Cancellation targets an explicit full code and is allowed for pending/underpaid orders. Cancellation and expiry retain partial allocations. No refunds, reopening or manual voice allocation.
 
-**Conservative late-payment limitation:** processing time decides eligibility. Even a transfer confirmed onchain before expiry is flagged as late if first processed after expiry. Indexing delays or backend outages can therefore require attention outside Till; do not claim the lens always reflects timely onchain settlement.
+**Timeliness (amended by M6D-R2, [docs42](42-milestone-6d-r2-history-head-verification.md) §5):** processing time still expires orders and decides eligibility for cancelled and paid orders. For an `expired` order, a payment on the verified history path whose engine-re-encoded chain time is at or after `created_at` and before `expires_at` is allocated when it is first processed no later than `expires_at` + 86400 s. It is recorded as an immutable delayed confirmation, and the customer message says it was confirmed late because of a delayed network confirmation. A chain time at or after expiry, or processing after the grace, stays `late`. Cancelled orders are never reopened, and no order returns to an active state. Indexing delays longer than the grace, or backend outages, can still require attention outside Till.
 
 ## Watcher and recovery
 
 Milestone 2 implements this algorithm in [watcher.py](../backend/app/watcher.py), tested with fabricated/raw fixture history. The application defaults to a durable mock chain and performs no toncenter requests; its short local polling interval is not a recommended live API rate. Real target-wallet settlement behavior remains gated as recorded in [results](16-milestone-2-results.md).
 
 1. Poll the configured testnet receiving account every 2.5 seconds during an active demo session, even with no open orders. The watcher is an in-process service, independent of glasses connectivity.
-2. Capture a chain head and page backward to the durable previous checkpoint, verifying account-chain continuity. The latest 20 transactions alone are insufficient. Process the complete captured batch oldest first.
+2. Capture a chain head and page backward to the durable previous checkpoint, verifying account-chain continuity. The latest 20 transactions alone are insufficient. Process the complete captured batch oldest first. Since M6D-R2 the listing head is also verified against the account state (`accountStates`); a listing behind the account head is recovered by an anchored ascending scan from the checkpoint, or reported as `provider_lagging`, never as healthy ([docs42](42-milestone-6d-r2-history-head-verification.md) §3–§4).
 3. Validate successful, non-bounced, positive native-coin incoming transfers to the configured canonical account. Chain metadata must prove acceptance; unresolved/unsupported transactions block checkpoint advancement. M6B requires a durable, approved versioned non-credit disposition before any non-payment record may advance; the production non-credit allowlist is empty. Null fields and apparent zero value are insufficient. Do not allocate outgoing messages, failed transactions or token transfers.
 4. Normalize decoded comment whitespace/case and extract exactly one complete `TILL-` + 12-character token with boundaries. Multiple code tokens, including repeated identical tokens, are invalid. Extra surrounding prose is allowed.
 5. Verify order destination/seller, creation time and current lifecycle eligibility. The code identifies an invoice, not the Telegram identity or wallet owner of the payer.

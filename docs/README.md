@@ -10,7 +10,7 @@ Original pre-hackathon baseline: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`. Tha
 
 Authoritative contracts: [schema/state machine](02-architecture.md), [payment correctness/recovery](05-payment-flow.md), [exact parsing](06-voice-pipeline.md), [authentication/snapshots](08-api-reference.md). One process, SQLite, one locally provisioned seller, testnet only, required known username, permanent full codes and a payment ledger. Lens references are display-only shortened suffixes.
 
-**Known limitation:** first processing after expiry is late even if the transfer landed onchain earlier. Such funds remain recorded but unallocated; no automatic reopening or voice reconciliation. Daily totals are completed requested sales in `Asia/Dubai`, excluding extras/unmatched funds.
+**Known limitation (amended by M6D-R2, [docs42](42-milestone-6d-r2-history-head-verification.md)):** a verified transfer sent on chain before expiry is allocated to its expired order if it is first processed within 24 hours of expiry, and recorded as a delayed confirmation. Later processing, or a chain time at or after expiry, stays late: such funds remain recorded but unallocated. There is no reopening of active orders and no voice reconciliation. Daily totals are completed requested sales in `Asia/Dubai`, excluding extras/unmatched funds.
 
 External claims in these notes are verification tasks until supported by primary-source or integration evidence; see [open tasks](13-risks-and-open-questions.md).
 
@@ -75,6 +75,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 39 | [M6D initial provisioning boundary proposal](39-m6d-initial-provisioning-boundary-proposal.md) | Approved one-time audited head boundary: retained/disclosed pre-Till evidence, schema v3 guards, two-phase atomic provisioning |
 | 40 | [Milestone 6D handoff](40-milestone-6d-handoff.md) | One Claude worker, binding user requirements, schema v3/CLI ownership and constraints |
 | 41 | [Milestone 6D results](41-milestone-6d-results.md) | Schema v3 audited boundary, two-phase atomic provisioning, regression evidence, ZimaOS upgrade bundle |
+| 42 | [M6D-R2 history-head verification](42-milestone-6d-r2-history-head-verification.md) | Missed-payment incident, account-head verification, anchored forward scan, 24 h chain-time reconciliation grace, schema v4 |
 
 ## References
 

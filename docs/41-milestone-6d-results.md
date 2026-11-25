@@ -182,3 +182,111 @@ The runbook §0 is now a generic backend-only in-place upgrade from `ebce9c5` or
   - **the full backend suite from the extracted bundle: 870 passed, 87 subtests**;
   - a byte-identical deterministic rebuild.
 - Docker is still unavailable in this container, so the image build must be confirmed on ZimaOS.
+
+## Addendum: history-head verification and chain-time reconciliation (M6D-R2)
+
+**Approved by the user on November 25, 2026 (scope A, B and C), after the read-only investigation of the missed second live payment `TILL-T6VY9DN42UHQ`.** The architecture amendment is [docs42](42-milestone-6d-r2-history-head-verification.md). Implemented by one Claude Code (`claude-opus-5-5`) implementation worker, with no sub-agents and no Fable. Nothing was deployed, migrated on ZimaOS, provisioned or transferred, and no Toncenter or Telegram request was made: every test runs offline, under a socket guard that refuses non-loopback connections.
+
+| Item | Value |
+|---|---|
+| Base | `7684b2743505efd85fccefec00059d32e8e5bb37` (`milestone-6d/initial-provisioning-boundary`) |
+| Branch | `milestone-6d/r2-history-head-verification` (local; not pushed or merged) |
+| Runtime commits | `993a2bbbb721927bae8a7c9203e555b15e5b706c` (watcher, engine, schema v4, Telegram, tests, genuine fixtures); `50618ca4c2668b21b302495444c77004c20f44b0` (migrate prints current counts) |
+| **Runtime SHA / image tag** | **`50618ca4c2668b21b302495444c77004c20f44b0`**, `till6c-backend:50618ca` (`till6c-web:ebce9c5` unchanged) |
+
+### What changed
+
+- **A. Account-head verification.**
+  - `ToncenterClient.fetch_account_state` (`accountStates`, strictly validated) on the shared bounded transport.
+  - Every live poll compares S (account head) with H (listing head), following the docs42 §3 state table.
+  - Every watcher read is spaced 1.5 s apart, and HTTP 429 is retried at most twice (never sooner than `Retry-After`, ≤10 s per wait, ≤15 s per poll).
+  - New transient, non-healthy status `provider_lagging` (readiness; wire snapshot shows `error`).
+  - `head_conflict` latches.
+- **B. Anchored forward scan.**
+  - `fetch_page_ascending` with inclusive bounds: the anchor must be the stored checkpoint record; overlap rows are verified and dropped; the scan ends exactly at S.
+  - The cross-check against the listing, the bounds and the reason codes are in docs42 §4.
+  - The verified rows go to the **unchanged** `commit_verified_history_batch`, with the source provider `…forward-scan`.
+- **C. Chain-time reconciliation grace (24 h).**
+  - On the verified history path, an expired order whose payment's engine-re-encoded chain time is in [created_at, expires_at), processed ≤ expires_at + 86400 s, is allocated through an immutable `delayed_confirmations` row.
+  - It becomes `paid` at the full amount, or stays `expired` with the allocation retained.
+  - Cancelled and paid orders are unchanged.
+  - Telegram edits the same message to the calm "confirmed late … paid on chain at … UTC, before the order expired" text.
+- **Schema v4.** Additive:
+  - a new immutable table and origin record;
+  - two v1 guards replaced by narrower `*_v4` variants (docs42 §6 justifies why this is required);
+  - v1, v2 and v3 files migrate only offline with `app.cli migrate --backup-verified`;
+  - older binaries refuse v4.
+
+  The v2 and v3 DDL and triggers are unchanged.
+- **No changes to:** frontend, probes, dependency locks or Dockerfiles.
+
+### Genuine fixtures
+
+All 11 bodies plus `README.md` and `SHA256SUMS` were copied byte-for-byte to [`backend/tests/fixtures/m6d_r2_toncenter/`](../backend/tests/fixtures/m6d_r2_toncenter/README.md). `sha256sum -c SHA256SUMS` returned OK for all 11 files both before and after the copy, and a test re-verifies every listed digest.
+
+### Deliberate test adaptations (each asserts the new contract)
+
+- `test_m4_reliability`:
+  - the processing-time-only downtime test becomes two tests: allocation within the grace, and `late` after the grace;
+  - the ledger cross-check admits a matching delayed confirmation.
+- `test_m6b_audited_history` and `test_m6d_provisioning_boundary`: migrations target v4, the future version is 5, and the CLI prints `Schema v4 ready`.
+- The live-runtime helpers in `test_m4_application`, `test_m6a_runtime_reliability` and `test_m6d_provisioning_boundary` also serve `fetch_account_state` and `fetch_page_ascending` from their offline fixture chains, with zero spacing.
+- `boundary_support.FixtureClient` gained both offline methods.
+
+No mock-mode test changed: `MockChainClient` reports its own head consistently.
+
+### Verification at `50618ca`
+
+| Command | Result |
+|---|---|
+| `backend/.venv/bin/python -m pytest backend/tests -q --tb=short` | **950 passed, 87 subtests** (870 before + 1 adapted test split into 2 + 79 new in `test_m6d_r2_history_head.py`); 1 existing Starlette/httpx deprecation warning |
+| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | 86 passed, 10 files, in all 5 runs. One of the 5 (the 2nd) ended with the existing teardown flake `Timed out: server shutdown` after all 86 assertions passed; the 3 reruns were clean. No test was changed |
+| `npm --prefix g2-app run typecheck` / `pack` | Passed; 69,036 bytes (unchanged) |
+| `npm --prefix probes/stt test`; `python3 -m unittest` in `probes/ton` | 27 passed; 6 passed |
+
+The new suite covers:
+
+- the genuine fixtures (checksums; the stale listing vs the newer account head);
+- account-state parsing (strict types, one matching account, both-null);
+- **the TILL-T6VY9DN42UHQ incident replay** through the real client:
+  - the old silent miss;
+  - forward-scan recovery → paid, `paid_at` 21:05:00Z, a delayed-confirmation row, checkpoint `112136878000001`, the EXPIRED → correction edit, a healthy no-op against the still-stale listing, and restart;
+- the grace boundary (exactly at the deadline → paid; one second later → late);
+- a scan lacking the row → `provider_lagging` with no commit and the evidence observation recorded;
+- the exclusive-start provider → `checkpoint_not_found`;
+- `head_conflict` (latched), `account_state_stale` (transient) and `checkpoint_ahead_of_head`;
+- the never-used/null boundary;
+- multi-page scans (45 rows, inclusive overlap);
+- broken links mid-page and across pages, overshoot, a skipped head, an empty page, no progress, anchor mismatches, duplicates, the page bound and the deadline;
+- 429 handling: on the account state (Retry-After honoured) and on the forward scan (2 s then 4 s); exhaustion (sanitized, transient, no commit); a `Retry-After` over the bound; spacing within and across polls; a stop request during pacing;
+- expired, cancelled, paid, `predates_order`, underpaid-partial-then-settle, an on-time partial with a late remainder, the unchanged `process_batch` rule, and the replay counted once;
+- schema guards and immutability, the v3 → v4 migration (and the CLI), and tamper refusal;
+- the Telegram wording;
+- runtime/readiness surfacing;
+- mock consistency.
+
+**Mutation check.** The suite catches:
+
+| Mutation | New tests failing |
+|---|---|
+| Head verification removed | 36 |
+| Grace removed | 8 |
+| Spacing removed | 5 |
+| 429 retries removed | 3 |
+
+**Migration of a real v3 file.** The new CLI was also run offline on a v3 database created by the `d196617` code: mock-provisioned, with one paid order. It migrated to v4 (`reconciliation layer migrated_v3`), preserving the payment, the order and the checkpoint. The runbook's backup check (`immutable=1` read, integrity, user_version 3) passes on it.
+
+### TILL-T6VY9DN42UHQ
+
+Created 20:03:10Z, expired 20:13:10Z, paid on chain 20:04:16Z.
+
+- **Deadline.** If the deployed R2 watcher commits LT `112136878000001` with processing time **≤ 2026-11-26T20:13:10Z**, the order becomes `paid` and the customer message is corrected. Processing later records the payment as `late` (docs42 §8).
+- **Precondition.** The `d196617` watcher must not commit it first. That would happen if Toncenter's listing caught up while that watcher still runs, and its `late` row is immutable.
+
+### Deployment artifacts (R2)
+
+- [Runbook](../deploy/m6c/README.md):
+  - **§0R** is the gated, backend-only upgrade of the running provisioned deployment from `d196617` to `till6c-backend:50618ca`. It is labelled **do not run until approved**. Steps: build, offline image check, stop the backend only, verified whole-database backup, source swap, offline `app.cli migrate --backup-verified` (v3 → v4), start with the new tag, read-only observation, and a rollback.
+  - §0 (unprovisioned), §1, §2 and §7 now target `50618ca`.
+- [Operator helper](../deploy/m6c/operator-functions.sh): `till_python` uses `till6c-backend:50618ca` (the R1 pattern).
+- **Replacement bundle:** recorded in the follow-up commit below. Docker is not available in this container, so the image build and the live behaviour must be confirmed on ZimaOS.
