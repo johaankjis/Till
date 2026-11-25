@@ -31,12 +31,20 @@ Handoff notes for the manager (contract interpretations, see also final report):
   (``history.PRODUCTION_REGISTRY``: positive native payment only, empty non-credit
   allowlist) and commits evidence, dispositions, payments, order changes and the
   checkpoint in one transaction. ``history_profiles`` is a code-level test seam only.
+* Milestone 6D (docs/39-40): schema v3 adds the immutable provisioning boundary.
+  ``provision_boundary`` is the only way to create a non-empty initial checkpoint: in
+  one transaction it inserts the seller, the ``provisioning_boundary``, the complete
+  pre-boundary evidence and the checkpoint at exactly the acknowledged head.
+  ``initialize_checkpoint`` now only creates an empty ``simulation_empty`` boundary
+  (mock provisioning). Pre-boundary rows never become journal evidence, assessments,
+  dispositions, payments or allocations (also SQLite-enforced).
 """
 from __future__ import annotations
 
 import functools
 import re
 import secrets
+import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -44,7 +52,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import db, history, journal
+from . import boundary, db, history, journal
 from .contracts import Checkpoint, DomainError, PaymentObservation
 
 __all__ = [
@@ -637,18 +645,124 @@ class OrderEngine:
 
     @_locked
     def initialize_checkpoint(self, seller_id: int, checkpoint: Checkpoint) -> None:
+        """Initial *empty* boundary without a live capture (mock/simulation provisioning).
+
+        Schema v3 (M6D): records an immutable ``simulation_empty`` provisioning
+        boundary and the null/null checkpoint in one transaction. An empty boundary
+        excludes no history: the watcher must still reconcile every record from the
+        account's zero predecessor. A non-empty initial checkpoint is refused here;
+        it exists only through :meth:`provision_boundary` with the complete,
+        acknowledged pre-boundary evidence. An identical re-initialisation is a no-op;
+        an existing checkpoint is never replaced (also enforced by SQLite triggers).
+        """
         sid = self._seller_id(seller_id)
         cp = _validate_checkpoint(checkpoint)
         with self._tx.transaction() as conn:
-            self._require_seller(conn, sid)
+            seller = self._require_seller(conn, sid)
             row = conn.execute("SELECT tx_hash, tx_lt FROM watcher_checkpoints WHERE seller_id = ?",
                                (sid,)).fetchone()
             if row is not None:
                 if (row["tx_hash"], row["tx_lt"]) == (cp.tx_hash, cp.tx_lt):
                     return  # idempotent re-provisioning of the identical boundary
                 raise DomainError("Checkpoint already initialised; it is never replaced")
-            conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
-                         "VALUES (?, ?, ?, ?)", (sid, cp.tx_hash, cp.tx_lt, self._now_ts()))
+            if cp.tx_hash is not None or cp.tx_lt is not None:
+                raise DomainError("A non-empty initial checkpoint requires audited provisioning with complete "
+                                  "pre-boundary evidence (provision-plan, then provision --confirm-boundary)")
+            now = self._now_ts()
+            try:
+                self._insert_boundary(conn, sid, seller["wallet_address"], boundary.SIMULATION_EMPTY, None, (),
+                                      boundary.build_disclosure([]), None, None, None, now)
+                conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
+                             "VALUES (?, NULL, NULL, ?)", (sid, now))
+            except sqlite3.IntegrityError as exc:
+                raise DomainError(f"Initial boundary refused: {exc}") from None
+
+    def _insert_boundary(self, conn: Any, sid: int, receiver: str, kind: str, head: tuple[str, str] | None,
+                         rows: tuple, disclosure: dict, provider: str | None, endpoint: str | None,
+                         captured_at: str | None, now: str, plan_digest: str | None = None) -> int:
+        manifest = history.canonical_text(boundary.manifest_rows(rows))
+        record = boundary.boundary_record(
+            seller_id=sid, receiver=receiver, kind=kind, head=head, row_count=len(rows), manifest_json=manifest,
+            manifest_sha256=history.sha256_hex(manifest), disclosure_json=history.canonical_text(disclosure),
+            positive_credit_rows=disclosure["positive_credit_rows"],
+            positive_credit_nano=disclosure["positive_credit_nano"], provider=provider, endpoint=endpoint,
+            captured_at=captured_at, committed_at=now, plan_digest_=plan_digest, source_version=db.SOURCE_VERSION,
+            schema_version=db.SCHEMA_VERSION)
+        names = list(boundary.BOUNDARY_COLUMNS) + ["boundary_digest"]
+        cursor = conn.execute(
+            f"INSERT INTO provisioning_boundary ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+            tuple(record[key] for key in boundary.BOUNDARY_COLUMNS) + (boundary.boundary_digest(record),))
+        return cursor.lastrowid
+
+    @_locked
+    def provision_boundary(self, display_name: str, capture: "boundary.BoundaryCapture",
+                           acknowledged_plan_digest: str, seller_id: int = 1) -> dict[str, Any]:
+        """One-time audited initial boundary (docs/39 §3) in ONE ``BEGIN IMMEDIATE`` transaction.
+
+        The engine re-derives the capture from its own canonical bytes and refuses
+        unless its plan digest equals ``acknowledged_plan_digest``. It then inserts
+        the seller, the immutable ``provisioning_boundary`` (``captured_head`` or
+        ``empty_account``), every pre-boundary evidence row in chain order and the
+        initial checkpoint at exactly the boundary head, re-verifies every digest
+        inside the transaction and commits. Refused unless the database is pristine
+        (no seller, checkpoint, order, payment, batch or disposition; SQL-enforced).
+        No assessment, disposition, payment or allocation is ever created for a
+        pre-boundary row.
+        """
+        sid = self._seller_id(seller_id)
+        if not isinstance(display_name, str):
+            raise DomainError("Seller name must be text")
+        name = " ".join(display_name.split())
+        if not 1 <= len(name) <= 64 or not name.isprintable():
+            raise DomainError("Seller name must be 1-64 printable characters")
+        try:
+            verified = boundary.verify_capture(capture)
+        except boundary.CaptureRefused as exc:
+            raise DomainError(f"Provisioning refused ({exc.reason_code}): {exc}") from None
+        if not isinstance(acknowledged_plan_digest, str) or verified.plan_digest != acknowledged_plan_digest:
+            raise DomainError("Provisioning refused (plan_mismatch): the captured history differs from the "
+                              "acknowledged plan; run provision-plan again")
+        receiver = canonical_raw_address(verified.receiver)
+        try:
+            with self._tx.transaction() as conn:
+                if conn.execute("SELECT 1 FROM sellers").fetchone() is not None:
+                    raise DomainError("Provisioning refused (not_pristine): the database already has a seller")
+                now = self._now_ts()
+                conn.execute("INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
+                             "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, receiver, now))
+                self._fault("after_seller")
+                boundary_id = self._insert_boundary(
+                    conn, sid, receiver, verified.kind, verified.head, verified.rows, verified.disclosure,
+                    verified.provider, verified.endpoint, verified.captured_at, now, verified.plan_digest)
+                self._fault("after_boundary")
+                for row in verified.rows:
+                    conn.execute(
+                        "INSERT INTO pre_boundary_evidence (boundary_id, receiving_account, position, tx_hash, "
+                        "tx_lt, prev_tx_hash, prev_tx_lt, encoding_version, raw_json, raw_bytes, raw_sha256) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (boundary_id, receiver, row.position, row.tx_hash, row.tx_lt, row.prev_tx_hash,
+                         row.prev_tx_lt, boundary.ENCODING_VERSION, row.raw_text, row.raw_bytes, row.raw_sha256))
+                    self._fault("after_pre_boundary_evidence")
+                head = verified.head or (None, None)
+                conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
+                             "VALUES (?, ?, ?, ?)", (sid, head[0], head[1], now))
+                self._fault("after_provision_checkpoint")
+                try:
+                    boundary.verify_database(conn)
+                except boundary.BoundaryIntegrityError as exc:
+                    raise DomainError(f"Provisioning refused (verification_failed): {exc}") from None
+                self._fault("before_provision_commit")
+                summary = boundary.summary(conn, sid)
+        except sqlite3.IntegrityError as exc:
+            raise DomainError(f"Provisioning refused (schema_guard): {exc}") from None
+        return summary
+
+    @_locked
+    def boundary_summary(self, seller_id: int) -> dict[str, Any] | None:
+        """Redacted provisioning-boundary summary (no raw evidence) for authenticated diagnostics."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return boundary.summary(conn, sid)
 
     @_locked
     def get_checkpoint(self, seller_id: int) -> Checkpoint | None:
@@ -826,13 +940,19 @@ class OrderEngine:
             now = self._now_ts()
             window.ensure_active()
             if clean and not conflicts:
-                if prepared.anchor is not None:
+                if self._storable_anchor(conn, receiver, prepared.anchor):
                     journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
                 if not prepared.rows:
                     return {"status": "noop", "batch_id": None, "payments": [], "non_credit": 0}
                 return self._commit_history(conn, sid, receiver, window, prepared, manifest, manifest_sha, now)
             failure = self._store_blocked(conn, sid, receiver, window, prepared, conflicts, now)
         raise failure
+
+    @staticmethod
+    def _storable_anchor(conn: Any, receiver: str, anchor: Any) -> bool:
+        """A refetched checkpoint record is journal evidence unless it is pre-boundary history
+        (the boundary head itself is retained only as immutable pre-boundary evidence)."""
+        return anchor is not None and not journal.is_pre_boundary(conn, receiver, anchor.identity)
 
     def _store_blocked(self, conn: Any, sid: int, receiver: str, window: "history.HistoryWindow",
                        prepared: "journal.Prepared", conflicts: list, now: str) -> Exception:
@@ -843,7 +963,9 @@ class OrderEngine:
         first_blocked: tuple[Any, int | None] | None = None
         for item in prepared.rows:
             evidence_id = None
-            if storable and item.evidence.raw_text is not None:
+            # Pre-boundary history is never journal evidence (M6D; SQL-enforced too).
+            if storable and item.evidence.raw_text is not None \
+                    and not journal.is_pre_boundary(conn, receiver, item.evidence.identity):
                 evidence_id = journal.store_evidence(conn, sid, receiver, window.source, item.evidence, now)
                 self._fault("after_evidence")
                 journal.store_assessment(conn, evidence_id, item.evidence, item.assessment, self._approvals, now)
@@ -851,7 +973,7 @@ class OrderEngine:
             if first_blocked is None and item.assessment.verdict != "eligible":
                 first_blocked = (item, evidence_id)
             entries.append(journal.manifest_entry(item.index, item.evidence, item.assessment))
-        if prepared.anchor is not None and storable:
+        if storable and self._storable_anchor(conn, receiver, prepared.anchor):
             journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
         if conflicts:
             code, text = conflicts[0]
@@ -888,7 +1010,7 @@ class OrderEngine:
                                                      self._approvals, now)
             self._fault("after_assessment")
             stored_ids.append((evidence_id, assessment_id))
-        if prepared.anchor is not None:
+        if self._storable_anchor(conn, receiver, prepared.anchor):
             journal.store_evidence(conn, sid, receiver, window.source, prepared.anchor, now)
         cursor = conn.execute(
             "INSERT INTO history_batches (network, seller_id, receiving_account, expected_tx_hash, expected_tx_lt, "
@@ -961,7 +1083,8 @@ class OrderEngine:
             for index, row in enumerate(rows):
                 evidence = history.build_evidence(row, source, receiver)
                 total += evidence.raw_bytes
-                if evidence.raw_text is not None and total <= history.MAX_BATCH_BYTES:
+                if evidence.raw_text is not None and total <= history.MAX_BATCH_BYTES \
+                        and not journal.is_pre_boundary(conn, receiver, evidence.identity):
                     journal.store_evidence(conn, sid, receiver, source, evidence, now)
                 entries.append(journal.manifest_entry(index, evidence, None))
             return journal.store_observation(conn, sid, receiver, expected, reason_code,

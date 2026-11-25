@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.auth import Auth
 from app.config import AppConfig
-from app.contracts import Checkpoint
 from app.main import create_app
 from app.orders import OrderEngine, ManualClock
 from app.payments import _encode_test_only
@@ -18,6 +17,13 @@ from app.watcher import ToncenterClient, MockChainClient
 RECEIVER = '0:' + '2' * 64  # fabricated test address, never funded
 HOOK = 'fixture-webhook-secret-not-a-live-value-1234'
 ORIGIN = 'https://companion.example.org'
+
+
+def empty_capture(config, clock):
+    """M6D: testnet provisioning needs a complete audited capture; this one is an empty account."""
+    from app.boundary import capture_boundary
+    from app.watcher import MockChainClient
+    return capture_boundary(MockChainClient(), config.canonical_receiver, clock=clock)
 
 
 def config_for(tmp_path):
@@ -56,7 +62,7 @@ def test_live_composition_confirm_matching_restart_and_mode_isolation(tmp_path):
     clock=ManualClock(datetime(2026,11,23,8,tzinfo=timezone.utc))
     chain, telegram=MockChainClient(), MockTelegramTransport()
     with OrderEngine(config.database_path, clock=clock) as engine:
-        provision_testnet(engine, config, Checkpoint(None,None))
+        provision_testnet(engine, config, empty_capture(config, clock))  # M6D: audited empty_account boundary
     with live_client(config, clock, chain, telegram) as (client,rt):
         token=pair(client,rt)
         assert client.get('/health').json()['mode']=='testnet-demo'

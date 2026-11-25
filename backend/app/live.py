@@ -4,6 +4,11 @@ Run `python -m app.live --help`. Credentials are supplied as protected files,
 never command-line values or discovered environment variables. Default ASGI app
 and offline fallback remain credential-free. This module does not sign or send
 wallet transfers, create tunnels or install tools. Webhook registration is a separate explicitly authorized command.
+
+Provisioning is two-phase (docs/39 §3.3): ``provision-plan`` is read-only, creates no
+file and prints the disclosure and the exact ``--confirm-boundary <head_lt>:<plan_digest>``
+value; ``provision --confirm-boundary ...`` recaptures, refuses any difference and
+publishes a new database atomically (``app.provision.provision_testnet_database``).
 """
 import argparse
 import json
@@ -12,7 +17,6 @@ import re
 import sys
 
 from .config import AppConfig, TESTNET_DEMO
-from .contracts import Checkpoint
 from .readiness import check_database_alignment, readiness_report
 
 
@@ -57,25 +61,34 @@ def secret_file(path, label):
             os.close(descriptor)
 
 
-def capture_checkpoint(client, receiver):
-    """Capture only a verified account head; an empty response is an explicit empty boundary."""
-    from .watcher import row_identity, inspect_history_window
-    from .payments import canonical_address
-    rows = client.fetch_page(receiver, limit=1)
-    if not isinstance(rows, list) or len(rows) > 1:
-        raise ValueError("Testnet head response is invalid; no checkpoint was provisioned")
-    if not rows:
-        return Checkpoint(None, None)
-    try:
-        row = rows[0]
-        if canonical_address(row.get('account')) != receiver:
-            raise ValueError()
-        if inspect_history_window(rows, receiver):
-            raise ValueError()
-        tx_hash, tx_lt = row_identity(row)
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError("Testnet head identity is invalid; no checkpoint was provisioned") from None
-    return Checkpoint(tx_hash, tx_lt)
+def format_plan(capture):
+    """Operator-facing plan text: observed facts and the exact acknowledgement value.
+
+    Prints identities, counts and per-row observed categories only; never raw
+    evidence JSON, credentials or customer data.
+    """
+    d = capture.disclosure
+    lines = ['TESTNET PROVISIONING PLAN (read-only; no database was created)',
+             f'receiver: {capture.receiver}',
+             f'boundary kind: {capture.kind}']
+    if capture.head is None:
+        lines.append('head: none (empty account; no pre-Till history)')
+    else:
+        lines.append(f'head LT: {capture.head[1]}')
+        lines.append(f'head hash: {capture.head[0]}')
+    lines.append(f'pre-Till rows retained and excluded: {d["row_count"]} (complete chain to the zero predecessor)')
+    for name, value in d['categories'].items():
+        if value:
+            lines.append(f'  observed {name}: {value}')
+    lines.append(f'observed positive incoming credit: {d["positive_credit_rows"]} row(s), '
+                 f'{d["positive_credit_nano"]} nano (disclosed only; never a payment, allocation or sale)')
+    for row in d['rows']:
+        credit = row['incoming_credit_nano'] if row['incoming_credit_nano'] is not None else 'not reported'
+        lines.append(f'  LT {row["tx_lt"]}: credit {credit}; {", ".join(row["categories"]) or "-"}')
+    lines.append(f'plan digest: {capture.plan_digest}')
+    lines.append('All rows above are excluded from Till forever: no payment, disposition or allocation.')
+    lines.append(f'To provision exactly this boundary: --confirm-boundary {capture.confirmation}')
+    return '\n'.join(lines)
 
 
 def webhook_admin(config, token, *, secret=None):
@@ -109,12 +122,35 @@ def webhook_admin(config, token, *, secret=None):
             'scope': 'Webhook configuration only; no customer or credential details returned'}
 
 
+def _provision_command(args, config, chain):
+    from datetime import datetime, timezone
+    from .boundary import CaptureRefused
+    from .provision import plan_testnet, provision_testnet_database
+    clock = lambda: datetime.now(timezone.utc)  # noqa: E731
+    try:
+        if args.command == 'provision-plan':
+            print(format_plan(plan_testnet(config, chain, clock=clock)))
+            return 0
+        Path(config.database_path).parent.mkdir(parents=True, exist_ok=True)
+        summary = provision_testnet_database(config, chain, args.confirm_boundary, clock=clock)
+    except CaptureRefused as exc:
+        # Stable reason code and safe text only (no provider body, credential or path).
+        print(f'BLOCKED ({exc.reason_code}): {exc} No database was provisioned; no checkpoint was set or reset.',
+              file=sys.stderr)
+        return 2
+    print(f'Testnet receiver provisioned: {summary["summary"]}; boundary {summary["kind"]}, '
+          f'digest {summary["boundary_digest"]}. Keep this database permanently; run pair next.')
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('diagnose', 'provision', 'pair', 'revoke', 'serve', 'set-webhook', 'webhook-info'))
+    parser.add_argument('command', choices=('diagnose', 'provision-plan', 'provision', 'pair', 'revoke', 'serve',
+                                            'set-webhook', 'webhook-info'))
     parser.add_argument('--config', required=True, help='Public settings JSON; no secrets')
     parser.add_argument('--authorize-live-services', action='store_true', help='Operator approval for testnet reads and Telegram delivery')
     parser.add_argument('--authorize-webhook-write', action='store_true')
+    parser.add_argument('--confirm-boundary', help='provision: <head_lt>:<plan_digest> exactly as printed by provision-plan')
     parser.add_argument('--telegram-token-file')
     parser.add_argument('--webhook-secret-file')
     parser.add_argument('--toncenter-key-file')
@@ -127,8 +163,13 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args(argv)
     # Gate before reading any file, including public config. Diagnose has no I/O beyond that file.
-    if args.command in ('serve', 'provision', 'set-webhook', 'webhook-info') and not args.authorize_live_services:
+    if args.command in ('serve', 'provision-plan', 'provision', 'set-webhook', 'webhook-info') \
+            and not args.authorize_live_services:
         print('BLOCKED: obtain operator approval, then pass --authorize-live-services. No files or services accessed.', file=sys.stderr)
+        return 2
+    if args.command == 'provision' and not args.confirm_boundary:
+        print('BLOCKED: provision requires --confirm-boundary <head_lt>:<plan_digest> from a reviewed '
+              'provision-plan; no files or services accessed.', file=sys.stderr)
         return 2
     if args.command == 'set-webhook' and not args.authorize_webhook_write:
         print('BLOCKED: webhook registration requires separate --authorize-webhook-write approval; no files accessed.', file=sys.stderr)
@@ -171,19 +212,17 @@ def main(argv=None):
                 check_database_alignment(config, engine)
         else:
             # Check provisioning state before contacting a service or reading credentials.
-            if Path(config.database_path).exists():
+            from .provision import existing_paths
+            if existing_paths(Path(config.database_path)):
                 raise ValueError('Provisioning requires a new database path; preserve existing databases and checkpoints')
+            if args.command == 'provision':
+                from .boundary import parse_confirmation
+                parse_confirmation(args.confirm_boundary)
         from .watcher import ToncenterClient
         key = secret_file(args.toncenter_key_file, 'Toncenter key') if args.toncenter_key_file else None
         chain = ToncenterClient(api_key=key)
-        if args.command == 'provision':
-            from .provision import provision_testnet
-            checkpoint = capture_checkpoint(chain, config.canonical_receiver)
-            Path(config.database_path).parent.mkdir(parents=True, exist_ok=True)
-            with OrderEngine(config.database_path) as engine:
-                provision_testnet(engine, config, checkpoint)
-            print('Testnet receiver and captured history boundary provisioned. Keep this database permanently; run pair next.')
-            return 0
+        if args.command in ('provision-plan', 'provision'):
+            return _provision_command(args, config, chain)
         from .telegram import TelegramHTTPTransport
         if not args.telegram_token_file or not args.webhook_secret_file:
             raise ValueError('Provide both Telegram bot token and webhook secret file arguments')

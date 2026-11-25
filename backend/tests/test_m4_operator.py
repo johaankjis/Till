@@ -4,7 +4,9 @@ from unittest.mock import patch
 import pytest
 from app.config import AppConfig
 from app.contracts import Checkpoint
-from app.live import main, secret_file, capture_checkpoint
+from app.live import main, secret_file
+from app.boundary import CaptureRefused, capture_boundary
+from datetime import datetime, timezone
 from app.orders import OrderEngine
 from app.provision import provision_testnet
 from app.watcher import MockChainClient, ToncenterClient
@@ -59,20 +61,26 @@ def test_secret_file_rejects_world_readable_symlinks_and_fifo(tmp_path):
 
 
 def test_initial_head_capture_and_provision_never_reset_checkpoint(tmp_path):
+    # M6D adaptation: the single-row capture_checkpoint was replaced by the complete,
+    # audited capture (docs/39 §3); provisioning still never resets a checkpoint.
     config=AppConfig.from_env(mapping(tmp_path))
     chain=MockChainClient()
-    assert capture_checkpoint(chain,ACCOUNT)==Checkpoint(None,None)
+    clock=lambda:datetime(2026,11,25,tzinfo=timezone.utc)
+    empty=capture_boundary(chain,ACCOUNT,clock=clock)
+    assert empty.checkpoint==Checkpoint(None,None) and empty.kind=='empty_account'
     row=chain.append_payment(ACCOUNT,100,'generic-history',chain_time=1795420800)
-    checkpoint=capture_checkpoint(chain,ACCOUNT)
-    assert checkpoint.tx_lt==row['lt']
+    capture=capture_boundary(chain,ACCOUNT,clock=clock)
+    assert capture.checkpoint.tx_lt==row['lt'] and capture.kind=='captured_head'
     with OrderEngine(config.database_path) as engine:
-        provision_testnet(engine,config,checkpoint)
+        provision_testnet(engine,config,capture)
         with pytest.raises(ValueError,match='already provisioned'):
+            provision_testnet(engine,config,empty)
+        with pytest.raises(ValueError,match='complete audited boundary capture'):
             provision_testnet(engine,config,Checkpoint(None,None))
-        assert engine.get_checkpoint(1)==checkpoint
+        assert engine.get_checkpoint(1)==capture.checkpoint
         assert engine.list_payments(1)==[]  # historical boundary is not a payment allocation
     with patch.object(chain,'fetch_page',return_value=[dict(row,account='0:'+'4'*64)]):
-        with pytest.raises(ValueError,match='identity'):capture_checkpoint(chain,ACCOUNT)
+        with pytest.raises(CaptureRefused,match='account'):capture_boundary(chain,ACCOUNT,clock=clock)
 
 
 def test_existing_database_provision_refused_before_service_or_secret_access(tmp_path):

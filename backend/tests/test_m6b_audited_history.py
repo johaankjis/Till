@@ -1082,12 +1082,18 @@ class TestMigration:
         before = dump(target)
         eng = make_engine(target, migrate=True)
         try:
-            assert user_version(target) == 2
+            assert user_version(target) == db.SCHEMA_VERSION == 3
             assert dump(target) == before  # payments, orders, receiver and checkpoint unchanged
             [boundary] = raw(eng, "SELECT origin, from_schema_version, payment_count, ledger_digest, "
                                   "checkpoints_json FROM legacy_audit_boundary")
             count_, digest, checkpoints = db._ledger_digest(eng._conn)
             assert boundary == ("migrated_v1", 1, count_, digest, json.dumps(checkpoints, separators=(",", ":")))
+            # M6D: v1 -> v3 records the v2 journal boundary unchanged (to_schema_version = 2) and
+            # discloses every existing checkpoint as legacy_unattested_boundary, never a fabricated
+            # provisioning boundary.
+            assert raw(eng, "SELECT to_schema_version FROM legacy_audit_boundary") == [(2,)]
+            assert count(eng, "provisioning_boundary") == 0 and count(eng, "pre_boundary_evidence") == 0
+            assert count(eng, "legacy_unattested_boundary") == (0 if populate == "empty" else 1)
             for table in ("history_evidence", "history_assessments", "history_batches",
                           "history_dispositions", "history_window_observations"):
                 assert count(eng, table) == 0, table  # nothing fabricated for legacy history
@@ -1100,7 +1106,7 @@ class TestMigration:
             eng.close()
         with pytest.raises(db.SchemaError):
             v1_binary_open(target)  # older binaries refuse the upgraded schema
-        reopened = make_engine(target)  # verified v2 reopen needs no migration flag
+        reopened = make_engine(target)  # verified v3 reopen needs no migration flag (M6D)
         reopened.close()
         assert dump(target) == before
 
@@ -1133,7 +1139,7 @@ class TestMigration:
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'history_evidence'").fetchone()
         conn.close()
         make_engine(target, migrate=True).close()
-        assert user_version(target) == 2 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
 
     def test_hard_crash_mid_migration_then_reopen(self, tmp_path):
         target = tmp_path / "crash.db"
@@ -1150,7 +1156,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         assert proc.returncode == 23, proc.stderr.decode()[-2000:]
         assert user_version(target) == 1 and dump(target) == before
         make_engine(target, migrate=True).close()
-        assert user_version(target) == 2 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
 
     def test_backup_restore_round_trip(self, tmp_path):
         target = tmp_path / "live.db"
@@ -1162,7 +1168,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         src.close()
         dst.close()
         make_engine(target, migrate=True).close()
-        assert user_version(target) == 2
+        assert user_version(target) == db.SCHEMA_VERSION == 3
         # Rollback = restore the whole consistent backup (never drop audit tables).
         target.unlink()
         for suffix in ("-wal", "-shm"):
@@ -1190,7 +1196,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
             elif damage == "extra_table":
                 conn.execute("CREATE TABLE history_overrides (x)")
             else:
-                conn.execute("PRAGMA user_version = 3")
+                conn.execute("PRAGMA user_version = 4")  # M6D: 3 is now current; 4 is the future version
             conn.close()
         with pytest.raises(db.SchemaError):
             make_engine(target, migrate=damage == "foreign_v1")  # even an explicit migration refuses
@@ -1212,7 +1218,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         done = subprocess.run([sys.executable, "-m", "app.cli", "migrate", "--backup-verified", "--database",
                                str(target)], cwd=BACKEND, capture_output=True, timeout=60, env=env)
         assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert user_version(target) == 2 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
         assert b"no evidence was backfilled" in done.stdout
 
     def test_legacy_boundary_starts_journal_after_declared_checkpoint(self, tmp_path):

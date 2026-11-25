@@ -51,6 +51,13 @@ class FakeMonotonic:
         self.value += seconds
 
 
+def empty_capture(config, clock):
+    """M6D: testnet provisioning needs a complete audited capture; this one is an empty account."""
+    from app.boundary import capture_boundary
+    from app.watcher import MockChainClient
+    return capture_boundary(MockChainClient(), config.canonical_receiver, clock=clock)
+
+
 def receive(ws, kind, limit=12):
     for _ in range(limit):
         frame = ws.receive_json()
@@ -267,7 +274,7 @@ def test_unsupported_record_blocks_restart_and_recovers_from_same_checkpoint_exa
     clock = ManualClock(START)
     chain, telegram = MockChainClient(), MockTelegramTransport()
     with OrderEngine(config.database_path, clock=clock) as engine:
-        provision_testnet(engine, config, Checkpoint(None, None))
+        provision_testnet(engine, config, empty_capture(config, clock))  # M6D: audited empty_account boundary
     caplog.set_level(logging.WARNING, logger="till.runtime")
     with live_client(config, clock, chain, telegram) as (client, rt):
         code = onboard_and_order(client, rt, clock)
@@ -317,7 +324,7 @@ def test_permanently_unsupported_record_stays_blocked_under_capped_retries(tmp_p
     clock = ManualClock(START)
     chain, telegram = MockChainClient(), MockTelegramTransport()
     with OrderEngine(config.database_path, clock=clock) as engine:
-        provision_testnet(engine, config, Checkpoint(None, None))
+        provision_testnet(engine, config, empty_capture(config, clock))  # M6D: audited empty_account boundary
     with live_client(config, clock, chain, telegram) as (client, rt):
         code = onboard_and_order(client, rt, clock)
         boundary = rt.engine.get_checkpoint(1)

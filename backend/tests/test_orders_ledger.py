@@ -170,8 +170,14 @@ class CheckpointTests(EngineCase):
         for bad in [Checkpoint("h", None), Checkpoint(None, "1"), Checkpoint("h", "x"), ("h", "1")]:
             with self.assertRaises(DomainError):
                 self.engine.initialize_checkpoint(2, bad)
-        self.engine.initialize_checkpoint(2, Checkpoint("head", "500"))
-        self.assertEqual(self.engine.get_checkpoint(2), Checkpoint("head", "500"))
+        # M6D: a non-empty initial checkpoint exists only through audited provisioning with
+        # complete pre-boundary evidence; the evidence-free engine API refuses it.
+        with self.assertRaises(DomainError):
+            self.engine.initialize_checkpoint(2, Checkpoint("head", "500"))
+        self.assertIsNone(self.engine.get_checkpoint(2))
+        self.engine.initialize_checkpoint(2, Checkpoint(None, None))
+        self.assertEqual(self.engine.get_checkpoint(2), Checkpoint(None, None))
+        self.assertEqual(self.engine.boundary_summary(2)["kind"], "simulation_empty")
         with self.assertRaises(DomainError):
             self.engine.initialize_checkpoint(99, Checkpoint(None, None))
 

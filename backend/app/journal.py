@@ -20,7 +20,8 @@ from .contracts import Checkpoint, DomainError
 from .history import (ASSESSOR_VERSION, ADAPTER_VERSION, ENCODING_VERSION, MAX_BATCH_BYTES,
                       PAYMENT_RECORDED, PROJECTION_VERSION, Evidence, EvidenceError, HistorySource,
                       HistoryWindow, ProfileRegistry, RowAssessment, assess_row, build_evidence,
-                      canonical_text, contradictions, digest_of, strict_json_loads, window_problems)
+                      canonical_text, contradictions, digest_of, projection, strict_json_loads,
+                      window_problems)
 
 MAX_WINDOW_ROWS = 10_000
 MAX_MANIFEST_ENTRIES = 500
@@ -251,6 +252,40 @@ def _evidence_variants(conn: Any, receiver: str, identity: tuple[str, str]) -> l
         (receiver, identity[0], identity[1])).fetchall()
 
 
+def is_pre_boundary(conn: Any, receiver: str, identity: tuple[str, str] | None) -> bool:
+    """True when ``identity`` lies at/before the receiver's provisioning boundary head
+    or matches any retained pre-boundary identity (M6D; the same rule the v3 SQL
+    triggers enforce, with length-then-lexicographic decimal LT comparison)."""
+    if identity is None:
+        return False
+    tx_hash, tx_lt = identity
+    return conn.execute(
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM provisioning_boundary b WHERE b.network = 'testnet' "
+        "AND b.receiving_account = :r AND b.head_tx_lt IS NOT NULL AND (length(:lt) < length(b.head_tx_lt) "
+        "OR (length(:lt) = length(b.head_tx_lt) AND :lt <= b.head_tx_lt))) "
+        "OR EXISTS (SELECT 1 FROM pre_boundary_evidence e WHERE e.receiving_account = :r "
+        "AND (e.tx_hash = lower(:h) OR e.tx_lt = :lt))",
+        {"r": receiver, "lt": tx_lt, "h": tx_hash}).fetchone() is not None
+
+
+def _pre_boundary_anchor_conflicts(conn: Any, receiver: str, anchor: Evidence) -> list[tuple[str, str]]:
+    """Compare a refetched boundary-head anchor with its retained pre-boundary evidence."""
+    label = f"checkpoint lt {anchor.identity[1]} hash {anchor.identity[0]}"
+    rows = conn.execute("SELECT tx_hash, tx_lt, raw_json FROM pre_boundary_evidence WHERE receiving_account = ? "
+                        "AND (tx_hash = ? OR tx_lt = ?)", (receiver,) + anchor.identity).fetchall()
+    conflicts = []
+    for row in rows:
+        if (row["tx_hash"], row["tx_lt"]) != anchor.identity:
+            conflicts.append(("anchor_conflict", f"{label} collides with pre-boundary evidence"))
+            continue
+        stored = canonical_text(projection(strict_json_loads(row["raw_json"])))
+        paths = contradictions(_projection(stored), _projection(anchor.projection_text))
+        if paths:
+            conflicts.append(("anchor_conflict",
+                              f"{label} contradicts retained pre-boundary evidence at {','.join(paths)}"))
+    return conflicts
+
+
 def find_conflicts(conn: Any, receiver: str, prepared: Prepared) -> list[tuple[str, str]]:
     conflicts: list[tuple[str, str]] = []
     for item in prepared.rows:
@@ -259,6 +294,10 @@ def find_conflicts(conn: Any, receiver: str, prepared: Prepared) -> list[tuple[s
             continue
         tx_hash, tx_lt = evidence.identity
         label = f"lt {tx_lt} hash {tx_hash}"
+        if is_pre_boundary(conn, receiver, evidence.identity):
+            conflicts.append(("pre_boundary_identity",
+                              f"{label} is pre-boundary history; it can never be disposed or credited"))
+            continue
         if conn.execute("SELECT 1 FROM history_dispositions WHERE network = 'testnet' AND receiving_account = ? "
                         "AND (tx_hash = ? OR tx_lt = ?)", (receiver, tx_hash, tx_lt)).fetchone():
             conflicts.append(("identity_already_disposed", f"{label} already has a committed disposition"))
@@ -285,6 +324,8 @@ def find_conflicts(conn: Any, receiver: str, prepared: Prepared) -> list[tuple[s
                 conflicts.append(("evidence_fact_conflict",
                                   f"{label} contradicts retained evidence {variant['id']} at {','.join(paths)}"))
     anchor = prepared.anchor
+    if anchor is not None and anchor.identity is not None and anchor.projection_text is not None:
+        conflicts.extend(_pre_boundary_anchor_conflicts(conn, receiver, anchor))
     if anchor is not None and anchor.identity is not None and anchor.projection_text is not None:
         mine = _projection(anchor.projection_text)
         label = f"checkpoint lt {anchor.identity[1]} hash {anchor.identity[0]}"
@@ -331,8 +372,10 @@ def audit_summary(conn: Any, sid: int) -> dict:
         "ORDER BY s.id DESC LIMIT 20", (sid,)).fetchall()
     observations = conn.execute("SELECT id, reason_code FROM history_window_observations WHERE seller_id = ? "
                                 "ORDER BY id DESC LIMIT 20", (sid,)).fetchall()
+    from .boundary import summary as boundary_summary
     return {
         "legacy_boundary": dict(boundary) if boundary is not None else None,
+        "provisioning_boundary": boundary_summary(conn, sid),
         "evidence": count("SELECT count(*) FROM history_evidence WHERE seller_id = ?", sid),
         "assessments_blocked": count("SELECT count(*) FROM history_assessments s JOIN history_evidence e "
                                      "ON e.id = s.evidence_id WHERE e.seller_id = ? AND verdict = 'blocked'", sid),

@@ -409,9 +409,12 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     async def readiness(request: Request):
         seller_for(request)
         rt = app.state.runtime
-        return readiness_report(config, telegram_configured=not config.simulation,
-                                deepgram_configured=verified_live_voice, parser_configured=verified_live_voice,
-                                verified_audio=verified_live_voice, watcher_status=rt.watcher_status)
+        report = readiness_report(config, telegram_configured=not config.simulation,
+                                  deepgram_configured=verified_live_voice, parser_configured=verified_live_voice,
+                                  verified_audio=verified_live_voice, watcher_status=rt.watcher_status)
+        # Authenticated only: redacted boundary summary (kind, head LT, counts, digests; no raw evidence).
+        report["provisioning_boundary"] = rt.engine.boundary_summary(1)
+        return report
 
     @app.post("/telegram/webhook")
     async def telegram_webhook(request: Request):

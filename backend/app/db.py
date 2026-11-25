@@ -15,26 +15,40 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+JOURNAL_SCHEMA_VERSION = 2   # the v2 audited-history journal layer (legacy_audit_boundary.to_schema_version)
 LEGACY_SCHEMA_VERSION = 1
+MIGRATABLE_VERSIONS = (LEGACY_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION)
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")  # unchanged version-1 base
-JOURNAL_SCHEMA_PATH = Path(__file__).with_name("schema_v2_journal.sql")
-SOURCE_VERSION = "till-backend m6b audited-history journal v2"
+JOURNAL_SCHEMA_PATH = Path(__file__).with_name("schema_v2_journal.sql")  # unchanged v2 journal
+BOUNDARY_SCHEMA_PATH = Path(__file__).with_name("schema_v3_boundary.sql")
+SOURCE_VERSION = "till-backend m6d provisioning-boundary v3"
 
-#: Immutable provenance rows written with the v2 journal and verified on open.
-SCHEMA_META = {
+#: Immutable provenance rows written with the v2 journal (unchanged; ``schema_version``
+#: here names the journal layer and can never be updated) ...
+JOURNAL_SCHEMA_META = {
     "schema_version": "2",
     "journal": "till-audited-history.v1",
     "encoding": "till-cjson.v1",
     "projection": "till-projection.v1",
 }
+#: ... plus the rows added by the v3 layer. Startup requires exactly this union.
+BOUNDARY_SCHEMA_META = {
+    "boundary_schema_version": "3",
+    "boundary": "till-provisioning-boundary.v1",
+    "provision_plan": "till-provision-plan.v1",
+    "disclosure": "till-pre-boundary-disclosure.v1",
+}
+SCHEMA_META = {**JOURNAL_SCHEMA_META, **BOUNDARY_SCHEMA_META}
 
-#: Objects whose absence means a damaged or foreign v2 database.
+#: Objects whose absence means a damaged or foreign database.
 _V1_TABLES = frozenset({"sellers", "customers", "seller_customers", "orders", "payments",
                         "watcher_checkpoints", "pairing_codes", "sessions"})
 _V2_TABLES = _V1_TABLES | {"till_schema_meta", "legacy_audit_boundary", "history_profile_approvals",
                            "history_evidence", "history_assessments", "history_window_observations",
                            "history_batches", "history_dispositions"}
+_V3_TABLES = _V2_TABLES | {"boundary_schema_origin", "legacy_unattested_boundary", "provisioning_boundary",
+                           "pre_boundary_evidence"}
 
 INT64_MAX = 2**63 - 1
 INT64_MIN = -(2**63)
@@ -52,9 +66,10 @@ class SchemaError(RuntimeError):
 def connect(database_path: str | Path, *, migrate_legacy: bool = False) -> sqlite3.Connection:
     """Open (and if new, initialise) the Till database.
 
-    A schema-version-1 database is migrated to v2 only with ``migrate_legacy=True``
-    (the explicit offline operator step, ``python -m app.cli migrate``, after an
-    operator-owned backup); otherwise it is refused unchanged.
+    A schema-version-1 or -2 database is migrated to v3 only with
+    ``migrate_legacy=True`` (the explicit offline operator step,
+    ``python -m app.cli migrate``, after an operator-owned backup); otherwise it
+    is refused unchanged.
 
     ``isolation_level=None`` disables implicit transactions: every write goes through
     explicit ``BEGIN IMMEDIATE`` in :class:`TransactionManager`.
@@ -125,7 +140,14 @@ def _ledger_digest(conn: sqlite3.Connection) -> tuple[int, str, list]:
 
 
 def _record_legacy_boundary(conn: sqlite3.Connection, from_version: int) -> None:
-    """Immutable declared boundary: the journal guarantee starts after it (docs/34 §7)."""
+    """Immutable declared journal boundary: the journal guarantee starts after it (docs/34 §7).
+
+    Unchanged M6B semantics: ``to_schema_version`` is the journal layer (2), as its
+    immutable v2 CHECK requires. A new v3 file records ``created_v2`` from version 0
+    (the journal was created together with the file, with no checkpoints yet); the
+    v3 layer and the real initial boundary are recorded separately
+    (``boundary_schema_origin`` / ``provisioning_boundary``), never by editing this row.
+    """
     import hashlib
     import json
     count, ledger, checkpoints = _ledger_digest(conn)
@@ -133,21 +155,61 @@ def _record_legacy_boundary(conn: sqlite3.Connection, from_version: int) -> None
     origin = "migrated_v1" if from_version == LEGACY_SCHEMA_VERSION else "created_v2"
     checkpoints_json = json.dumps(checkpoints, separators=(",", ":"))
     boundary = hashlib.sha256(json.dumps(
-        [origin, from_version, SCHEMA_VERSION, SOURCE_VERSION, now, checkpoints_json, count, ledger],
+        [origin, from_version, JOURNAL_SCHEMA_VERSION, SOURCE_VERSION, now, checkpoints_json, count, ledger],
         separators=(",", ":")).encode("utf-8")).hexdigest()
     conn.execute(
         "INSERT INTO legacy_audit_boundary (id, origin, from_schema_version, to_schema_version, "
         "source_version, migrated_at, checkpoints_json, payment_count, ledger_digest, boundary_digest) "
         "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (origin, from_version, SCHEMA_VERSION, SOURCE_VERSION, now, checkpoints_json, count, ledger, boundary))
+        (origin, from_version, JOURNAL_SCHEMA_VERSION, SOURCE_VERSION, now, checkpoints_json, count, ledger,
+         boundary))
 
 
 def _apply_journal(conn: sqlite3.Connection, from_version: int) -> None:
     for statement in _statements(JOURNAL_SCHEMA_PATH.read_text(encoding="utf-8")):
         conn.execute(statement)
-    for key, value in SCHEMA_META.items():
+    for key, value in JOURNAL_SCHEMA_META.items():
         conn.execute("INSERT INTO till_schema_meta (key, value) VALUES (?, ?)", (key, value))
     _record_legacy_boundary(conn, from_version)
+
+
+def _record_unattested(conn: sqlite3.Connection, from_version: int, now: str) -> int:
+    """Disclose each pre-v3 checkpoint as ``legacy_unattested_boundary`` (nothing fabricated)."""
+    from . import boundary
+    count, ledger, _ = _ledger_digest(conn)
+    legacy = conn.execute("SELECT boundary_digest FROM legacy_audit_boundary WHERE id = 1").fetchone()[0]
+    rows = conn.execute("SELECT c.seller_id, c.tx_hash, c.tx_lt, s.network, s.wallet_address "
+                        "FROM watcher_checkpoints c JOIN sellers s ON s.id = c.seller_id "
+                        "ORDER BY c.seller_id").fetchall()
+    for row in rows:
+        record = {"seller_id": row["seller_id"], "network": row["network"],
+                  "receiving_account": row["wallet_address"], "checkpoint_tx_hash": row["tx_hash"],
+                  "checkpoint_tx_lt": row["tx_lt"], "from_schema_version": from_version,
+                  "legacy_boundary_digest": legacy, "payment_count": count, "ledger_digest": ledger,
+                  "source_version": SOURCE_VERSION, "migrated_at": now,
+                  "disclosure": boundary.LEGACY_DISCLOSURE}
+        names = list(record) + ["unattested_digest"]
+        conn.execute(f"INSERT INTO legacy_unattested_boundary ({', '.join(names)}) "
+                     f"VALUES ({', '.join('?' * len(names))})",
+                     tuple(record.values()) + (boundary.unattested_digest(record),))
+    return len(rows)
+
+
+def _apply_boundary_layer(conn: sqlite3.Connection, from_version: int) -> None:
+    """Additive v3 layer: DDL, provenance, unattested disclosures and the origin record."""
+    from . import boundary
+    for statement in _statements(BOUNDARY_SCHEMA_PATH.read_text(encoding="utf-8")):
+        conn.execute(statement)
+    for key, value in BOUNDARY_SCHEMA_META.items():
+        conn.execute("INSERT INTO till_schema_meta (key, value) VALUES (?, ?)", (key, value))
+    now = datetime.now(timezone.utc).strftime(TIMESTAMP_FORMAT)
+    unattested = _record_unattested(conn, from_version, now) if from_version else 0
+    origin = {0: "created_v3", 1: "migrated_v1", 2: "migrated_v2"}[from_version]
+    record = {"origin": origin, "from_schema_version": from_version, "to_schema_version": SCHEMA_VERSION,
+              "source_version": SOURCE_VERSION, "migrated_at": now, "unattested_count": unattested}
+    conn.execute("INSERT INTO boundary_schema_origin (id, origin, from_schema_version, to_schema_version, "
+                 "source_version, migrated_at, unattested_count, origin_digest) VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+                 tuple(record.values()) + (boundary.origin_digest(record),))
 
 
 def _verify_v1(conn: sqlite3.Connection) -> None:
@@ -159,34 +221,54 @@ def _verify_v1(conn: sqlite3.Connection) -> None:
 
 
 def _verify_v2(conn: sqlite3.Connection) -> None:
+    """The exact M6B v2 schema (verified before a v2 -> v3 migration)."""
     tables, triggers = _expected_objects(SCHEMA_PATH, JOURNAL_SCHEMA_PATH)
     present_tables, present_triggers = _objects(conn, "table"), _objects(conn, "trigger")
-    if tables != present_tables or not triggers <= present_triggers:
-        raise SchemaError("schema version 2 objects are missing or unexpected; refusing to start")
+    if tables != present_tables or triggers != present_triggers:
+        raise SchemaError("schema version 2 objects are missing or unexpected; refusing to migrate")
+    meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM till_schema_meta")}
+    if meta != JOURNAL_SCHEMA_META:
+        raise SchemaError("schema version 2 provenance does not match; refusing to migrate")
+    if conn.execute("SELECT count(*) FROM legacy_audit_boundary").fetchone()[0] != 1:
+        raise SchemaError("legacy audit boundary missing; refusing to migrate")
+
+
+def _verify_v3(conn: sqlite3.Connection) -> None:
+    """Exact v3 objects/provenance plus recomputation of every boundary record."""
+    from . import boundary
+    tables, triggers = _expected_objects(SCHEMA_PATH, JOURNAL_SCHEMA_PATH, BOUNDARY_SCHEMA_PATH)
+    present_tables, present_triggers = _objects(conn, "table"), _objects(conn, "trigger")
+    if tables != present_tables or triggers != present_triggers:
+        raise SchemaError("schema version 3 objects are missing or unexpected; refusing to start")
     meta = {row[0]: row[1] for row in conn.execute("SELECT key, value FROM till_schema_meta")}
     if meta != SCHEMA_META:
         raise SchemaError("schema provenance does not match this release; refusing to start")
     if conn.execute("SELECT count(*) FROM legacy_audit_boundary").fetchone()[0] != 1:
         raise SchemaError("legacy audit boundary missing; refusing to start")
+    try:
+        boundary.verify_database(conn)
+    except boundary.BoundaryIntegrityError as exc:
+        raise SchemaError(f"provisioning boundary metadata does not verify ({exc}); refusing to start") from None
 
 
 def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) -> None:
-    """Create v2, migrate v1 -> v2 atomically, or verify v2. Anything else is refused.
+    """Create v3, migrate v1/v2 -> v3 atomically, or verify v3. Anything else is refused.
 
-    The whole upgrade (base tables for a new file, journal tables/triggers,
-    provenance, legacy boundary and ``user_version``) runs in one
+    The whole upgrade (base tables for a new file, journal tables/triggers, v3
+    boundary tables/triggers, provenance, legacy journal boundary, unattested
+    checkpoint disclosures, the v3 origin record and ``user_version``) runs in one
     ``BEGIN IMMEDIATE`` transaction: an interruption leaves the previous valid
-    schema. Older binaries refuse ``user_version = 2``; rollback means
-    restoring a whole consistent backup, never dropping audit tables.
+    schema. Older binaries refuse ``user_version = 3``; rollback means restoring a
+    whole consistent backup, never dropping audit or boundary tables.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
-        _verify_v2(conn)
+        _verify_v3(conn)
         return
-    if version not in (0, LEGACY_SCHEMA_VERSION):
+    if version not in (0,) + MIGRATABLE_VERSIONS:
         raise SchemaError(f"unsupported schema version {version}")
-    if version == LEGACY_SCHEMA_VERSION and migrate_legacy is not True:
-        raise SchemaError("schema version 1 database requires the offline v1->v2 audited-history migration: "
+    if version in MIGRATABLE_VERSIONS and migrate_legacy is not True:
+        raise SchemaError(f"schema version {version} database requires the offline audited migration to v3: "
                           "stop Till, back up the whole database, then run "
                           "'python -m app.cli migrate --backup-verified'")
     conn.execute("BEGIN IMMEDIATE")
@@ -201,11 +283,18 @@ def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) ->
             for statement in _statements(SCHEMA_PATH.read_text(encoding="utf-8")):
                 conn.execute(statement)
             _apply_journal(conn, 0)
+            _apply_boundary_layer(conn, 0)
         elif version == LEGACY_SCHEMA_VERSION:
             if migrate_legacy is not True:
                 raise SchemaError("schema version 1 database requires the explicit offline migration")
             _verify_v1(conn)
             _apply_journal(conn, LEGACY_SCHEMA_VERSION)
+            _apply_boundary_layer(conn, LEGACY_SCHEMA_VERSION)
+        elif version == JOURNAL_SCHEMA_VERSION:
+            if migrate_legacy is not True:
+                raise SchemaError("schema version 2 database requires the explicit offline migration")
+            _verify_v2(conn)
+            _apply_boundary_layer(conn, JOURNAL_SCHEMA_VERSION)
         elif version != SCHEMA_VERSION:
             raise SchemaError(f"unsupported schema version {version}")
         if version != SCHEMA_VERSION:
@@ -215,7 +304,7 @@ def _ensure_schema(conn: sqlite3.Connection, *, migrate_legacy: bool = False) ->
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    _verify_v2(conn)
+    _verify_v3(conn)
 
 
 class TransactionManager:

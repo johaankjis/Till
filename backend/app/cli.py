@@ -31,11 +31,14 @@ def main():
 
 
 def migrate(database, backup_verified):
-    """Offline additive schema v1 -> v2 (audited history journal; docs/34 §7).
+    """Offline additive schema v1/v2 -> v3 (audited history journal, docs/34 §7, and the
+    provisioning-boundary layer, docs/39 §3.2).
 
-    Atomic: an interruption leaves the valid v1 schema. Existing payments, orders,
-    receiver and checkpoint are preserved and an immutable legacy audit boundary is
-    recorded. No historical evidence is fabricated. Rollback = restore the backup.
+    Atomic: an interruption leaves the valid previous schema. Existing payments, orders,
+    receiver and checkpoint are preserved; a v1 source also gets the immutable legacy
+    journal boundary. Every existing checkpoint is disclosed as an immutable
+    ``legacy_unattested_boundary``; no provisioning boundary and no historical evidence
+    is fabricated. Rollback = restore the backup.
     """
     if not backup_verified:
         raise SystemExit("Refusing to migrate: stop Till, back up the whole database (and verify the "
@@ -46,8 +49,11 @@ def migrate(database, backup_verified):
         with engine.transaction() as conn:
             row = conn.execute("SELECT origin, migrated_at, payment_count, ledger_digest "
                                "FROM legacy_audit_boundary").fetchone()
-    print(f"Schema v2 ready ({row['origin']} at {row['migrated_at']}); {row['payment_count']} existing "
-          f"payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
+            layer = conn.execute("SELECT origin, unattested_count FROM boundary_schema_origin").fetchone()
+    print(f"Schema v3 ready (journal {row['origin']} at {row['migrated_at']}; boundary layer {layer['origin']}); "
+          f"{row['payment_count']} existing payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
+    print(f"{layer['unattested_count']} existing checkpoint(s) disclosed as legacy_unattested_boundary; "
+          "no provisioning boundary was fabricated.")
     print("Audited history coverage starts after the existing checkpoint; no evidence was backfilled.")
 
 
