@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 
+from . import db
 from .auth import Auth
 from .orders import OrderEngine
 from .provision import provision_mock
@@ -31,8 +32,9 @@ def main():
 
 
 def migrate(database, backup_verified):
-    """Offline additive schema v1/v2 -> v3 (audited history journal, docs/34 §7, and the
-    provisioning-boundary layer, docs/39 §3.2).
+    """Offline additive schema v1/v2/v3 -> v4 (audited history journal, docs/34 §7, the
+    provisioning-boundary layer, docs/39 §3.2, and the M6D-R2 chain-time reconciliation
+    layer, docs/42 §6).
 
     Atomic: an interruption leaves the valid previous schema. Existing payments, orders,
     receiver and checkpoint are preserved; a v1 source also gets the immutable legacy
@@ -50,7 +52,9 @@ def migrate(database, backup_verified):
             row = conn.execute("SELECT origin, migrated_at, payment_count, ledger_digest "
                                "FROM legacy_audit_boundary").fetchone()
             layer = conn.execute("SELECT origin, unattested_count FROM boundary_schema_origin").fetchone()
-    print(f"Schema v3 ready (journal {row['origin']} at {row['migrated_at']}; boundary layer {layer['origin']}); "
+            reconciliation = conn.execute("SELECT origin FROM reconciliation_schema_origin").fetchone()
+    print(f"Schema v{db.SCHEMA_VERSION} ready (journal {row['origin']} at {row['migrated_at']}; "
+          f"boundary layer {layer['origin']}; reconciliation layer {reconciliation['origin']}); "
           f"{row['payment_count']} existing payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
     print(f"{layer['unattested_count']} existing checkpoint(s) disclosed as legacy_unattested_boundary; "
           "no provisioning boundary was fabricated.")

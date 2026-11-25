@@ -28,6 +28,12 @@ Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-re
   sends or edits a message, and a successful account check does not establish
   delivery acceptance; sending/editing requires separate explicit
   authorization.
+* Milestone 6D-R2 (docs/42 §7): when the engine attaches a
+  ``delayed_confirmation`` (an on-chain payment sent before expiry but confirmed
+  after it), the SAME order message is edited to say so calmly: confirmed late
+  because the network confirmation was delayed, and paid on chain at the exact UTC
+  chain time before the order expired. It always follows an earlier EXPIRED edit
+  through the ordinary ``telegram_sync_pending`` flow; no new message type or path.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ from app import payments
 from app.contracts import DomainError
 
 _START = re.compile(r"s_([0-9]{1,10})")
+_CANONICAL_TS = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z")
 _SAFE_TEXT = re.compile(r"https?://\S+")
 ACTIVE_STATUSES = ("pending", "underpaid")
 TERMINAL_STATUSES = ("paid", "expired", "cancelled")
@@ -265,7 +272,8 @@ class BotAdapter:
             engine.fail_notification(code, "order has no telegram chat identity")
             return
         text, reply_markup = self._compose(
-            status, seller_name, code, order.get("customer"), amount, received, remaining
+            status, seller_name, code, order.get("customer"), amount, received, remaining,
+            delayed=order.get("delayed_confirmation"),
         )
         try:
             if message_id is None:
@@ -281,9 +289,19 @@ class BotAdapter:
             return
         engine.ack_notification(code, chat_id, sent_id, status, str(received))
 
+    @staticmethod
+    def _chain_time_text(delayed: object) -> str | None:
+        """``YYYY-MM-DD HH:MM:SS UTC`` for a delayed confirmation, or None if absent/invalid."""
+        if not isinstance(delayed, dict):
+            return None
+        value = delayed.get("chain_time")
+        match = _CANONICAL_TS.fullmatch(value) if isinstance(value, str) else None
+        return f"{match.group(1)} {match.group(2)} UTC" if match else None
+
     def _compose(self, status: str, seller_name: str, code: str, customer: object,
-                 amount: int, received: int, remaining: int) -> tuple[str, dict | None]:
+                 amount: int, received: int, remaining: int, *, delayed: object = None) -> tuple[str, dict | None]:
         """Render the request text and keyboard for the CURRENT order state."""
+        chain_time = self._chain_time_text(delayed)
         pay_url = f"{self._base}/pay/{code}"
         who = f"@{customer}" if isinstance(customer, str) and customer else "customer"
         amount_gram = payments.format_gram(amount)
@@ -301,10 +319,17 @@ class BotAdapter:
             markup = {"inline_keyboard": [[{"text": f"Pay {remaining_gram} GRAM", "url": pay_url}]]}
         elif status == "paid":
             overpaid = f"\nReceived {received_gram} GRAM" if received > amount else ""
-            text = f"PAID · {amount_gram} GRAM to {seller_name}{overpaid}\n{code} · {who}"
+            late = ""
+            if chain_time is not None:
+                late = (f"\nConfirmed late: the network confirmation was delayed. "
+                        f"Paid on chain at {chain_time}, before the order expired.")
+            text = f"PAID · {amount_gram} GRAM to {seller_name}{overpaid}{late}\n{code} · {who}"
             markup = None
         elif status == "expired":
             partial = f"\nReceived {received_gram} GRAM (kept for review)" if received > 0 else ""
+            if chain_time is not None and received > 0:
+                partial += (f"\nA payment sent on chain at {chain_time}, before the order expired, was "
+                            f"confirmed late because the network confirmation was delayed.")
             text = f"EXPIRED · {amount_gram} GRAM order for {seller_name}{partial}\n{code} · {who}"
             markup = None
         elif status == "cancelled":

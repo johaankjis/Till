@@ -1082,7 +1082,7 @@ class TestMigration:
         before = dump(target)
         eng = make_engine(target, migrate=True)
         try:
-            assert user_version(target) == db.SCHEMA_VERSION == 3
+            assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: v4 is current
             assert dump(target) == before  # payments, orders, receiver and checkpoint unchanged
             [boundary] = raw(eng, "SELECT origin, from_schema_version, payment_count, ledger_digest, "
                                   "checkpoints_json FROM legacy_audit_boundary")
@@ -1139,7 +1139,7 @@ class TestMigration:
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'history_evidence'").fetchone()
         conn.close()
         make_engine(target, migrate=True).close()
-        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: v4 is current and dump(target) == before
 
     def test_hard_crash_mid_migration_then_reopen(self, tmp_path):
         target = tmp_path / "crash.db"
@@ -1156,7 +1156,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         assert proc.returncode == 23, proc.stderr.decode()[-2000:]
         assert user_version(target) == 1 and dump(target) == before
         make_engine(target, migrate=True).close()
-        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: v4 is current and dump(target) == before
 
     def test_backup_restore_round_trip(self, tmp_path):
         target = tmp_path / "live.db"
@@ -1168,7 +1168,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         src.close()
         dst.close()
         make_engine(target, migrate=True).close()
-        assert user_version(target) == db.SCHEMA_VERSION == 3
+        assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: v4 is current
         # Rollback = restore the whole consistent backup (never drop audit tables).
         target.unlink()
         for suffix in ("-wal", "-shm"):
@@ -1196,7 +1196,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
             elif damage == "extra_table":
                 conn.execute("CREATE TABLE history_overrides (x)")
             else:
-                conn.execute("PRAGMA user_version = 4")  # M6D: 3 is now current; 4 is the future version
+                conn.execute("PRAGMA user_version = 5")  # M6D-R2: 4 is now current; 5 is the future version
             conn.close()
         with pytest.raises(db.SchemaError):
             make_engine(target, migrate=damage == "foreign_v1")  # even an explicit migration refuses
@@ -1218,7 +1218,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         done = subprocess.run([sys.executable, "-m", "app.cli", "migrate", "--backup-verified", "--database",
                                str(target)], cwd=BACKEND, capture_output=True, timeout=60, env=env)
         assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert user_version(target) == db.SCHEMA_VERSION == 3 and dump(target) == before
+        assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: v4 is current and dump(target) == before
         assert b"no evidence was backfilled" in done.stdout
 
     def test_legacy_boundary_starts_journal_after_declared_checkpoint(self, tmp_path):

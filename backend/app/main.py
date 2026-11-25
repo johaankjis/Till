@@ -66,8 +66,11 @@ class Runtime:
             self.auth = Auth(self.engine)
             self.chain = (PersistentMockChain(str(database) + ".mock-chain.json", self.engine.get_seller(1)["wallet_address"])
                           if config.simulation else chain_client)
+            # M6D-R2 (docs/42 §3): a live watcher always verifies the account head; the mock
+            # chain offers it too, so both modes compare listing and account heads.
             self.watcher = Watcher(self.engine, self.chain, clock=self.engine.now,
-                                   max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic)
+                                   max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic,
+                                   verify_account_head=True if not config.simulation else None)
             self.transport = (PersistentMockTelegram(str(database) + ".mock-telegram.json")
                               if config.simulation else telegram_transport)
             self.bot = BotAdapter(self.transport, public_base_url)
@@ -82,6 +85,7 @@ class Runtime:
         self.next_delay = self.policy.base
         self.verified_live_voice = False
         self._last_poll_ok = None  # None until the first poll completes
+        self._last_poll_status = None  # watcher summary status of the last completed poll
         self._last_success_at = None
         self.last_poll_error = None
         self.fault = None  # latched: storage/integrity/unknown runtime failure
@@ -116,6 +120,18 @@ class Runtime:
             return "error"  # no verified success recently enough
         return "healthy"
 
+    @property
+    def watcher_detail_status(self):
+        """Operator-facing status (readiness): ``watcher_status`` plus the transient
+        ``provider_lagging`` (docs/42 §3). The WebSocket snapshot keeps the three wire
+        statuses, so a lagging provider appears there as ``error`` (non-healthy)."""
+        status = self.watcher_status
+        if status == "error" and self.fault is None and not self.stopping and self._last_poll_ok is False \
+                and self._last_poll_status == "provider_lagging" \
+                and not (self.supervisor is not None and self.supervisor.done()):
+            return "provider_lagging"
+        return status
+
     def watcher_diagnostics(self):
         """Sanitized operator diagnostics; never includes credentials or customers."""
         error = self.fault or self.last_poll_error
@@ -124,7 +140,12 @@ class Runtime:
         if self.fault is not None:
             blocked, action = "runtime_fault", "Charges blocked; inspect server logs and restart after storage is verified."
         elif self.last_poll_error is not None:
-            if self.last_poll_error.startswith(("unexpected watcher failure", "engine rejected", "runtime iteration")):
+            if self._last_poll_status == "provider_lagging":
+                blocked = "provider_lagging"
+                action = ("Charges blocked; checkpoint preserved. The testnet provider's transaction listing is "
+                          "behind the verified account head; retrying from the same checkpoint. Nothing is "
+                          "skipped or reset.")
+            elif self.last_poll_error.startswith(("unexpected watcher failure", "engine rejected", "runtime iteration")):
                 blocked = "watcher_internal"
                 action = "Charges blocked; checkpoint preserved. Inspect server logs; retrying with bounded backoff."
             elif "unsupported transaction" in self.last_poll_error:
@@ -144,7 +165,9 @@ class Runtime:
             else:
                 blocked = "provider_unavailable"
                 action = "Charges blocked; checkpoint preserved. Retrying with bounded backoff."
-        return {"status": self.watcher_status, "blocked": blocked, "error": error,
+        return {"status": self.watcher_status, "detail_status": self.watcher_detail_status,
+                "reason_code": None if self.fault is not None else self.watcher.last_reason,
+                "blocked": blocked, "error": error,
                 "consecutive_failures": self.policy.failures, "next_poll_seconds": self.next_delay,
                 "stale_after_seconds": self.policy.stale_after, "checkpoint_preserved": True,
                 "action": action}
@@ -227,6 +250,7 @@ class Runtime:
             summary = await asyncio.shield(asyncio.wrap_future(future))
             ok = isinstance(summary, dict) and summary.get("status") == "healthy"
             self._last_poll_ok = ok
+            self._last_poll_status = summary.get("status") if isinstance(summary, dict) else None
             if ok:
                 self._last_success_at = self.monotonic()
                 self.last_poll_error = None
@@ -411,7 +435,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         rt = app.state.runtime
         report = readiness_report(config, telegram_configured=not config.simulation,
                                   deepgram_configured=verified_live_voice, parser_configured=verified_live_voice,
-                                  verified_audio=verified_live_voice, watcher_status=rt.watcher_status)
+                                  verified_audio=verified_live_voice, watcher_status=rt.watcher_detail_status)
         # Authenticated only: redacted boundary summary (kind, head LT, counts, digests; no raw evidence).
         report["provisioning_boundary"] = rt.engine.boundary_summary(1)
         return report

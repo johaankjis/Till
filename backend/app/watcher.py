@@ -42,6 +42,21 @@ docs/05-payment-flow.md ("Watcher and recovery"). Handoff notes for the manager
   exposes ``request_stop()``: both are checked only between pages, before any
   engine write, and fail closed exactly like any other collection failure
   (ledger and checkpoint untouched). Defaults preserve previous behaviour.
+* Milestone 6D-R2 (docs/42, compatible additions): clients may expose
+  ``fetch_account_state(account)`` (validated ``(hash_hex, lt)`` or None for a
+  never-used account; ``GET /api/v3/accountStates``) and
+  ``fetch_page_ascending(account, start_lt, end_lt, limit)`` (inclusive bounds,
+  oldest first). When the client offers the account state (always for the live
+  Runtime and the mock chain), every poll compares the verified account head S
+  with the listing head H: S == H proceeds as before; equal LT with a different
+  hash latches ``head_conflict``; S older than the checkpoint fails closed with
+  ``checkpoint_ahead_of_head``; S older than H is the transient
+  ``account_state_stale``; S newer than H runs the bounded, anchored forward
+  scan from the stored checkpoint to exactly S and hands the verified rows to the
+  unchanged ``commit_verified_history_batch``. Listing/forward-scan lag reports
+  the non-healthy, non-latching status ``provider_lagging``. Every read is
+  spaced by the client's ``watcher_min_interval`` and HTTP 429 is retried a
+  bounded number of times, never sooner than Retry-After.
 """
 
 from __future__ import annotations
@@ -135,11 +150,27 @@ def parse_retry_after(value: object, now: datetime | None = None) -> float | Non
 
 
 class WatcherHistoryError(WatcherError):
-    """Collected history failed continuity verification (reason code retained)."""
+    """Collected history failed continuity verification (reason code retained).
 
-    def __init__(self, message: str, reason_code: str) -> None:
+    ``lagging`` (M6D-R2) marks a provider whose listing has not yet caught up with
+    the verified account head: the poll reports ``provider_lagging`` (transient,
+    non-healthy, never latched) instead of ``error``.
+    """
+
+    def __init__(self, message: str, reason_code: str, *, lagging: bool = False) -> None:
         super().__init__(message)
         self.reason_code = reason_code
+        self.lagging = lagging
+
+
+class WatcherHeadConflict(history.HistoryIntegrityError):
+    """Two provider views disagree about the record at one logical time (``head_conflict``).
+
+    A history-integrity failure: not a WatcherError, so runtime supervision latches it.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason_code="head_conflict")
 
 
 class WatcherAccessRefused(WatcherNetworkError):
@@ -176,6 +207,50 @@ def _lt(value: object) -> int:
     if number > 2**64 - 1:
         raise ValueError("logical time out of bounds")
     return number
+
+
+_CANONICAL_LT = re.compile(r"0|[1-9][0-9]{0,19}")
+
+
+def parse_account_state(payload: object, account: str) -> tuple[str, str] | None:
+    """Validate a v3 ``accountStates`` response for exactly ``account`` (M6D-R2).
+
+    Returns the account head ``(tx_hash_hex, lt)``, or None for a never-used
+    account (both ``last_transaction_lt`` and ``last_transaction_hash`` null).
+    Exactly one account matching the canonical address is required; both head
+    fields must be present, strictly typed (canonical decimal string LT within
+    uint64, base64 256-bit hash) and either both set or both null. Anything else
+    raises a sanitized :class:`WatcherNetworkError` (``invalid_response``).
+    """
+    def invalid(reason: str) -> WatcherNetworkError:
+        return WatcherNetworkError(f"account state response is invalid: {reason}", category="invalid_response")
+
+    canonical = payments.canonical_address(account)
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
+        raise invalid("no account list")
+    accounts = payload["accounts"]
+    if len(accounts) != 1 or not isinstance(accounts[0], dict):
+        raise invalid("expected exactly one account")
+    state = accounts[0]
+    address = state.get("address")
+    try:
+        if not isinstance(address, str) or payments.canonical_address(address) != canonical:
+            raise invalid("reports a different account")
+    except DomainError:
+        raise invalid("reports an invalid account") from None
+    if "last_transaction_lt" not in state or "last_transaction_hash" not in state:
+        raise invalid("head fields are missing")
+    lt, tx_hash = state["last_transaction_lt"], state["last_transaction_hash"]
+    if lt is None and tx_hash is None:
+        return None
+    if lt is None or tx_hash is None:
+        raise invalid("head hash and logical time must both be set or both be null")
+    if not isinstance(lt, str) or not _CANONICAL_LT.fullmatch(lt) or int(lt) > 2**64 - 1 or lt == "0":
+        raise invalid("head logical time is not a canonical decimal string")
+    try:
+        return _hash_hex(tx_hash), lt
+    except ValueError:
+        raise invalid("head hash is not a 256-bit base64 hash") from None
 
 
 def _row_identity(row: dict) -> tuple[str, str]:
@@ -274,11 +349,15 @@ class ToncenterClient:
     """
 
     ENDPOINT = "https://testnet.toncenter.com/api/v3/transactions"
+    ACCOUNT_STATES_ENDPOINT = "https://testnet.toncenter.com/api/v3/accountStates"
     history_provider = "toncenter-testnet-v3"
     history_endpoint = ENDPOINT
     # Minimum spacing between provisioning history/head requests (anonymous
-    # Toncenter rate limit; M6D reliability patch). Watcher polling is unaffected.
+    # Toncenter rate limit; M6D reliability patch).
     provisioning_min_interval = 1.5
+    # M6D-R2: every watcher read (listing, account state, forward pages) is spaced
+    # by the same anonymous-rate-limit interval.
+    watcher_min_interval = provisioning_min_interval
 
     def __init__(self, *, timeout: float = 10.0, max_response_bytes: int = 8_000_000,
                  api_key: str | None = None, total_timeout: float | None = None) -> None:
@@ -311,7 +390,44 @@ class ToncenterClient:
                 params["end_lt"] = str(_lt(end_lt))
             except ValueError as exc:
                 raise WatcherNetworkError(f"invalid end_lt: {exc}", category="request") from None
-        target = urlsplit(self.ENDPOINT)
+        return self._transactions(params)
+
+    def fetch_page_ascending(self, account: str, start_lt: int | str, end_lt: int | str,
+                             limit: int = 20) -> list[dict]:
+        """Return one ascending page (oldest first) with inclusive ``start_lt``/``end_lt`` (M6D-R2).
+
+        Genuine evidence (docs/42 §2): ``sort=asc&start_lt=<checkpoint lt>`` returns the
+        checkpoint record itself first, then its successors.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise WatcherNetworkError("limit must be an integer between 1 and 20", category="request")
+        canonical = payments.canonical_address(account)
+        try:
+            start, end = _lt(start_lt), _lt(end_lt)
+        except ValueError as exc:
+            raise WatcherNetworkError(f"invalid logical-time bound: {exc}", category="request") from None
+        if start > end:
+            raise WatcherNetworkError("start_lt must not exceed end_lt", category="request")
+        return self._transactions({"account": canonical, "start_lt": str(start), "end_lt": str(end),
+                                   "limit": str(limit), "sort": "asc"})
+
+    def fetch_account_state(self, account: str) -> tuple[str, str] | None:
+        """Validated account head from ``GET /api/v3/accountStates`` (M6D-R2), see
+        :func:`parse_account_state`. Bounded, size-limited and redirect-refusing exactly
+        like :meth:`fetch_page`."""
+        canonical = payments.canonical_address(account)
+        parsed = self._get_json(self.ACCOUNT_STATES_ENDPOINT, {"address": canonical, "include_boc": "false"})
+        return parse_account_state(parsed, canonical)
+
+    def _transactions(self, params: dict[str, str]) -> list[dict]:
+        parsed = self._get_json(self.ENDPOINT, params)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
+            raise WatcherNetworkError("response payload is not a transaction list", category="invalid_response")
+        return parsed["transactions"]
+
+    def _get_json(self, endpoint: str, params: dict[str, str]) -> object:
+        """One bounded GET against a fixed testnet v3 endpoint; strict JSON or a sanitized error."""
+        target = urlsplit(endpoint)
         headers: dict[str, str] = {}
         if self._api_key is not None:
             headers["X-API-Key"] = str(self._api_key)
@@ -358,12 +474,9 @@ class ToncenterClient:
                 parsed = history.strict_json_loads(body)
             except history.EvidenceError:
                 raise WatcherNetworkError("response is not valid strict JSON", category="invalid_response") from None
-            if not isinstance(parsed, dict) or not isinstance(parsed.get("transactions"), list):
-                raise WatcherNetworkError("response payload is not a transaction list",
-                                          category="invalid_response")
             if expired.is_set():
                 raise WatcherNetworkError("testnet request exceeded its total deadline", category="timeout")
-            return parsed["transactions"]
+            return parsed
         except WatcherNetworkError:
             raise
         except (http.client.HTTPException, OSError, ValueError) as exc:
@@ -493,6 +606,39 @@ class MockChainClient:
         ordered = sorted(rows, key=lambda row: _lt(row["lt"]), reverse=True)
         return copy.deepcopy(ordered[:limit])
 
+    def fetch_page_ascending(self, account: str, start_lt: int | str, end_lt: int | str,
+                             limit: int = 20) -> list[dict]:
+        """Oldest-first page with inclusive bounds, mirroring :class:`ToncenterClient` (M6D-R2)."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise ValueError("limit must be an integer between 1 and 20")
+        canonical = payments.canonical_address(account)
+        low, high = _lt(start_lt), _lt(end_lt)
+        rows = [row for row in self._chains.get(canonical, []) if low <= _lt(row["lt"]) <= high]
+        return copy.deepcopy(sorted(rows, key=lambda row: _lt(row["lt"]))[:limit])
+
+    def fetch_account_state(self, account: str) -> tuple[str, str] | None:
+        """The fabricated chain's head, consistent with :meth:`fetch_page` (M6D-R2)."""
+        rows = self._chains.get(payments.canonical_address(account), [])
+        if not rows:
+            return None
+        return _row_identity(max(rows, key=lambda row: _lt(row["lt"])))
+
+
+#: Watcher statuses (M6D-R2 adds the transient, non-healthy ``provider_lagging``).
+STATUS_HEALTHY = "healthy"
+STATUS_CATCHING_UP = "catching_up"
+STATUS_ERROR = "error"
+STATUS_PROVIDER_LAGGING = "provider_lagging"
+
+#: Bounded HTTP 429 policy for watcher reads (M6D-R2). Stricter than provisioning:
+#: one poll never waits more than WATCHER_RATE_LIMIT_TOTAL_WAIT on 429 backoff and
+#: never sleeps past its poll deadline or a stop request.
+WATCHER_RATE_LIMIT_MAX_RETRIES = 2
+WATCHER_RATE_LIMIT_BASE_WAIT = 2.0
+WATCHER_RATE_LIMIT_MAX_WAIT = 10.0
+WATCHER_RATE_LIMIT_TOTAL_WAIT = 15.0
+FORWARD_SCAN_PROVIDER_SUFFIX = ".forward-scan"
+
 
 class Watcher:
     """Predecessor-bounded checkpoint-recovery poller for one seller account.
@@ -506,11 +652,19 @@ class Watcher:
     blocked record (including zero/null-value records without an approved
     non-credit profile), gap, bound exhaustion or network failure leaves the
     ledger and checkpoint untouched and reports ``status == "error"``.
+
+    M6D-R2 (docs/42): with account-head verification (``verify_account_head``;
+    automatic when the client offers ``fetch_account_state``) the listing head is
+    compared with the verified account head and ``healthy`` is reported only when
+    the committed (or no-op) head equals it; a lagging listing is recovered by the
+    anchored forward scan or reported as ``provider_lagging``.
     """
 
     def __init__(self, engine: EnginePort, client, seller_id: int = 1,
                  page_size: int = 20, max_pages: int = 100, *, clock=None,
-                 max_poll_seconds: float | None = None, monotonic=None) -> None:
+                 max_poll_seconds: float | None = None, monotonic=None,
+                 verify_account_head: bool | None = None, min_request_interval: float | None = None,
+                 sleep=None, pacing_monotonic=None) -> None:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
             raise ValueError("page_size must be an integer between 1 and 20")
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
@@ -519,6 +673,13 @@ class Watcher:
                 or not isinstance(max_poll_seconds, (int, float))
                 or not math.isfinite(max_poll_seconds) or max_poll_seconds <= 0):
             raise ValueError("max_poll_seconds must be a positive finite number")
+        if verify_account_head is not None and not isinstance(verify_account_head, bool):
+            raise ValueError("verify_account_head must be a boolean or None")
+        if min_request_interval is None:
+            min_request_interval = getattr(client, "watcher_min_interval", 0.0)
+        if isinstance(min_request_interval, bool) or not isinstance(min_request_interval, (int, float)) \
+                or not math.isfinite(min_request_interval) or not 0 <= min_request_interval <= 10:
+            raise ValueError("min_request_interval must be a finite number of seconds between 0 and 10")
         self._max_poll_seconds = None if max_poll_seconds is None else float(max_poll_seconds)
         self._monotonic = monotonic or time.monotonic
         self._stop = threading.Event()
@@ -529,12 +690,25 @@ class Watcher:
         self._page_size = page_size
         self._max_pages = max_pages
         self._clock = clock or (lambda: datetime.now(timezone.utc))
-        self._status = "catching_up"
+        # None = automatic (verify whenever the current client offers the account state);
+        # True = required (the live Runtime): a client without it fails closed.
+        self._verify_policy = verify_account_head
+        # Read pacing (docs/42 §3): spacing measured on its own clock (real time unless
+        # injected), interruptible by request_stop().
+        self._min_interval = float(min_request_interval)
+        self._sleep = sleep if sleep is not None else self._stop.wait
+        self._pace_clock = pacing_monotonic or time.monotonic
+        self._last_read_end: float | None = None
+        self._rate_waited = 0.0
+        self.rate_limited = 0
+        self._status = STATUS_CATCHING_UP
         self._last_checked_at: str | None = None
         self._last_error: str | None = None
         self._last_failure: Exception | None = None
+        self._last_reason: str | None = None
         self._collected: list = []  # rows fetched by the current poll (audit record on failure)
         self._pages = 0
+        self._forward_attempted = False
 
     @property
     def status(self) -> str:
@@ -552,6 +726,21 @@ class Watcher:
     def last_failure(self) -> Exception | None:
         """Internal supervision evidence; never included in wire summaries."""
         return self._last_failure
+
+    @property
+    def last_reason(self) -> str | None:
+        """Stable reason code of the last failed poll (M6D-R2 diagnostics), or None."""
+        return self._last_reason
+
+    @property
+    def _verify_head(self) -> bool:
+        if self._verify_policy is not None:
+            return self._verify_policy
+        return callable(getattr(self._client, "fetch_account_state", None))
+
+    @property
+    def verifies_account_head(self) -> bool:
+        return self._verify_head
 
     def request_stop(self) -> None:
         """Ask an in-flight poll to stop at its next page/commit boundary (thread-safe).
@@ -571,16 +760,20 @@ class Watcher:
         """Run one bounded recovery poll. Never raises; returns a summary dict."""
         summary: dict = {"status": "error", "applied": 0, "skipped": 0, "non_credit": 0,
                          "new_rows": 0, "pages": 0, "checkpoint": None, "error": None}
+        self._last_reason = None
         try:
             summary = self._poll()
         except WatcherError as exc:
-            self._status = "error"
+            self._status = STATUS_PROVIDER_LAGGING if getattr(exc, "lagging", False) else STATUS_ERROR
             self._last_failure = exc
             self._last_error = str(exc)
+            self._last_reason = getattr(exc, "reason_code", None)
+            summary["status"] = self._status
         except history.HistoryBlocked as exc:
             self._status = "error"
             self._last_failure = exc
             self._last_error = str(exc)
+            self._last_reason = exc.reason_code
         except DomainError as exc:
             self._status = "error"
             self._last_failure = exc
@@ -589,17 +782,20 @@ class Watcher:
             self._status = "error"
             self._last_failure = exc  # non-transient: runtime supervision latches it
             self._last_error = f"history integrity conflict: {exc}"
+            self._last_reason = exc.reason_code
         except Exception as exc:  # defensive: the scheduler must survive worker bugs
             self._status = "error"
             self._last_failure = exc
             self._last_error = f"unexpected watcher failure: {type(exc).__name__}"
         summary.setdefault("status", self._status)
         summary.setdefault("error", None if self._status == "healthy" else self._last_error)
+        if self._status != "healthy":
+            summary["error"] = self._last_error
         self._last_checked_at = _utc(self._clock)
         summary["last_checked_at"] = self._last_checked_at
         return summary
 
-    def _source(self, observed_at: str, pages: int) -> history.HistorySource:
+    def _source(self, observed_at: str, pages: int, *, forward: bool = False) -> history.HistorySource:
         client = self._client
         simulated = getattr(client, "simulated", False) is True
         provider = getattr(client, "history_provider", None)
@@ -608,8 +804,78 @@ class Watcher:
             provider = "unidentified-" + ("simulation" if simulated else "client")
         if not isinstance(endpoint, str):
             endpoint = "unspecified:" + type(client).__name__[:64]
+        if forward:
+            # docs/42 §4: the committed source records that the anchored forward scan was used.
+            provider = provider[:64 - len(FORWARD_SCAN_PROVIDER_SUFFIX)] + FORWARD_SCAN_PROVIDER_SUFFIX
         return history.HistorySource(provider=provider, endpoint=endpoint, simulated=simulated,
                                      fetched_at=observed_at, pages=pages)
+
+    # -- paced provider reads (docs/42 §3) ------------------------------------
+
+    def _space(self, seconds: float) -> None:
+        if self._last_read_end is None or seconds <= 0:
+            return
+        remaining = seconds - (self._pace_clock() - self._last_read_end)
+        if remaining > 0:
+            self._sleep(remaining)
+
+    def _read(self, fn, *args):
+        """One provider read: spaced, 429-aware (bounded, Retry-After honoured), stop/deadline-checked."""
+        retries = 0
+        spacing = self._min_interval
+        while True:
+            self._space(spacing)
+            self._check_continue()
+            try:
+                return fn(*args)
+            except WatcherRateLimited as exc:
+                self.rate_limited += 1
+                retry_after = exc.retry_after
+                if retry_after is not None and retry_after > WATCHER_RATE_LIMIT_MAX_WAIT:
+                    raise WatcherRateLimited(
+                        f"testnet HTTP 429 (rate limited): provider asked to wait {math.ceil(retry_after)} s, "
+                        f"longer than the {WATCHER_RATE_LIMIT_MAX_WAIT:g} s bound; retrying next poll",
+                        retry_after=retry_after) from None
+                if retries >= WATCHER_RATE_LIMIT_MAX_RETRIES:
+                    raise WatcherRateLimited(
+                        f"testnet HTTP 429 (rate limited) persisted after {retries + 1} attempts; "
+                        "retrying next poll", retry_after=retry_after) from None
+                wait = min(WATCHER_RATE_LIMIT_MAX_WAIT,
+                           max(self._min_interval, WATCHER_RATE_LIMIT_BASE_WAIT * (2 ** retries),
+                               0.0 if retry_after is None else float(retry_after)))
+                if self._rate_waited + wait > WATCHER_RATE_LIMIT_TOTAL_WAIT or (
+                        self._poll_deadline is not None and self._monotonic() + wait > self._poll_deadline):
+                    raise WatcherRateLimited(
+                        "testnet HTTP 429 (rate limited): backoff would exceed the poll's wait bound; "
+                        "retrying next poll", retry_after=retry_after) from None
+                self._rate_waited += wait
+                retries += 1
+                spacing = wait
+            finally:
+                self._last_read_end = self._pace_clock()
+
+    def _client_read(self, method: str, *args):
+        fn = getattr(self._client, method, None)
+        if not callable(fn):
+            raise WatcherError(f"chain client does not support {method}; refusing to verify the account head")
+        try:
+            return self._read(fn, *args)
+        except WatcherError:
+            raise
+        except Exception as exc:
+            raise WatcherError(f"chain client failure: {type(exc).__name__}") from None
+
+    def _account_head(self, address: str) -> tuple[str, str] | None:
+        state = self._client_read("fetch_account_state", address)
+        if state is None:
+            return None
+        if not (isinstance(state, tuple) and len(state) == 2 and isinstance(state[0], str)
+                and isinstance(state[1], str) and re.fullmatch(r"[0-9a-f]{64}", state[0])
+                and _CANONICAL_LT.fullmatch(state[1]) and state[1] != "0"):
+            raise WatcherNetworkError("chain client returned an invalid account head", category="invalid_response")
+        return state
+
+    # -- poll -------------------------------------------------------------
 
     def _poll(self) -> dict:
         seller = self._engine.get_seller(self._seller_id)
@@ -624,28 +890,49 @@ class Watcher:
         self._status = "catching_up"
         self._poll_deadline = (None if self._max_poll_seconds is None
                                else self._monotonic() + self._max_poll_seconds)
+        self._rate_waited = 0.0
         observed_at = _utc(self._clock)
         self._collected: list = []
         self._pages = 0
+        self._forward_attempted = False
+        forward = False
+        account_head: tuple[str, str] | None = None
         try:
-            rows, pages, head, anchor = self._collect(address, checkpoint)
-        except WatcherHistoryError as exc:
+            try:
+                rows, pages, head, anchor = self._collect(address, checkpoint)
+                listing_failure = None
+            except WatcherHistoryError as exc:
+                # A listing behind (or without) the stored checkpoint may only be a lagging
+                # provider listing: decided by the verified account head below (docs/42 §3).
+                if not self._verify_head or exc.reason_code not in ("checkpoint_ahead_of_head", "head_page_empty"):
+                    raise
+                listing_failure = exc
+                rows, pages, head, anchor = [], self._pages, None, None
+            if self._verify_head:
+                account_head = self._account_head(address)
+                plan = self._compare_heads(checkpoint, account_head, head, listing_failure)
+                if plan == "forward":
+                    rows, pages, anchor = self._forward_scan(address, checkpoint, account_head, rows, pages)
+                    head = account_head
+                    forward = True
+        except (WatcherHistoryError, WatcherHeadConflict) as exc:
             # Retain bounded evidence of the failed window (append-only, deduplicated).
             # An audit failure replaces the error and keeps the watcher blocked.
             self._engine.record_history_observation(
                 self._seller_id, checkpoint, exc.reason_code, str(exc), list(self._collected),
-                self._source(observed_at, self._pages))
+                self._source(observed_at, self._pages, forward=self._forward_attempted))
             raise
         self._check_continue()
         summary = {"status": "healthy", "applied": 0, "skipped": 0, "non_credit": 0,
                    "new_rows": len(rows), "pages": pages,
-                   "checkpoint": Checkpoint(tx_hash=head[0], tx_lt=head[1]) if head else None, "error": None}
+                   "checkpoint": Checkpoint(tx_hash=head[0], tx_lt=head[1]) if head else None, "error": None,
+                   "account_head_verified": self._verify_head, "forward_scan": forward}
         if head is not None:
             window = history.HistoryWindow(
                 seller_id=self._seller_id, expected=checkpoint,
                 head=Checkpoint(tx_hash=head[0], tx_lt=head[1]),
-                rows=tuple(reversed(rows)),  # oldest first
-                source=self._source(observed_at, pages), anchor=anchor,
+                rows=tuple(rows) if forward else tuple(reversed(rows)),  # oldest first
+                source=self._source(observed_at, pages, forward=forward), anchor=anchor,
                 check_continue=self._check_continue)
             self._check_continue()
             # The only checkpoint-advancing path: the engine re-validates and commits
@@ -655,10 +942,165 @@ class Watcher:
                 raise WatcherError("engine did not confirm the history commit")
             summary["applied"] = len(result.get("payments") or [])
             summary["non_credit"] = summary["skipped"] = int(result.get("non_credit") or 0)
+        if self._verify_head and head != account_head:
+            # Defensive: healthy only when the committed/no-op head is the verified account head.
+            raise WatcherHistoryError("committed head differs from the verified account head",
+                                      "account_state_stale", lagging=True)
         self._status = "healthy"
         self._last_error = None
         self._last_failure = None
         return summary
+
+    @staticmethod
+    def _compare_heads(checkpoint: Checkpoint, state: tuple[str, str] | None, listing: tuple[str, str] | None,
+                       listing_failure: WatcherHistoryError | None) -> str:
+        """docs/42 §3 state table. Returns ``"listing"`` (S == H) or ``"forward"`` (S newer); raises otherwise."""
+        empty = checkpoint.tx_hash is None and checkpoint.tx_lt is None
+        cp_lt = None if empty else _lt(checkpoint.tx_lt)
+        if listing_failure is not None and cp_lt is not None and (state is None or _lt(state[1]) < cp_lt):
+            raise listing_failure  # the account head confirms the listing's own (unchanged) failure
+        if state is None:
+            if cp_lt is not None:
+                raise WatcherHistoryError("account state reports no transactions but a checkpoint is stored",
+                                          "checkpoint_ahead_of_head")
+            if listing is None and listing_failure is None:
+                return "listing"  # never-used account with the explicit null/null checkpoint
+            raise WatcherHistoryError("account state is older than the transaction listing",
+                                      "account_state_stale", lagging=True)
+        state_lt = _lt(state[1])
+        if cp_lt is not None:
+            if state_lt < cp_lt:
+                raise WatcherHistoryError("verified account head is older than the stored checkpoint",
+                                          "checkpoint_ahead_of_head")
+            if state_lt == cp_lt and state[0] != checkpoint.tx_hash:
+                raise WatcherHeadConflict("account state reports a different record at the checkpoint logical time")
+        if listing_failure is not None:
+            # The listing is behind the stored checkpoint (or empty) while the verified account
+            # head is not: S.lt > H.lt. The anchored forward scan re-verifies the checkpoint
+            # record and, when S == checkpoint, ends right at that anchor (a verified no-op).
+            return "forward"
+        if listing is None:
+            return "forward"  # empty listing for the null checkpoint, but the account has history
+        listing_lt = _lt(listing[1])
+        if state_lt == listing_lt:
+            if state[0] != listing[0]:
+                raise WatcherHeadConflict("account state and transaction listing disagree at the head logical time")
+            return "listing"
+        if state_lt < listing_lt:
+            raise WatcherHistoryError("account state is older than the transaction listing",
+                                      "account_state_stale", lagging=True)
+        return "forward"
+
+    def _forward_scan(self, address: str, checkpoint: Checkpoint, target: tuple[str, str],
+                      listing_rows: list[dict], pages: int) -> tuple[list[dict], int, dict | None]:
+        """Anchored ascending scan from the stored checkpoint to exactly ``target`` (docs/42 §4).
+
+        Returns ``(rows_oldest_first, pages, anchor)``. ``start_lt``/``end_lt`` are
+        inclusive: the first row of the first page must be the stored checkpoint record
+        (the anchor), and each next page must begin with the previous page's last row,
+        which is verified and dropped. Every kept row links to its predecessor with a
+        strictly increasing logical time, and the scan ends exactly at ``target``.
+        """
+        empty = checkpoint.tx_hash is None and checkpoint.tx_lt is None
+        target_lt = _lt(target[1])
+        start = "0" if empty else str(checkpoint.tx_lt)
+        previous: tuple[str, str] | None = None
+        anchor: dict | None = None
+        seen: set[tuple[str, str]] = set()
+        if not empty:
+            seen.add((str(checkpoint.tx_hash), str(checkpoint.tx_lt)))
+        rows: list[dict] = []
+        forward_pages = 0
+        self._forward_attempted = True
+        while True:
+            if forward_pages >= self._max_pages:
+                raise WatcherHistoryError("page bound exhausted before the verified account head was reached",
+                                          "page_bound")
+            self._check_continue()
+            # Each page repeats the previous page's last row (inclusive start_lt), so it needs >= 2 rows.
+            page = self._client_read("fetch_page_ascending", address, start, target[1], max(2, self._page_size))
+            forward_pages += 1
+            pages += 1
+            self._pages = pages
+            if not isinstance(page, list):
+                raise WatcherError("chain client returned a non-list forward page")
+            self._collected.extend(page[: max(0, journal_row_cap() - len(self._collected))])
+            if not page:
+                raise WatcherHistoryError("forward scan ended before reaching the verified account head",
+                                          "continuity_gap", lagging=True)
+            for row in page:
+                try:
+                    _verify_row(row, address)
+                except WatcherError as exc:
+                    code = "account_mismatch" if "account" in str(exc) else "malformed_identity"
+                    raise WatcherHistoryError(str(exc), code) from None
+            first = _row_identity(page[0])
+            if previous is None:
+                if empty:
+                    previous = (_ZERO_HASH, "0")
+                    index = 0
+                else:
+                    want = (str(checkpoint.tx_hash), str(checkpoint.tx_lt))
+                    if first != want:
+                        if _lt(first[1]) == _lt(want[1]):
+                            raise WatcherHistoryError(
+                                "stored checkpoint conflicts with a different record at the same logical time",
+                                "anchor_conflict")
+                        raise WatcherHistoryError("forward scan does not begin at the stored checkpoint record",
+                                                  "checkpoint_not_found")
+                    anchor = page[0]
+                    previous = first
+                    index = 1
+                    if previous == target:
+                        # S == stored checkpoint: the refetched anchor is the verified head (no-op).
+                        if len(page) != 1:
+                            raise WatcherHistoryError("forward scan passed the verified account head",
+                                                      "continuity_gap")
+                        self._cross_check_listing(listing_rows, rows)
+                        return rows, pages, anchor
+            else:
+                if first != previous:
+                    raise WatcherHistoryError("forward page does not begin with the previous page's last record",
+                                              "continuity_gap")
+                index = 1
+            progressed = False
+            for position in range(index, len(page)):
+                row = page[position]
+                identity = _row_identity(row)
+                if identity in seen:
+                    raise WatcherHistoryError("duplicate transaction identity in the forward scan",
+                                              "duplicate_identity")
+                seen.add(identity)
+                if _row_predecessor(row) != previous or _lt(identity[1]) <= _lt(previous[1]):
+                    raise WatcherHistoryError("account chain link mismatch in the forward scan", "continuity_gap")
+                if _lt(identity[1]) > target_lt:
+                    raise WatcherHistoryError("forward scan passed the verified account head", "continuity_gap")
+                if _lt(identity[1]) == target_lt and identity[0] != target[0]:
+                    raise WatcherHeadConflict("forward scan reports a different record at the account head logical time")
+                rows.append(row)
+                previous = identity
+                progressed = True
+                if identity == target:
+                    if position != len(page) - 1:
+                        raise WatcherHistoryError("forward scan passed the verified account head", "continuity_gap")
+                    self._cross_check_listing(listing_rows, rows)
+                    return rows, pages, anchor
+            if not progressed:
+                raise WatcherHistoryError("forward scan made no progress before the verified account head",
+                                          "continuity_gap", lagging=True)
+            start = previous[1]
+
+    @staticmethod
+    def _cross_check_listing(listing_rows: list[dict], forward_rows: list[dict]) -> None:
+        """Every listing record newer than the checkpoint must be the forward-scan record at its LT."""
+        by_lt = {_row_identity(row)[1]: _row_identity(row)[0] for row in forward_rows}
+        for row in listing_rows:
+            tx_hash, lt = _row_identity(row)
+            if lt not in by_lt:
+                raise WatcherHistoryError("transaction listing reports a record the forward scan lacks",
+                                          "continuity_gap")
+            if by_lt[lt] != tx_hash:
+                raise WatcherHeadConflict("transaction listing and forward scan disagree at one logical time")
 
     # -- history collection -------------------------------------------------
 
@@ -683,9 +1125,8 @@ class Watcher:
                                           "page_bound")
             self._check_continue()
             try:
-                page = self._client.fetch_page(
-                    address, self._page_size, expected[1] if expected else None
-                )
+                page = self._read(self._client.fetch_page,
+                                  address, self._page_size, expected[1] if expected else None)
             except WatcherError:
                 raise
             except Exception as exc:

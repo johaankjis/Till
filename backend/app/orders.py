@@ -38,6 +38,15 @@ Handoff notes for the manager (contract interpretations, see also final report):
   ``initialize_checkpoint`` now only creates an empty ``simulation_empty`` boundary
   (mock provisioning). Pre-boundary rows never become journal evidence, assessments,
   dispositions, payments or allocations (also SQLite-enforced).
+* Milestone 6D-R2 (docs/42): chain-time timeliness with a bounded reconciliation
+  grace. On the verified history path only (``commit_verified_history_batch``, whose
+  chain time is the engine-re-encoded row's ``now``), a payment to an ``expired``
+  order is allocated when ``created_at <= chain_time < expires_at`` and processing
+  time ``<= expires_at + RECONCILIATION_GRACE_SECONDS``. It is recorded first as an
+  immutable ``delayed_confirmations`` row (schema v4); the order becomes ``paid`` when
+  the exact allocated sum reaches the amount, otherwise it stays ``expired`` with the
+  allocation retained (no reopenable state). Cancelled and paid orders never change;
+  the payment-only ``process_batch`` keeps the conservative processing-time rule.
 """
 from __future__ import annotations
 
@@ -81,6 +90,9 @@ _TX_HASH_RE = re.compile(r"^[A-Za-z0-9+/=_-]{1,128}$")
 _DRAFT_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
 
 SYNTHETIC_RECEIVER = "0:" + "1" * 64
+#: Bounded reconciliation grace after ``expires_at`` for verified on-chain payments
+#: sent before expiry but indexed late (docs/42 §5). Mirrored by schema v4 CHECKs.
+RECONCILIATION_GRACE_SECONDS = db.RECONCILIATION_GRACE_SECONDS
 DEFAULT_TTL_SECONDS = 600
 MAX_TTL_SECONDS = 86_400
 CODE_ATTEMPTS = 32
@@ -687,7 +699,7 @@ class OrderEngine:
             positive_credit_rows=disclosure["positive_credit_rows"],
             positive_credit_nano=disclosure["positive_credit_nano"], provider=provider, endpoint=endpoint,
             captured_at=captured_at, committed_at=now, plan_digest_=plan_digest, source_version=db.SOURCE_VERSION,
-            schema_version=db.SCHEMA_VERSION)
+            schema_version=db.BOUNDARY_SCHEMA_VERSION)
         names = list(boundary.BOUNDARY_COLUMNS) + ["boundary_digest"]
         cursor = conn.execute(
             f"INSERT INTO provisioning_boundary ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
@@ -837,7 +849,7 @@ class OrderEngine:
             raise DomainError("Checkpoint hash conflicts with stored boundary")
 
     def _record(self, conn: Any, sid: int, obs: _Observation, index: int, now: str,
-                old_lt: int | None) -> dict[str, Any]:
+                old_lt: int | None, *, chain_time_verified: bool = False) -> dict[str, Any]:
         prefix = f"payment[{index}]: "
         existing = conn.execute(
             "SELECT * FROM payments WHERE network = ? AND receiving_account = ? AND tx_hash = ?",
@@ -853,7 +865,23 @@ class OrderEngine:
         if old_lt is not None and obs.lt <= old_lt:
             raise DomainError(prefix + "unrecorded transaction at or before the stored checkpoint")
 
-        classification, referenced, order = self._classify(conn, sid, obs)
+        classification, referenced, order, delayed = self._classify(
+            conn, sid, obs, now, chain_time_verified=chain_time_verified)
+        outcome = None
+        if delayed:
+            # docs/42 §5: an immutable delayed-confirmation record precedes the ledger row
+            # (schema v4 triggers require it for an allocation to an expired order).
+            before = self._received(conn, order["code"])
+            outcome = "paid" if before + obs.amount_nano >= order["amount_nano"] else "partial"
+            conn.execute(
+                "INSERT INTO delayed_confirmations (network, seller_id, receiving_account, order_code, tx_hash, "
+                "tx_lt, amount_nano, chain_time, order_created_at, order_expires_at, processed_at, "
+                "received_before_nano, outcome, rule_version, grace_seconds) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (obs.network, sid, obs.receiving_account, order["code"], obs.tx_hash, obs.tx_lt, obs.amount_nano,
+                 obs.chain_time, order["created_at"], order["expires_at"], now, str(before), outcome,
+                 db.RECONCILIATION_RULE_VERSION, RECONCILIATION_GRACE_SECONDS))
+            self._fault("after_delayed_confirmation")
         cursor = conn.execute(
             "INSERT INTO payments (network, seller_id, receiving_account, tx_hash, tx_lt, chain_time, "
             "observed_at, amount_nano, comment, order_code, referenced_code, classification) "
@@ -862,7 +890,16 @@ class OrderEngine:
              obs.amount_nano, obs.comment, referenced if classification == "allocated" else None,
              referenced, classification))
         self._fault("after_payment")
-        if order is not None:
+        if delayed:
+            if outcome == "paid":
+                conn.execute("UPDATE orders SET status = 'paid', paid_at = ?, telegram_sync_pending = 1 "
+                             "WHERE code = ? AND status = 'expired'", (now, order["code"]))
+            else:
+                # Partial delayed allocation: the order stays expired (no reopenable state);
+                # the customer message is re-rendered with the retained partial funds.
+                conn.execute("UPDATE orders SET telegram_sync_pending = 1 WHERE code = ?", (order["code"],))
+            self._fault("after_order")
+        elif order is not None:
             received = self._received(conn, order["code"])
             if received >= order["amount_nano"]:
                 conn.execute("UPDATE orders SET status = 'paid', paid_at = ?, telegram_sync_pending = 1 "
@@ -875,20 +912,31 @@ class OrderEngine:
             conn.execute("SELECT * FROM payments WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
     @staticmethod
-    def _classify(conn: Any, sid: int, obs: _Observation) -> tuple[str, str | None, Any]:
+    def _classify(conn: Any, sid: int, obs: _Observation, now: str, *,
+                  chain_time_verified: bool = False) -> tuple[str, str | None, Any, bool]:
+        """Return ``(classification, referenced_code, order_to_allocate, delayed)``.
+
+        ``delayed`` marks the docs/42 §5 chain-time reconciliation of an expired order.
+        It is only possible with ``chain_time_verified`` (the verified history path).
+        """
         code = extract_code(obs.comment)
         if code is None:
-            return "invalid_comment", None, None
+            return "invalid_comment", None, None, False
         order = conn.execute("SELECT * FROM orders WHERE code = ?", (code,)).fetchone()
         if order is None or order["seller_id"] != sid:
-            return "unknown_code", code, None
+            return "unknown_code", code, None, False
         if obs.chain_time < order["created_at"]:
-            return "predates_order", code, None
+            return "predates_order", code, None, False
         if order["status"] == "paid":
-            return "after_paid", code, None
-        if order["status"] in ("expired", "cancelled"):
-            return "late", code, None
-        return "allocated", code, order
+            return "after_paid", code, None, False
+        if order["status"] == "cancelled":
+            return "late", code, None, False  # cancelled orders are never reopened or settled
+        if order["status"] == "expired":
+            if (chain_time_verified and obs.chain_time < order["expires_at"]
+                    and now <= db.add_seconds(order["expires_at"], RECONCILIATION_GRACE_SECONDS)):
+                return "allocated", code, order, True
+            return "late", code, None, False
+        return "allocated", code, order, False
 
     # -- audited history (M6B, docs/34) -------------------------------------
 
@@ -1033,7 +1081,8 @@ class OrderEngine:
                 if obs.receiving_account != receiver or obs.amount_nano != assessment.value_nano:
                     raise history.HistoryIntegrityError("payment assessment does not match its evidence")
                 try:
-                    payment = self._record(conn, sid, obs, position, now, old_lt)
+                    # Chain time here comes from the engine's own re-encoded evidence row.
+                    payment = self._record(conn, sid, obs, position, now, old_lt, chain_time_verified=True)
                 except DomainError as exc:
                     raise history.HistoryIntegrityError(f"ledger conflict: {exc}") from None
                 payment_id = payment["id"]
@@ -1216,9 +1265,33 @@ class OrderEngine:
             self._require_seller(conn, sid)
             self._expire_due(conn, self._now_ts(), seller_id=sid)
             received = self._received_map(conn, sid)
-            return [self._serialize_order(r, received.get(r["code"], 0)) for r in conn.execute(
-                "SELECT * FROM orders WHERE seller_id = ? AND telegram_sync_pending = 1 "
-                "ORDER BY created_at ASC, code ASC", (sid,))]
+            result = []
+            for r in conn.execute("SELECT * FROM orders WHERE seller_id = ? AND telegram_sync_pending = 1 "
+                                  "ORDER BY created_at ASC, code ASC", (sid,)).fetchall():
+                item = self._serialize_order(r, received.get(r["code"], 0))
+                item["delayed_confirmation"] = self._delayed_confirmation(conn, r["code"])
+                result.append(item)
+            return result
+
+    @staticmethod
+    def _delayed_confirmation(conn: Any, code: str) -> dict[str, Any] | None:
+        """Latest docs/42 delayed confirmation for an order (notification wording), or None."""
+        row = conn.execute("SELECT chain_time, processed_at, outcome, amount_nano FROM delayed_confirmations "
+                           "WHERE order_code = ? ORDER BY id DESC LIMIT 1", (code,)).fetchone()
+        if row is None:
+            return None
+        return {"chain_time": row["chain_time"], "processed_at": row["processed_at"], "outcome": row["outcome"],
+                "amount_nano": str(row["amount_nano"])}
+
+    @_locked
+    def delayed_confirmations(self, seller_id: int) -> list[dict[str, Any]]:
+        """Read-only audit list of chain-time reconciliations (docs/42 §5)."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            return [{key: (str(r[key]) if key == "amount_nano" else r[key]) for key in r.keys()}
+                    for r in conn.execute("SELECT * FROM delayed_confirmations WHERE seller_id = ? ORDER BY id",
+                                          (sid,))]
 
     @_locked
     def ack_notification(self, code: str, chat_id: int, message_id: int, status: str,

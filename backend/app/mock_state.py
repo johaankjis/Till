@@ -62,6 +62,12 @@ class PersistentMockChain:
     def fetch_page(self, account, limit=20, end_lt=None):
         return self._client.fetch_page(account, limit, end_lt)
 
+    def fetch_page_ascending(self, account, start_lt, end_lt, limit=20):
+        return self._client.fetch_page_ascending(account, start_lt, end_lt, limit)
+
+    def fetch_account_state(self, account):
+        return self._client.fetch_account_state(account)
+
     def history(self, account):
         return self._client.history(account)
 

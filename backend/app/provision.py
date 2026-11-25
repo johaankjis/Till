@@ -189,7 +189,7 @@ def _reverify_readonly(path: Path, capture: boundary.BoundaryCapture) -> dict:
         conn.row_factory = sqlite3.Row
         if conn.execute("PRAGMA user_version").fetchone()[0] != db.SCHEMA_VERSION:
             raise boundary.CaptureRefused("reverify_failed", "temporary database has the wrong schema version")
-        db._verify_v3(conn)
+        db.verify_current(conn)
         row = conn.execute("SELECT * FROM provisioning_boundary").fetchall()
         if len(row) != 1 or row[0]["plan_digest"] != capture.plan_digest or row[0]["kind"] != capture.kind \
                 or (row[0]["head_tx_hash"], row[0]["head_tx_lt"]) != (capture.head or (None, None)):

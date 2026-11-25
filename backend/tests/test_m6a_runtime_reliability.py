@@ -247,7 +247,11 @@ def live_config(tmp_path):
 
 @contextmanager
 def live_client(config, clock, chain, telegram):
+    # M6D-R2: every live poll also reads the account state (no network: served by the fixture chain).
     with patch.object(ToncenterClient, "fetch_page", side_effect=chain.fetch_page), \
+         patch.object(ToncenterClient, "fetch_account_state", side_effect=chain.fetch_account_state), \
+         patch.object(ToncenterClient, "fetch_page_ascending", side_effect=chain.fetch_page_ascending), \
+         patch.object(ToncenterClient, "watcher_min_interval", 0.0), \
          patch.object(TelegramHTTPTransport, "send_message", side_effect=telegram.send_message), \
          patch.object(TelegramHTTPTransport, "edit_message", side_effect=telegram.edit_message):
         app = create_app(config=config, clock=clock, chain_client=ToncenterClient(),

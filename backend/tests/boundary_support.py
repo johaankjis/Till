@@ -112,6 +112,24 @@ class FixtureClient:
         rows.sort(key=lambda r: int(r["lt"]), reverse=True)
         return copy.deepcopy(rows[:limit])
 
+    def fetch_page_ascending(self, account: str, start_lt, end_lt, limit: int = 20) -> list[dict]:
+        """M6D-R2: oldest-first page with inclusive bounds (offline, like the fixed endpoint)."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise ValueError("limit must be 1..20")
+        self.calls.append((limit, f"asc:{start_lt}:{end_lt}"))
+        payments.canonical_address(account)
+        rows = [r for r in self.rows if int(start_lt) <= int(r["lt"]) <= int(end_lt)]
+        rows.sort(key=lambda r: int(r["lt"]))
+        return copy.deepcopy(rows[:limit])
+
+    def fetch_account_state(self, account: str):
+        """M6D-R2: the account head of the served chain, ``(hash_hex, lt)`` or None."""
+        payments.canonical_address(account)
+        if not self.rows:
+            return None
+        newest = max(self.rows, key=lambda r: int(r["lt"]))
+        return history.row_identity(newest)
+
 
 def live_config_for(tmp_path, name: str = "live.db", receiver: str = RECEIVER) -> AppConfig:
     return AppConfig(mode="testnet-demo", database_path=str(Path(tmp_path) / name),

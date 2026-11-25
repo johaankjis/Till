@@ -69,6 +69,7 @@ class ReliabilityCase(unittest.TestCase):
         try:
             orders = {r["code"]: r for r in conn.execute("SELECT * FROM orders")}
             payments = conn.execute("SELECT * FROM payments ORDER BY id").fetchall()
+            delayed = {r["tx_hash"]: r for r in conn.execute("SELECT * FROM delayed_confirmations")}
             checkpoint = conn.execute("SELECT * FROM watcher_checkpoints WHERE seller_id = 1").fetchone()
         finally:
             conn.close()
@@ -78,7 +79,14 @@ class ReliabilityCase(unittest.TestCase):
             if p["classification"] == "allocated":
                 order = orders[p["order_code"]]
                 self.assertGreaterEqual(p["chain_time"], order["created_at"])
-                self.assertLess(p["observed_at"], order["expires_at"])  # allocated only while active
+                if p["tx_hash"] in delayed:  # M6D-R2 docs/42 §5: verified chain-time reconciliation
+                    record = delayed[p["tx_hash"]]
+                    self.assertEqual((record["order_code"], record["chain_time"], record["processed_at"]),
+                                     (order["code"], p["chain_time"], p["observed_at"]))
+                    self.assertLess(p["chain_time"], order["expires_at"])
+                    self.assertGreaterEqual(p["observed_at"], order["expires_at"])
+                else:
+                    self.assertLess(p["observed_at"], order["expires_at"])  # allocated only while active
                 if order["cancelled_at"]:
                     self.assertLessEqual(p["observed_at"], order["cancelled_at"])
                 allocated[order["code"]] = allocated.get(order["code"], 0) + p["amount_nano"]
@@ -202,16 +210,35 @@ class RestartRecoveryTests(ReliabilityCase):
         self.assertEqual(self.engine.today(1)["count"], 1)
         self.assert_consistent()
 
-    def test_expiry_across_downtime_is_conservative(self):
+    def test_expiry_across_downtime_uses_verified_chain_time_within_grace(self):
+        # M6D-R2 (docs/42 §5) deliberately replaces the processing-time-only rule: a verified
+        # payment sent on chain before expiry and processed within 24 h of expiry settles the
+        # expired order, recorded as a delayed confirmation.
         order = self.engine.create_order(1, 1001, "alex", 10, "d1", ttl_seconds=60)
         self.restart()
         self.clock.advance(120)  # service was down past expiry
+        paid_on_chain = self.obs(10, order["code"], chain_time=(START.replace(second=30)).strftime(FMT))
+        [row] = self.commit([paid_on_chain])
+        self.assertEqual(row["classification"], "allocated")
+        current = self.engine.get_order(order["code"])
+        self.assertEqual((current["status"], current["received_nano"]), ("paid", "10"))
+        self.assertGreater(current["paid_at"], current["expires_at"])  # confirmed after expiry
+        [delayed] = self.engine.delayed_confirmations(1)
+        self.assertEqual((delayed["order_code"], delayed["outcome"]), (order["code"], "paid"))
+        self.assertEqual(self.engine.snapshot(1)["problems"], [])
+        self.assert_consistent()
+
+    def test_expiry_across_downtime_beyond_grace_is_conservative(self):
+        order = self.engine.create_order(1, 1001, "alex", 10, "d1", ttl_seconds=60)
+        self.restart()
+        self.clock.advance(60 + 86_400 + 1)  # processed after the 24 h reconciliation grace
         late = self.obs(10, order["code"], chain_time=(START.replace(second=30)).strftime(FMT))
         [row] = self.commit([late])
-        self.assertEqual(row["classification"], "late")  # processing time decides; operator reconciles
+        self.assertEqual(row["classification"], "late")  # beyond the grace processing time decides
         self.assertEqual(self.engine.get_order(order["code"])["status"], "expired")
         problems = self.engine.snapshot(1)["problems"]
         self.assertEqual([p["kind"] for p in problems], ["late"])
+        self.assertEqual(self.engine.delayed_confirmations(1), [])
         self.assert_consistent()
 
     def test_rejected_batch_leaves_checkpoint_and_ledger_after_restart(self):

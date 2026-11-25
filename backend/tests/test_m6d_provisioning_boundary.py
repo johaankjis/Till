@@ -853,7 +853,7 @@ class TestMigration:
             OrderEngine(target)  # never implicit
         assert user_version(target) == 2 and v2_dump(target) == before
         with OrderEngine(target, migrate_legacy=True) as engine:
-            assert user_version(target) == 3
+            assert user_version(target) == db.SCHEMA_VERSION == 4  # M6D-R2: migrations target v4
             assert v2_dump(target) == before  # payments, orders, receiver, checkpoint, journal unchanged
             meta = engine_raw(engine, "SELECT key, value FROM till_schema_meta ORDER BY rowid")
             assert meta[:4] == list(db.JOURNAL_SCHEMA_META.items())
@@ -911,7 +911,7 @@ class TestMigration:
         monkeypatch.undo()
         assert user_version(target) == 2 and table_dump(target) == before
         OrderEngine(target, migrate_legacy=True).close()
-        assert user_version(target) == 3
+        assert user_version(target) == db.SCHEMA_VERSION == 4
 
     def test_hard_crash_mid_v2_migration_then_reopen(self, tmp_path):
         target = tmp_path / "crash.db"
@@ -928,7 +928,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         assert proc.returncode == 23, proc.stderr.decode()[-2000:]
         assert user_version(target) == 2 and table_dump(target) == before
         OrderEngine(target, migrate_legacy=True).close()
-        assert user_version(target) == 3
+        assert user_version(target) == db.SCHEMA_VERSION == 4
 
     def test_cli_migrate_reports_unattested_disclosure(self, tmp_path):
         target = tmp_path / "cli.db"
@@ -937,9 +937,9 @@ db.connect({str(target)!r}, migrate_legacy=True)
         done = subprocess.run([sys.executable, "-m", "app.cli", "migrate", "--backup-verified", "--database",
                                str(target)], cwd=BACKEND, capture_output=True, timeout=60, env=env)
         assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert b"Schema v3 ready" in done.stdout and b"legacy_unattested_boundary" in done.stdout
+        assert b"Schema v4 ready" in done.stdout and b"legacy_unattested_boundary" in done.stdout
         assert b"no provisioning boundary was fabricated" in done.stdout
-        assert user_version(target) == 3
+        assert user_version(target) == db.SCHEMA_VERSION == 4
 
     @staticmethod
     def _tamper(path, table, sql):
@@ -979,7 +979,7 @@ db.connect({str(target)!r}, migrate_legacy=True)
         if damage == "drop_v3_trigger":
             conn.execute("DROP TRIGGER checkpoints_insert_requires_boundary")
         elif damage == "future_version":
-            conn.execute("PRAGMA user_version = 4")
+            conn.execute("PRAGMA user_version = 5")  # M6D-R2: 4 is current
         else:
             conn.execute("DROP TABLE pre_boundary_evidence")
         conn.close()
@@ -1017,6 +1017,9 @@ class TestMockAndDiagnostics:
         telegram = MockTelegramTransport()
         hook = "fixture-webhook-secret-not-a-live-value-1234"
         with patch.object(ToncenterClient, "fetch_page", side_effect=client_chain.fetch_page), \
+                patch.object(ToncenterClient, "fetch_account_state", side_effect=client_chain.fetch_account_state), \
+                patch.object(ToncenterClient, "fetch_page_ascending", side_effect=client_chain.fetch_page_ascending), \
+                patch.object(ToncenterClient, "watcher_min_interval", 0.0), \
                 patch.object(TelegramHTTPTransport, "send_message", side_effect=telegram.send_message), \
                 patch.object(TelegramHTTPTransport, "edit_message", side_effect=telegram.edit_message):
             app = create_app(config=config, clock=clock_, chain_client=ToncenterClient(),

@@ -23,7 +23,7 @@ from .contracts import DomainError
 
 __all__ = ["readiness_report", "check_database_alignment", "WATCHER_STATUSES", "EVIDENCE_SCOPE"]
 
-WATCHER_STATUSES = ("uninitialized", "catching_up", "healthy", "error")
+WATCHER_STATUSES = ("uninitialized", "catching_up", "healthy", "error", "provider_lagging")
 EVIDENCE_SCOPE = ("Configuration and local state only. This diagnostic performs no external check; "
                   "configured providers are not live-verified.")
 
@@ -36,6 +36,10 @@ _WATCHER_ACTIONS = {
     "error": ("watcher_error",
               "Watcher reported an error; check testnet connectivity and receiver history. "
               "The checkpoint is never reset; charges stay disabled until it is healthy."),
+    "provider_lagging": ("watcher_provider_lagging",
+                         "The testnet provider's transaction listing is behind the verified account head "
+                         "(delayed indexing). Till retries from the same checkpoint; nothing is skipped or reset. "
+                         "Charges stay disabled until it is healthy."),
     "unknown": ("watcher_unknown",
                 "Watcher status is not recognized; charges stay disabled until it reports healthy."),
 }
