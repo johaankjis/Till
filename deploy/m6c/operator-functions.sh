@@ -8,5 +8,5 @@ till_python() {
         --mount "type=bind,src=$TILL_ROOT/state,dst=/var/lib/till" \
         --mount "type=bind,src=$TILL_ROOT/config,dst=/run/till-config,readonly" \
         --mount "type=bind,src=$TILL_ROOT/secrets,dst=/run/till-secrets,readonly" \
-        --entrypoint python till6c-backend:ebce9c5 "$@"
+        --entrypoint python till6c-backend:2154fe5 "$@"
 }

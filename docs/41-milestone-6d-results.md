@@ -1,0 +1,116 @@
+# 41. Milestone 6D results: audited initial provisioning boundary
+
+**Implemented and verified offline. Nothing was provisioned, registered, deployed or transferred.** The user approved decisions (a)–(d) of [docs39](39-m6d-initial-provisioning-boundary-proposal.md) at proposal commit `9a3453b6e3cba1d3447e91becfdbc65c8879b4af`. The handoff is [docs40](40-milestone-6d-handoff.md). Local branch: `milestone-6d/initial-provisioning-boundary`. Nothing was pushed or merged into main.
+
+## Provenance
+
+| Item | Value |
+|---|---|
+| Interim manager | Claude Code `claude-opus-5-5` (Codex unavailable) |
+| Worker | One isolated Claude Code (`claudeAgent`) `claude-opus-5-5`, with no sub-delegation, no Fable and no substitution. <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3A96bf3ed4-9823-4a18-a6d6-f702e982d009%3Adelegate-task%3A2c92b3e6-d0fd-4f57-9904-776dfe340607> |
+| Worker worktree / branch | `/home/node/.t3/worktrees/Till/t3-484fade1`, `t3/484fade1` (T3-assigned name) |
+| Clean handoff base | `10bc8ee351616420d044e332dd44a02515a3f750` (approval + handoff on top of the proposal commit) |
+| Worker source commit | `58f0b27c0551ded962e31065f91928f3fb6725c0` |
+| **Runtime integration** | **`2154fe57ad6f2cae2655a87eb6a316e3e5898edf`** (cherry-pick of the worker commit, with identical content) |
+
+The worker changed `backend/app/` and backend tests only. New files: `schema_v3_boundary.sql`, `boundary.py`, `tests/boundary_support.py` and `tests/test_m6d_provisioning_boundary.py`. Modified: `db.py`, `orders.py`, `journal.py`, `provision.py`, `live.py`, `cli.py`, `main.py`, plus five adapted test files. Frontend, probes, dependency locks and Dockerfiles are unchanged. The manager changed docs, the runbook and the operator helper only. No credentials, operator databases, live/paid APIs or wallet operations were used.
+
+## Implemented contract
+
+- **Schema v3 (additive):**
+  - Immutable `provisioning_boundary` (`captured_head`, `empty_account` or `simulation_empty`), `pre_boundary_evidence`, `legacy_unattested_boundary` and `boundary_schema_origin`. All reject UPDATE and DELETE.
+  - SQLite triggers:
+    - A checkpoint INSERT requires the matching, fully populated boundary.
+    - A boundary INSERT requires a pristine database (the whole file for live kinds, the seller only for `simulation_empty`).
+    - Evidence must be appended in chain order before the seal.
+    - Payments, journal evidence and dispositions at LT ≤ head, or with any pre-boundary hash or LT, are rejected.
+    - New identities require canonical LTs.
+  - The M6B no-reset, no-delete and advance-requires-batch triggers are unchanged.
+- **Complete pre-Till history.** The chain must reach the zero predecessor within the watcher bounds (20 rows/page, 100 pages, 45 s). Identity, account, finality and non-emulated status are verified. There is no truncation path.
+- **Positive credits preserved, never sales.** Observed facts are disclosed per row. Positive credit is counted and summed exactly as decimal strings. No assessment, profile validator, disposition, payment or allocation is ever created for a pre-boundary row.
+- **Two-phase CLI.**
+  - `provision-plan` is read-only and creates no file.
+  - `provision --confirm-boundary <head_lt>:<plan_digest>` (`empty:<digest>` for an empty account) recaptures and fails closed on any head or evidence change (`plan_mismatch`).
+  - It builds in an `O_EXCL` temp file under an `flock`, runs one `BEGIN IMMEDIATE` transaction, `integrity_check`, WAL truncate and clean close, then a read-only re-verification of every digest.
+  - It re-reads the head independently (`head_moved`), then fsyncs, uses `os.link` (which never overwrites) and fsyncs the directory.
+  - Any failure removes the temp file, the lock and its own published link.
+- **Startup** verifies exact objects, provenance, evidence SHA-256, the chain, manifest, disclosure, plan digest and boundary digest.
+- **Migration.** v1→v3 and v2→v3 run only through `app.cli migrate --backup-verified`, in one transaction. Existing checkpoints get a `legacy_unattested_boundary` disclosure; no boundary is fabricated. Older binaries refuse v3. The immutable v2 `legacy_audit_boundary` keeps `to_schema_version = 2` and continues to describe the journal layer. The v3 layer has its own `boundary_schema_origin`.
+- **Mock mode.** `app.cli provision` and `provision_mock` keep the same operator experience on a fresh database and record `simulation_empty`. Existing v2 mock databases (for example on the Mac) need the documented offline `app.cli migrate --database … --backup-verified` before starting with this release.
+- **Diagnostics.** Authenticated `/seller/readiness` shows the boundary summary. Raw evidence is never on public pages, `/health` or in logs.
+
+### Plan digest and LT comparison
+
+- **Plan digest:** SHA-256 over the `till-cjson.v1` encoding of `till-provision-plan.v1`. It covers the plan/encoding versions, network, receiver, kind, head, predecessor-zero flag, the ordered rows (identity, predecessor, raw SHA-256, byte length) and the disclosure. It excludes capture time and provider. The exact encoding is in the `app/boundary.py` docstring.
+- **LT comparison:** `a ≤ b ⇔ len(a) < len(b) ∨ (len(a) = len(b) ∧ a ≤ b)`, over canonical decimal text, with no float or int64 cast.
+
+### Genuine-fixture result
+
+The four committed 2026-11-25 records, replayed through a fake client, give:
+
+- head LT `112006266000003`
+- plan digest `df7bdd79982634cc237caa515c0545c7d278c2809f8e7af623eb15278075a9c5`, pinned in a test
+- 4 rows retained byte-exact
+- 3 positive-credit rows totalling `2101000000` nano
+- zero assessments, dispositions and payments
+
+This is the expected live plan **only if** the wallet has had no further activity and the provider still serves identical rows.
+
+### Contract interpretations accepted by the manager
+
+- **Insert order.** Inside the single transaction the boundary row precedes its evidence, because of the foreign key. It is still one atomic commit.
+- **Pristine scope.** It is per-seller for `simulation_empty` only. That kind excludes nothing and keeps multi-seller mock and test setups working. Live kinds require a whole-file pristine database.
+- **Finality.** Finalized, non-emulated rows are required. This is stricter than the contract text, and it fails closed.
+- **Capture limits.** Pre-Till history is capped at 2,000 rows by the existing watcher bounds. Larger history refuses provisioning; it does not truncate.
+- **Engine API.** `initialize_checkpoint` now only creates `simulation_empty`. Non-empty boundaries require `provision_boundary` with a full capture.
+
+## Verification at runtime integration `2154fe5`
+
+Rerun by the manager in the main checkout:
+
+| Command | Result |
+|---|---|
+| `backend/.venv/bin/python -m pytest backend/tests -q --tb=short` | **821 passed, 87 subtests** (705 before + 116 new); 1 existing Starlette/httpx deprecation warning |
+| `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test` | **86 passed, 10 files**. See the flake note below |
+| `npm --prefix g2-app run typecheck` | Passed |
+| `npm --prefix g2-app run pack` | Passed; 69,036 bytes (unchanged) |
+| `npm --prefix probes/stt test` | 27 passed |
+| `python3 -m unittest` in `probes/ton` | 6 passed |
+
+**Frontend flake (existing, not a regression).** The localhost E2E test's teardown can exceed its 5 s `server shutdown` wait after all 86 assertions pass. Over 8 full runs at `2154fe5` this happened twice. A side-by-side comparison of that single test file failed 1/15 at the pre-M6D base `10bc8ee` and 0/15 at `2154fe5`. All assertions passed in every run. No test was changed.
+
+The new suite covers the docs39 §4 matrix:
+
+- genuine replay;
+- misclassification attempts through the engine API and raw SQL;
+- post-boundary payment and blocking with restart;
+- never-reset and never-advance cases;
+- a failure and a real SIGKILL injected at each of 19 provisioning steps;
+- concurrent provisioners (threads and 4 processes);
+- capture integrity: gap, account, duplicate, predecessor, finality, bounds, head movement and acknowledgement mismatch;
+- v1/v2→v3 migration, including interruption;
+- startup tamper detection.
+
+**Deliberate test adaptations**, each asserting the new contract:
+
+- **`test_orders_ledger`:** non-empty `initialize_checkpoint` is refused.
+- **`test_m4_operator`:** `capture_checkpoint` is replaced by `capture_boundary`, and a bare `Checkpoint` is refused.
+- **`test_m4_application` and `test_m6a_runtime_reliability`:** empty testnet provisioning now uses an audited `empty_account` capture.
+- **`test_m6b_audited_history`:** migration targets v3, the future version is 4, and the v1 migration asserts no fabricated boundary plus matching unattested rows.
+
+## Deployment artifacts
+
+- [Runbook](../deploy/m6c/README.md): adds §0 (in-place upgrade of an existing M6C preparation) and the two-phase §6 provisioning, and moves backend image tags to `till6c-backend:2154fe5`. `till6c-web:ebce9c5` stays, because `g2-app`, the locks, both Dockerfiles and `nginx.conf` are byte-identical.
+- [Operator helper](../deploy/m6c/operator-functions.sh): uses `till6c-backend:2154fe5`.
+- [Docs30](30-milestone-6-execution-plan.md) carries the approved decision (b) amendment. [Docs05](05-payment-flow.md), [docs21](21-live-demo-setup.md) and [docs37](37-milestone-6c-deployment-preparation.md) are updated to match.
+- The replacement bundle is `till-m6d-bundle.tar.gz`. It contains the exported runtime tree at `2154fe5`, this commit's `deploy/m6c`, and `RUNTIME_BASE_SHA` / `DEPLOYMENT_PREPARATION_SHA` marker files. Its checksum and verification are recorded in the follow-up commit below.
+
+## Limitations and remaining gates
+
+- **Not verified here:**
+  - Docker is not available in this container, so the image build is not proven on ZimaOS. The Python base digest and the hash-locked dependency file are unchanged from M6C.
+  - Live Toncenter finality/field availability for `provision-plan` has not been checked live.
+- **SIGKILL between `os.link` and temp cleanup** leaves the complete, verified database at the final path plus a stale temp name that must be removed by hand. Earlier kills are cleaned up on the next run, under the lock.
+- **Locking** uses `flock` and assumes a local filesystem. `state/` is a local bind mount.
+- **Integrity scope:** digests and triggers guard application writes, not an administrator editing SQLite files.
+- **Separate approvals** are still required for: the §0 upgrade on ZimaOS, the read-only `provision-plan`, the boundary acknowledgement and `provision`, backend/gateway start, webhook registration, customer onboarding and any transfer. The WalletV5R1 activation profile (docs38) is still not implemented, and is not needed for this boundary.

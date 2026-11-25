@@ -74,6 +74,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 
 | 39 | [M6D initial provisioning boundary proposal](39-m6d-initial-provisioning-boundary-proposal.md) | Approved one-time audited head boundary: retained/disclosed pre-Till evidence, schema v3 guards, two-phase atomic provisioning |
 | 40 | [Milestone 6D handoff](40-milestone-6d-handoff.md) | One Claude worker, binding user requirements, schema v3/CLI ownership and constraints |
+| 41 | [Milestone 6D results](41-milestone-6d-results.md) | Schema v3 audited boundary, two-phase atomic provisioning, regression evidence, ZimaOS upgrade bundle |
 
 ## References
 

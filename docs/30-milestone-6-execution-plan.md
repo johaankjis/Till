@@ -58,7 +58,7 @@ F3's suggested15s grace is not accepted as a magic constant. Specify freshness, 
 
 1. **P0: public prerequisites and correction decisions.** Obtain public testnet receiver/ownership/active status, phone/wallet/version, chosen public route, direct API model availability and consented sample availability. No secrets in chat. Agree F1 recovery and F3 freshness policies before assigning their edits. Document target native TON coin and provisional GRAM UI label: this adapter does not receive a separate GRAM jetton; verify wallet/track eligibility separately.
 2. **P0: offline-confirmed reliability corrections.** Prepare focused worker briefs for F4/F5/F6 and agreed F3 policy, with no service/credential access. Wallet/key availability is not necessary for these deterministic tests; lack of them must not become an excuse for speculative adapter changes. No workers launched in this planning checkpoint.
-3. **P0: gated chain evidence.** After receiver readiness and separate approval, inspect active-account status and bounded testnet history, including a normal incoming/native-coin record and outgoing/external metadata. A history-window check alone does not prove account deployment or transaction eligibility. Resolve unsupported rows honestly before provisioning. Never delete/reset live storage to get around F1.
+3. **P0: gated chain evidence.** After receiver readiness and separate approval, inspect active-account status and bounded testnet history, including a normal incoming/native-coin record and outgoing/external metadata. A history-window check alone does not prove account deployment or transaction eligibility. Pre-provisioning rows, including unsupported ones, are retained in full, disclosed, acknowledged and permanently excluded by the M6D audited boundary ([docs39](39-m6d-initial-provisioning-boundary-proposal.md), approved decision (b)); they are never classified. Never delete/reset live storage to get around F1.
 4. **P1: Telegram/HTTPS rehearsal without transfer.** Approve exposure plan separately, validate bot account/send/edit/webhook/private onboarding, and confirm one exact request. Open wallet unsigned and inspect receiver/network/amount/full comment. This gates transfer approval.
 5. **P1: approved small actual payment.** Operator signs only after separate authorization. Verify ledger, PAID, same-message receipt, restart/reconnect and deduplication; then separately authorized partial/top-up tests. No AI settlement or wallet signing in Till.
 6. **P1: voice provider checks independent of G2.** Consent/sample/policy/access/model readiness first; approve one bounded Deepgram call and one bounded Claude parser call separately, preferably against mock payments. Record real metrics and schema/correction behavior. Add a no-order replay harness if needed before claiming live STT→parser proof. Keep physical native gates false.
@@ -94,13 +94,15 @@ Commands below are **future procedures**, not authorization and not executed. Ex
 ```
 
 2. Check continuity/normalization findings and independently verify deployed account state. The command reads a bounded window, not full durable restart proof. If access is refused, stop; optional Toncenter API key use needs separate authorization/private-file handling. Do not supply credentials to the anonymous check or alter its endpoint.
-3. After approved evidence and correction gates, capture/provision once:
+3. After approved evidence and correction gates, capture/provision once, in two phases (M6D):
 
 ```sh
-.venv/bin/python -m app.live provision --config /absolute/path/testnet-public.json --authorize-live-services
+.venv/bin/python -m app.live provision-plan --config /absolute/path/testnet-public.json --authorize-live-services
+.venv/bin/python -m app.live provision --config /absolute/path/testnet-public.json --authorize-live-services \
+  --confirm-boundary '<head_lt>:<plan_digest>'
 ```
 
-Add an approved `--toncenter-key-file /private/toncenter.key` only if needed. This command has a broad flag; the operator's actual authorization should explicitly cover this command's bounded testnet read and checkpoint initialization. It must refuse an existing DB; preserve successful initial boundary and all subsequent ledger state. Stop on unsupported history rather than bypass it.
+Add an approved `--toncenter-key-file /private/toncenter.key` only if needed. This command has a broad flag; the operator's actual authorization should explicitly cover this command's bounded testnet read and checkpoint initialization. It must refuse an existing DB; preserve successful initial boundary and all subsequent ledger state. Pre-boundary unsupported history is disclosed and excluded, not bypassed or classified (decision (b) of docs39). Unsupported history **after** the boundary still blocks under M6B.
 
 ### D. Telegram bot, private files and onboarding
 

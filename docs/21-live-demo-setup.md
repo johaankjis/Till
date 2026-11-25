@@ -55,10 +55,14 @@ The flag acknowledges that shutdown/backup/restore verification was performed; i
 Before creating orders or test payments, approve a read-only Toncenter **testnet** query. Then:
 
 ```sh
-.venv/bin/python -m app.live provision --config /absolute/path/testnet-public.json --authorize-live-services
+.venv/bin/python -m app.live provision-plan --config /absolute/path/testnet-public.json --authorize-live-services
+.venv/bin/python -m app.live provision --config /absolute/path/testnet-public.json --authorize-live-services \
+  --confirm-boundary '<head_lt>:<plan_digest>'
 ```
 
-Anonymous reads are attempted only after that flag. If authorized access needs a key, supply its separately approved private file with `--toncenter-key-file /absolute/private/path/toncenter.key`. The fixed testnet host refuses redirects/mainnet/custom endpoints. The command checks the head identity/account and persists a fresh receiver/checkpoint together. An empty response initializes an explicit empty boundary; it does not prove eventual indexer completeness. A nonempty head becomes the initial boundary, without allocating historical payments. Confirm receiver/indexer freshness before approving this boundary.
+Since M6D ([docs39](39-m6d-initial-provisioning-boundary-proposal.md)), `provision-plan` is read-only and creates no file. It fetches the complete history to the zero predecessor, then prints the head, a per-row disclosure (including observed positive pre-Till credit, which never becomes a payment or sale) and a plan digest. `provision` recaptures, refuses any difference from the acknowledged value, and atomically publishes a new schema-v3 database that retains every pre-Till row as immutable excluded evidence.
+
+Anonymous reads are attempted only after that flag. If authorized access needs a key, supply its separately approved private file with `--toncenter-key-file /absolute/private/path/toncenter.key`. The fixed testnet host refuses redirects/mainnet/custom endpoints. The commands verify continuity/account/finality and persist receiver, evidence, boundary and checkpoint together. An empty response initializes an explicit empty boundary; it does not prove eventual indexer completeness. A nonempty head becomes the initial boundary, without allocating historical payments. Confirm receiver/indexer freshness before approving this boundary.
 
 Provisioning refuses an existing database path. **Never rerun by deleting the database, resetting its checkpoint or using a new database for the same active receiver.** Preserve the code registry/ledger/checkpoint permanently; use the same config and database on restart. Unsupported records, history gaps or API failures block charges rather than skip evidence. Target-wallet transaction acceptance is conservative and may block valid records pending review.
 
