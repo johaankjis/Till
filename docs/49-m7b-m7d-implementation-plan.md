@@ -1,208 +1,100 @@
-# M7B–M7D Backend API Gap Analysis & Staged Implementation Plan
+# 49. M7B–M7D implementation plan and proposed backend additions
 
-## 1. Current Baseline Audit (`fe29b70` Live Runtime / `95a2aa3` Integration)
+**Status:** M7A design deliverable, pending owner approval. Nothing here is implemented. The manager (Claude Opus 5.5) rewrote it on 2026-11-26 after reviewing Argon's first draft against the code. The draft cited functions, fields, endpoints and limits that do not exist (for example `list_customers_for_seller`, `OrderService`, `/health` watcher fields, `X-Seller-Token`, a 60 s grace window and 6-character codes). Every "today" statement below was checked against the integration baseline `95a2aa3` (runtime `fe29b70`).
 
-Auditing [`backend/app/main.py`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/main.py), [`backend/app/orders.py`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py), [`backend/app/voice_connection.py`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/voice_connection.py), and [`g2-app/src/`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/g2-app/src) establishes the exact gap between the M6 single-flow app and the M7A full merchant workspace:
+Design source: [docs48](48-m7a-native-merchant-design.md). Gestures: [docs47](47-m7a-gesture-capability-matrix.md). Acceptance: [docs50](50-m7a-simulator-acceptance-checklist.md).
 
-| Capability | Current Implementation (`fe29b70` / `95a2aa3`) | Gap for M7A Native Merchant Workspace |
-| :--- | :--- | :--- |
-| **Seller Customer Roster** | `db.list_customers_for_seller(seller["seller_id"])` exists in [`backend/app/orders.py:669-676`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L669-L676), returning `customer_id, username, chat_id, first_name, joined_at`. However, `snapshot` ([`orders.py:1276-1283`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L1276-L1283)) does **not** include a `customers` array, and no HTTP/WS endpoint exposes the seller's registered customers to the lens. | Glasses cannot render `3. Customer Selection` (`CUSTOMER_SELECT`) or pre-validate whether a registered buyer has a current public `@username` without a seller-scoped customer roster in `snapshot` (or `{type: "list_customers"}`). |
-| **Charge Preparation (`prepare_charge`)** | In [`backend/app/main.py:595-610`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/main.py#L595-L610), `t == "prepare_charge"` accepts **no parameters**: in `testnet-demo` it fails unless `len(customers) == 1` (`"Prepare charge requires exactly 1 registered customer"`), stores only `draft = uuid.uuid4().hex[:12]` as a bare string, and hardcodes `amount_nano: "500000000"` (`0.5 GRAM`). | Glasses cannot prepare a charge for a chosen customer when `len(customers) > 1`, nor can they prepare `1 GRAM`, `2 GRAM`, `5 GRAM`, `10 GRAM`, or a custom stepper amount without sending `customer_id` / `customer` and `amount_nano`. |
-| **Draft Confirmation (`confirm`)** | In [`backend/app/main.py:611-633`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/main.py#L611-L633), when `did == draft`, `confirm` re-queries `list_customers_for_seller`, again requires `len(customers) == 1`, and calls `create_order(..., amount_nano=500_000_000)` with a hardcoded integer literal (`0.5 GRAM`). Only the `voice.proposal(did)` branch uses a stored proposal dict with arbitrary `customer_id`, `amount_nano`, and `120s` TTL ([`voice_connection.py:424-441`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/voice_connection.py#L424-L441)). | `prepare_charge` must store a structured draft record (`{draft_id, seller_id, customer_id, customer_username, amount_nano, created_at, expires_at}`) with the same `120s` TTL and single-use/idempotency semantics as `voice.proposal`, and `confirm` must read `customer_id` and `amount_nano` from that structured draft. |
-| **Transaction History & Audit Provenance** | `snapshot.recent_terminal_orders` ([`orders.py:1221-1255`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L1221-L1255)) only returns terminal orders from the **current `Asia/Dubai` business day** (`paid_at >= day_start` or `updated_at >= day_start`) and omits per-order reconciliation provenance (`delayed_confirmations` from schema v4 and `allocation_corrections` from schema v5), even though `_delayed_confirmation(code)` and `_allocation_correction(code)` already exist in [`orders.py:1298-1324`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L1298-L1324). | `7. Transaction History` and `8. Transaction Detail` need multi-day cursor-paginated history plus explicit audit metadata (`reconciliation_kind`, `effective_received_nano`, `tx_hash`, `chain_time`, `observed_at`, `corrected_at`) so the merchant can distinguish standard settlements from schema v4 grace confirmations and schema v5 audited allocation corrections. |
-| **Seller / Watcher Metadata in `snapshot`** | `snapshot` includes `open_orders`, `recent_terminal_orders`, `problems`, and `today`, while `/health` ([`orders.py:1141-1187`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L1141-L1187)) exposes `watcher_status`, `last_checkpoint_age_seconds`, and `ton_provider_healthy` globally without seller `slug` (`join_<slug>`). | `10. Settings & System Status` needs `seller_profile` (`slug`, `display_name`, `bot_join_payload`) and live watcher health inside the authenticated WebSocket `snapshot` (or pollable `/health`). |
+## 1. What exists today
 
----
+| Area | Verified behaviour | Source |
+|---|---|---|
+| WebSocket commands | `listen_start`, `listen_stop`, `prepare_charge`, `confirm {draft_id}`, `cancel {code}`, `discard_draft`, `request_snapshot` / `request_total`. Anything else returns `error "Unsupported command"`. The first frame authenticates with the session token; tokens never appear in URLs. | `backend/app/main.py:583-647`; `g2-app/src/ws-client.ts:5,369` |
+| `prepare_charge` | Takes no parameters. Live mode requires **exactly one** registered customer with a username; simulation uses `alex`. Always proposes **0.5 GRAM**. Stores one per-connection draft id (`secrets.token_urlsafe`). Refused unless the watcher is healthy. | `main.py:595-610` |
+| `confirm` | Idempotent by `draft_id`: if an order already exists for that draft it creates nothing, otherwise it creates the order for the stored draft or the voice proposal. Refused unless the watcher is healthy. | `main.py:611-633`; `orders.create_order` `orders.py:585` |
+| Snapshot | `type`, `server_time`, `business_date`, `timezone`, `today{count,total_nano}`, `open_orders`, `recent_terminal_orders` (current Asia/Dubai day), `problems`, `simulation`. The runtime adds `watcher{status,last_checked_at}`, `mode`, `voice{live_configured}`. | `orders.py:1201-1283`; `main.py:175-181` |
+| Order fields | `code`, `display_ref`, `seller_id`, `customer_id`, `customer`, `amount_nano`, `received_nano` (effective credit, including v5 corrections), `remaining_nano`, `extra_nano`, `status`, `created_at`, `expires_at`, `paid_at`, `cancelled_at`, `terminal_at`, telegram fields | `orders.py:450-472` |
+| Reconciliation provenance | `_delayed_confirmation(code)` and `_allocation_correction(code)` exist, but only the Telegram outbox uses them | `orders.py:1303-1321`, `orders.py:1298-1299` |
+| Limits | Codes are `TILL-` + 12 characters, shown as `…` + the last 6. TTL is 600 s. Maximum order is 20 GRAM. The R2 delayed-confirmation grace is 24 h. | `schema.sql:45-48`; `orders.py:104-108`; `voice_contracts.py:9`; docs42 |
+| Lens text budget | 28 characters per normal line; 34 for a line holding only a handle. Glyph widths are uncalibrated. | `g2-app/src/lens-view-model.ts:56-62` |
 
-## 2. Backend Contract Specifications (For M7C Implementation)
+**Consequence.** Choosing a customer, choosing an amount, and browsing history across days all need backend additions. Everything else in docs48 can be built in the frontend alone.
 
-> [!IMPORTANT]
-> **Preservation of Financial & Audit Guarantees:**
-> None of the M7C contract additions alter order code generation (`6`-char uppercase alphanumeric, extending to `12`-char on collision), TON amount bounds (`0 < amount_nano <= 20_000_000_000`), Telegram invoice deep-link delivery, watcher checkpointing, schema v4 `delayed_confirmations` (`60s` grace window), schema v5 `allocation_corrections` (append-only audited reallocation), or `Asia/Dubai` (`UTC+4`) daily summary boundaries.
+## 2. Proposed backend additions (M7C)
 
-### 2.1 Extended `snapshot` Payload (Backward-Compatible Additions)
+These are additive and backward-compatible. They change no schema, trigger, watcher, reconciliation or accounting path. The engine's `create_order` stays the only way to create an order.
 
-Add three additive fields (`customers`, `seller_profile`, `watcher`) to `snapshot` in `OrderService.snapshot()` ([`backend/app/orders.py:1201-1283`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L1201-L1283)) and enrich each order summary in `open_orders` / `recent_terminal_orders` with reconciliation provenance:
+**(a) `prepare_charge {customer_id?, amount_nano?}`**
+- **No parameters:** exactly today's behaviour.
+- **With parameters:**
+  - `customer_id` must be registered with this seller in `seller_customers` and have a non-empty username;
+  - `amount_nano` must be a decimal string with `0 < amount ≤ MAX_ORDER_NANO`.
+  - A missing parameter falls back to today's default for that field only. A present but invalid one is an `error`, never a silent fallback.
+- **Draft handling:**
+  - The server stores the resolved `{draft_id, customer_id, username, amount_nano}` as the connection's draft and replies with the existing `confirm` frame.
+  - `confirm` creates exactly the stored terms; the client cannot change terms at confirm time.
+  - A new `prepare_charge`, a `discard_draft` or a `listen_start` replaces or discards the previous draft, as today.
+- **No draft expiry.** That would be a separate decision, so none is added.
 
-```json
-{
-  "type": "snapshot",
-  "seller_profile": {
-    "seller_id": 1,
-    "slug": "demo",
-    "display_name": "Till Cafe",
-    "bot_join_deep_link_arg": "join_demo"
-  },
-  "watcher": {
-    "status": "ok",
-    "ton_provider_healthy": true,
-    "last_checkpoint_age_seconds": 2
-  },
-  "customers": [
-    {
-      "customer_id": 1001,
-      "username": "@alex_dubai",
-      "has_public_username": true,
-      "joined_at": "2026-03-30T09:15:00+00:00",
-      "last_order_at": "2026-03-31T10:22:09+00:00",
-      "last_order_amount_nano": "1000000000",
-      "last_order_status": "PAID"
-    }
-  ],
-  "open_orders": [ /* existing OrderSummary + created_at, expires_at */ ],
-  "recent_terminal_orders": [
-    {
-      "code": "W8R2T5",
-      "status": "PAID",
-      "expected_nano": "1000000000",
-      "received_nano": "1000000000",
-      "customer": "@omar_tea",
-      "customer_id": 1002,
-      "created_at": "2026-03-31T08:48:00+00:00",
-      "paid_at": "2026-03-31T09:05:44+00:00",
-      "reconciliation": {
-        "kind": "audited_correction_v5",
-        "badge": "CORR",
-        "correction_id": 1,
-        "reason": "Late on-chain payment after order expiry reconciled via audited correction",
-        "tx_hash": "9f4a...c81e",
-        "chain_time": "2026-03-31T09:04:12+00:00",
-        "observed_at": "2026-03-31T09:04:19+00:00",
-        "corrected_at": "2026-03-31T09:05:44+00:00"
-      }
-    }
-  ],
-  "problems": [ /* existing ProblemItem[] */ ],
-  "today": {
-    "timezone": "Asia/Dubai",
-    "business_day_start": "2026-03-31T00:00:00+04:00",
-    "paid_orders_count": 7,
-    "total_received_paid_nano": "6500000000",
-    "standard_paid_count": 6,
-    "standard_paid_nano": "5500000000",
-    "reconciled_paid_count": 1,
-    "reconciled_paid_nano": "1000000000"
-  }
-}
-```
+**(b) `snapshot.customers: [{customer_id, username}]`**
+- The seller's registered customers that have usernames, ordered by username.
+- No Telegram chat ids, names or other personal fields.
+- Bounded to 50 entries. The lens shows at most 20 and directs the seller to the companion beyond that.
 
-- **Privacy & Security Rule:** `customers` never exposes raw Telegram `chat_id` or buyer phone/private identifiers to the lens WebView—only `customer_id` (internal integer PK), normalized `@username` (or `null` with `has_public_username: false`), `joined_at`, and last-order summary metadata for sorting.
+**(c) `list_orders {before?, limit?}` → `orders_page {orders, next_before}`**
+- Read-only, seller-scoped history across business days, newest first.
+- The cursor is the opaque `(created_at, code)` of the last row.
+- `limit` is clamped to 1..20. Orders use the existing `_serialize_order` shape, with the Telegram chat and message ids removed.
 
-### 2.2 Parameterized `prepare_charge` & Structured Draft Confirmation Contract
+**(d) `get_order {code}` → `order_detail {order, reconciliation}`**
+- Seller-scoped. An unknown code or another seller's order returns `error "Unknown order"`.
+- `reconciliation` takes one of these values:
+  - `{"kind": "standard"}`;
+  - `{"kind": "delayed_confirmation", chain_time, processed_at}` from schema v4;
+  - `{"kind": "allocation_correction", chain_time, observed_at, corrected_at}` from schema v5.
+- Display only. No command can create, approve or apply a correction; those stay offline operator actions (docs43–44).
 
-Extend the WebSocket `prepare_charge` handler ([`backend/app/main.py:595-610`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/main.py#L595-L610)) while preserving 100% backward compatibility with parameterless M2 calls:
+Every new command keeps today's authentication, and keeps the "watcher must be healthy" refusal for anything that can lead to an order. Read-only commands (c) and (d) also work while the watcher is unhealthy.
 
-- **Client -> Server Request:**
-  ```json
-  {
-    "type": "prepare_charge",
-    "customer_id": 1001,
-    "customer": "@alex_dubai",
-    "amount_nano": "1000000000",
-    "client_draft_key": "m7-seq-42"
-  }
-  ```
-- **Validation & Resolution Rules:**
-  1. **Customer Resolution:**
-     - If `customer_id` is provided: look up `(seller_id, customer_id)` in `seller_customers`. Reject with `{type: "error", message: "Customer is not registered for this seller"}` if not found.
-     - Else if `customer` (`@username`) is provided: resolve via `resolve_customer_for_seller(seller_id, customer)` (case-insensitive, must be unique).
-     - Else (legacy M2 fallback when neither `customer_id` nor `customer` is sent): require `len(customers) == 1` (or demo default `1001` in `mock` mode).
-     - Verify the resolved customer currently has a non-empty Telegram `username` (`has_public_username == True`). If `username` is empty/null, reject with `{type: "error", message: "Selected customer does not have a current Telegram @username"}`.
-  2. **Amount Resolution:**
-     - If `amount_nano` is provided: parse as base-10 integer string; enforce `0 < int(amount_nano) <= 20_000_000_000` (`MAX_ORDER_AMOUNT_NANO`). Reject out-of-range or non-integer values with `{type: "error", message: "Amount must be between 1 nano and 20 GRAM"}`.
-     - Else (legacy M2 fallback): default to `500_000_000` (`0.5 GRAM`).
-  3. **TON Provider Health Pre-Check (`testnet-demo`):**
-     - If `db.health()["ton_provider_healthy"] is False`, reject with `{type: "error", message: "TON provider is unhealthy; cannot prepare live charge"}` before arming a confirm card.
-  4. **Structured Server Draft Storage & `120s` TTL:**
-     - Store on the connection state (unifying `draft` and `voice.proposals` into a single `DraftProposal` structure):
-       ```python
-       draft_record = {
-           "draft_id": uuid.uuid4().hex[:12],
-           "seller_id": int(seller["seller_id"]),
-           "customer_id": int(customer["customer_id"]),
-           "customer_username": f"@{customer['username'].lstrip('@')}",
-           "amount_nano": str(amount_nano_int),
-           "created_at_epoch": time.time(),
-           "expires_at_epoch": time.time() + 120.0,
-           "consumed_order_code": None,
-       }
-       ```
-- **Server -> Client Response:**
-  ```json
-  {
-    "type": "confirm",
-    "draft_id": "c91a4f801b2e",
-    "amount_nano": "1000000000",
-    "asset": "GRAM",
-    "customer": "@alex_dubai",
-    "customer_id": 1001,
-    "expires_in_seconds": 120
-  }
-  ```
-- **Idempotent & TTL-Guarded `confirm` Handler:**
-  - When `{type: "confirm", draft_id}` arrives:
-    - Look up `draft_id` in the connection's structured draft store (or `voice.proposal(draft_id)`).
-    - If not found: emit `{type: "error", message: "Unknown or superseded draft_id"}`.
-    - If `draft_record["consumed_order_code"] is not None`: ignore duplicate confirm (idempotent no-op) so a network retry never double-charges.
-    - If `time.time() > draft_record["expires_at_epoch"]`: delete draft and emit `{type: "error", message: "Draft expired (120s TTL); please prepare charge again"}`.
-    - Otherwise call `db.create_order(seller_id=draft_record["seller_id"], customer_id=draft_record["customer_id"], amount_nano=int(draft_record["amount_nano"]))`, mark `consumed_order_code = created["code"]`, and broadcast `{type: "order", ...}` + `snapshot`.
+## 3. Staged roadmap
 
-### 2.3 Read-Only Paginated History & Audit-Aware Order Detail Contract
+Each stage needs the owner's approval before it starts. It runs in an isolated worktree, is reviewed and integrated by the manager, and is committed locally only. Pushing, merging and deploying are separate approvals.
 
-To support `7. Transaction History` (`HISTORY_LIST`) across multiple business days and `8. Transaction Detail` (`HISTORY_DETAIL`) without bloating the initial WebSocket `snapshot`:
+**M7B — frontend state machine and lens rendering (`g2-app/` only; worker: Claude Opus 5.5)**
+1. Screen state machine for the 11 docs48 experiences plus guard states, in `flow-state.ts`.
+   - Focus is anchored to stable ids: customer id, preset value, order code.
+   - Double tap stays OS exit on every screen; long press and the native menu stay behind off-by-default flags.
+2. Lens formatter in `lens-view-model.ts`.
+   - Enforce 28 / 34-character lines and the 1/2/2 region line limits, with zero truncation on the confirmation screen. Anything that cannot fit is blocked.
+3. Works against the current backend.
+   - Without (a)/(b), customer and amount choice show "single customer / 0.5 GRAM only" and history shows today only.
+   - Without (c)/(d), detail uses snapshot data. Nothing is synthesised from guesses.
+4. Tests: every screen × gesture transition; no navigation path reaches `confirm` without the confirmation screen; snapshot updates don't move focus; longest handle and amount on the confirmation screen.
 
-1. **WebSocket Action `{type: "list_orders", filter?: "ALL" | "PAID" | "ALERTS", limit?: number, before_created_at?: string, before_code?: string}`** (and matching HTTP `GET /seller/orders` authenticated by `X-Seller-Token` / `?token=`):
-   - Queries `orders` for `seller_id = seller["seller_id"]` ordered by `created_at DESC, code DESC` with cursor `(before_created_at, before_code)` and `limit` clamped to `1..50` (default `20`).
-   - Computes effective `received_nano` using the existing `_received_nano(conn, code)` helper ([`orders.py:617-633`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/backend/app/orders.py#L617-L633)), which already sums both standard `payments` (`allocated_to_order = 1`) and schema v5 `allocation_corrections` (`active = 1`).
-   - Attaches `reconciliation`:
-     - `"audited_correction_v5"` when `_allocation_correction(code)` is present (`badge: "CORR"`, `correction_id`, `reason`, `tx_hash`, `chain_time`, `observed_at`, `corrected_at`).
-     - `"delayed_grace_v4"` when `_delayed_confirmation(code)` is present (`badge: "GRACE"`, `reason`, `tx_hash`, `chain_time`, `observed_at`, `resolved_at`).
-     - `"standard"` otherwise (`badge: null`, primary payment `tx_hash`, `chain_time`, `observed_at`).
-   - Returns `{type: "orders_page", filter, orders: [...], next_cursor: {before_created_at, before_code} | null}`.
+**M7C — backend additions (a)–(d) (`backend/app/main.py`, `backend/tests/`; worker: Claude Opus 5.5)**
+1. Implement (a)–(d) exactly as above, plus the matching `ws-client.ts` wiring.
+2. Tests:
+   - parameterless compatibility;
+   - customer and amount validation;
+   - membership and cross-seller isolation;
+   - `confirm` creates exactly the prepared terms and stays idempotent per draft;
+   - history pagination;
+   - reconciliation kinds on the real v4/v5 fixtures (docs42–44);
+   - no chat ids exposed;
+   - the full regression suite.
+3. Deployment, if approved, follows the existing staged ZimaOS runbook pattern with no schema migration.
 
-2. **WebSocket Action `{type: "get_order_detail", code: "K4M8P2"}`** (and matching HTTP `GET /seller/orders/{code}`):
-   - Enforces `seller_id == seller["seller_id"]` ownership check.
-   - Returns `{type: "order_detail", order: { ...full summary, reconciliation, payments: [...] }}` with internal `raw_json` and Telegram `chat_id` stripped.
+**M7D — simulator acceptance and live regression (operator on Mac; manager prepares scripts)**
+1. docs50 checklist on `evenhub-simulator@0.9.5`, including glyph calibration of the 28/34 budgets.
+2. Optional, separately approved probes for long press and the native menu.
+3. One approved live testnet charge using a non-default customer or amount, confirming the order terms, Telegram delivery, automatic settlement and totals.
 
----
+## 4. Invariants carried through every stage
 
-## 3. Staged Implementation Roadmap (`M7B` -> `M7C` -> `M7D`)
-
-### Stage M7B: Frontend Multi-Screen State Machine & Preview Parity (`g2-app/` Only)
-
-- **Scope & Ownership:** `g2-app/src/` and `g2-app/test/` only. **Zero backend edits.**
-- **Deliverables:**
-  1. **Extend `g2-app/src/types.ts`:**
-     - Add `ScreenId` union (`HOME_DASHBOARD`, `NEW_CHARGE_HUB`, `CUSTOMER_SELECT`, `AMOUNT_PRESET`, `AMOUNT_CUSTOM`, `CONFIRM_CHARGE`, `CONFIRM_BLOCKED`, `ACTIVE_ORDER_QUEUE`, `CANCEL_CONFIRM`, `PAID_CELEBRATION`, `HISTORY_LIST`, `HISTORY_DETAIL`, `DAILY_SUMMARY`, `SETTINGS_STATUS`, `VOICE_SHORTCUT`, plus guard screens `BOOT_CONNECTING`, `GUARD_UNPAIRED`, `GUARD_ORIGIN`, `GUARD_OFFLINE`).
-     - Add optional additive fields on `SnapshotMessage` (`customers?: SellerCustomerItem[]`, `seller_profile?: SellerProfile`, `watcher?: WatcherHealthSummary`) and `OrderSummary` (`created_at?: string`, `reconciliation?: OrderReconciliationMeta`) so the frontend compiles and runs against both the unmodified M6 backend (`fe29b70`) and the M7C backend.
-  2. **Pure Navigation & Gesture Reducer (`g2-app/src/flow-state.ts`):**
-     - Implement the complete screen-specific gesture table from [`docs/48-m7a-native-merchant-design.md`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/docs/48-m7a-native-merchant-design.md) Section 4.
-     - Preserve immutable-ID focus anchoring (`focusedCustomerId`, `focusedPresetNano`, `focusedOrderCode`, `focusedProblemKey`) across background WebSocket `snapshot` merges.
-     - Implement `AMOUNT_CUSTOM` 2-mode stepper (`stepperEditLocked` value adjust vs. row browse).
-     - Enforce `DOUBLE_CLICK_EVENT = 3` -> `shutDownPageContainer(1)` across all 19 states.
-     - Add feature flags (`?longpress=1`, `?nativeMenu=1`, `?voiceSim=1`) defaulting to `false`.
-  3. **3-Region Lens View-Model Formatter (`g2-app/src/lens-view-model.ts`):**
-     - Format all 11 merchant experiences + guard states into `{status, primary, footer, variant}` while enforcing line limits (`1 / 2 / 2`), column limits (`44 / 42 / 44`), byte limits (`120 / 220 / 220`, total `<= 500` UTF-8 bytes per container), and `assessConfirmRenderSafety()` zero-truncation validation for 32-char `@username` and 9-decimal GRAM amounts.
-  4. **Graceful M6 Backend Fallback Mode:**
-     - When connected to an M6 backend (`fe29b70`) whose `snapshot` lacks `customers[]`, synthesize the selectable customer roster from known `open_orders` + `recent_terminal_orders` handles (or single registered customer mode) and badge custom amounts as requiring M7C backend support if the server returns `500000000` on `prepare_charge`.
-  5. **Automated Unit Tests (`g2-app/test/`):**
-     - Exhaustive state-transition tests for every screen × gesture (`Up`, `Down`, `Click`, `DoubleClick`, gated `LongPress`, gated `Menu`), long-handle (`32`-char) / extreme-amount (`19.999999999 GRAM`) render safety tests, and background WS snapshot focus-preservation tests.
-
-### Stage M7C: Backend Seller-Scoped Customer, Draft & Audit-History Contracts (`backend/` + `g2-app/` Integration)
-
-- **Scope & Ownership:** `backend/app/main.py`, `backend/app/orders.py`, `backend/tests/`, and `g2-app/src/api.ts`.
-- **Model / Review Policy:** Per [`docs/46-m7a-native-interaction-handoff.md`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/docs/46-m7a-native-interaction-handoff.md) Section 4, reserve `claude-opus-5-5` if core order/accounting engine paths are touched; keep M7C changes strictly in the WebSocket/HTTP presentation and draft-preparation layer without modifying schema v1–v5 accounting triggers or watcher allocation logic.
-- **Deliverables:**
-  1. Enrich `OrderService.snapshot()` with seller-scoped `customers[]` (redacting `chat_id`), `seller_profile`, `watcher` health summary, `today` standard vs. reconciled breakdown, and per-order `reconciliation` metadata (`standard`, `delayed_grace_v4`, `audited_correction_v5`).
-  2. Upgrade WebSocket `prepare_charge` and `confirm` in `backend/app/main.py` to accept optional `{customer_id, customer, amount_nano}`, validate seller membership, public `@username`, amount bounds (`1..20_000_000_000` nano), and TON provider health, and store a structured `120s`-TTL single-use draft record used by `confirm`.
-  3. Add `{type: "list_orders"}` and `{type: "get_order_detail"}` WebSocket messages (plus `GET /seller/orders` and `GET /seller/orders/{code}`) for cursor-paginated history and audit detail inspection.
-  4. Wire `g2-app/src/api.ts` to pass `{customer_id, customer, amount_nano}` on `prepare_charge` and request paginated history / order details on demand.
-  5. Add pytest suite `backend/tests/test_m7c_merchant_contracts.py` verifying backward compatibility with M2 parameterless `prepare_charge`, multi-customer parameterized `prepare_charge`, `120s` draft expiry, duplicate `confirm` idempotency, cross-seller isolation, and schema v4/v5 reconciliation provenance in history/detail payloads.
-
-### Stage M7D: Mac `evenhub-simulator@0.9.5` Verification, Gesture Gate Probes & Live Testnet Regression
-
-- **Scope & Ownership:** Verification runs on the Mac host (`@evenrealities/evenhub-simulator@0.9.5` + local/testnet runtime) following [`docs/50-m7a-simulator-acceptance-checklist.md`](file:///home/node/.t3/worktrees/Till/t3-253c0dd6/docs/50-m7a-simulator-acceptance-checklist.md).
-- **Deliverables:**
-  1. Execute the automated simulator verification suite against `evenhub-simulator --automation-port 9898` (`/api/status`, `/api/input`, `/api/screenshot/glasses`), capturing native `576×288` screenshots for all 11 merchant experiences and edge-case variants.
-  2. Run the optional simulator/device probe for `LONG_PRESS_EVENT` (`9`) and `MenuContainerProperty` (`menuObject`) to record whether `sysEvent` / `menuItemClickEvent` round-trip cleanly without interfering with `primary` `textEvent` capture.
-  3. Perform end-to-end live TON testnet validation (`testnet-demo`) confirming that multi-customer and preset/custom GRAM charges (`e.g., 1 GRAM`) selected in the native lens UI create the exact order, deliver the Telegram deep link, and settle to `PAID` on-chain.
+- Navigation never creates, confirms or cancels anything. Orders come only from `confirm` on the confirmation screen; cancellation comes only from the cancel-confirmation screen, whose default focus is "Keep order".
+- Explicit customer and amount confirmation is preserved.
+- Double tap remains native OS exit.
+- No unsupported gesture is bound. Long press and the native menu stay gated until probed.
+- The live microphone stays gated off.
+- No changes to payment accounting, reconciliation, schema or watcher behaviour.
+- No credentials in URLs or logs.
+- Physical G2 behaviour remains unverified until hardware is available.
