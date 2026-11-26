@@ -10,7 +10,7 @@ The receiver is the supplied Till-owned active WalletV5r1 account. The integrati
 
 The seller pairs and explicitly confirms an amount/customer draft on the glasses companion. The backend creates one durable order, and the bot sends its payment link through Telegram. The customer opens the current receiver/remainder/full-code request in Tonkeeper and signs in their own testnet wallet. The watcher verifies complete receiving-account history and immutable identity, records the payment and allocation atomically, updates order state, and queues the existing Telegram receipt edit. Glasses reconnect hydrates the authoritative state. The operator reports the final uninterrupted payment completed through this flow using automatic reconciliation, bringing the validated total to two sales/1 GRAM.
 
-The final uninterrupted order code, transaction hash and per-step logs were not supplied with that aggregate report. Add those identifiers when the operator supplies them; no identifier or timestamp is inferred from test fixtures. This closeout does not claim physical G2 hardware or microphone acceptance.
+The operator identifies the final uninterrupted order as **`TILL-RYZRUX6JTWUW`** and confirms automatic payment confirmation PASS. The transaction hash and per-step logs were not supplied. The order code and reported outcomes below are the public acceptance evidence for this closeout. Physical G2 hardware and microphone acceptance remain pending.
 
 ## Audited recovery already performed
 
@@ -22,7 +22,17 @@ The operator later confirmed the approved correction applied successfully, with 
 
 The prepared restart package targeted `fe29b70`, used schema-v5 startup verification, checked watcher health and public order/payment pages, waited for the corrected Telegram edit, compared effective credit and today's totals, then polled for120seconds and restarted once. Its read-only checker compares ledger, correction, boundary and checkpoint invariants. Local rehearsal verified the corrected state and helper/source replacement against a reconstructed database with a Docker stand-in. Those rehearsal results are recorded separately from live acceptance.
 
-The latest operator baseline establishes that `fe29b70` is deployed, payments work and totals are two sales/1 GRAM. Individual restart-stage PASS outputs and the glasses' post-restart observation were not included in that message. Preserve that distinction until the optional operator confirmation arrives. The earlier restart package's one-sale check describes its earlier point in time; after the final payment the total is two sales. Daily totals are based on `paid_at` in Asia/Dubai and can roll over independently of lifetime history.
+The operator subsequently supplied the following live results on November26,2026.
+
+| Check | Operator result |
+|---|---|
+| Final uninterrupted order `TILL-RYZRUX6JTWUW`, automatic payment confirmation | PASS |
+| Restart verification stages1–5 | PASS |
+| Duplicate allocation prevention | PASS |
+| Telegram receipt | PASS |
+| Glasses sales total | PASS |
+
+These confirmations close the pending operator acceptance items. The source is the operator's live report; individual logs were not independently inspected by Codex. The earlier restart package's one-sale check describes its earlier point in time. After the final payment, the confirmed total is **two sales / 1 GRAM**. Daily totals use `paid_at` in Asia/Dubai and can roll over independently of lifetime history.
 
 ## Preserved accounting and acceptance boundary
 
