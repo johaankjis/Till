@@ -90,6 +90,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 55 | [M7D review and deployment rehearsal](55-m7d-review-and-deployment-rehearsal.md) | Argon approval of the editor at 9ba6bda, six-stage deployment package, local rehearsal with rollbacks and negative gates (not deployed) |
 | 56 | [M7D closeout and M8 plan](56-m7d-closeout-and-m8-plan.md) | M7D live acceptance record and read-only ledger closeout; M8 live voice-to-charge inventory, verified provider facts, design, prerequisites, workers and checklist (for approval) |
 | 57 | [M8 backend voice notes](57-m8-backend-voice-notes.md) | Voice yields a form proposal only (`voice_proposal`, confirm accepts only prepared drafts), parser v2 `create_charge_v2`, Deepgram keyterms, mock-only Mac voice kit, offline/live parser benchmark with spend ledger; deviations and frontend impact |
+| 58 | [M8 voice interaction design](58-m8-voice-interaction-design.md) | VOICE_CHARGE state machine, 28/34-character lens wireframes, rows/focus/gestures, correction merge, hub prefill, accidental-confirm analysis, failure copy, V-0..V-12 acceptance map |
 
 ## References
 
