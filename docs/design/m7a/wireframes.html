@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Till M7A Native 576×288 Monochrome Wireframe Gallery (Design Proposal)</title>
+  <style>
+    :root {
+      --bg-page: #070b08;
+      --bg-panel: #0e1610;
+      --border-panel: #1f3324;
+      --lens-bg: #020503;
+      --green-lvl-2: #66b878;
+      --green-lvl-4: #b8ffca;
+      --green-lvl-5: #438f56;
+      --accent-warn: #ffd166;
+      --accent-danger: #ff6b6b;
+      --text-main: #d8eadc;
+      --text-muted: #8aa691;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      line-height: 1.45;
+    }
+    .disclaimer-banner {
+      border: 2px solid var(--accent-warn);
+      background: #1c1808;
+      color: #ffe8a3;
+      padding: 14px 18px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      font-size: 13px;
+    }
+    .disclaimer-banner strong {
+      color: var(--accent-warn);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    header h1 {
+      margin: 0 0 6px 0;
+      font-size: 20px;
+      color: var(--green-lvl-4);
+    }
+    header p {
+      margin: 0 0 16px 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .filter-btn {
+      background: var(--bg-panel);
+      color: var(--text-main);
+      border: 1px solid var(--border-panel);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .filter-btn.active {
+      background: #17301e;
+      border-color: var(--green-lvl-4);
+      color: var(--green-lvl-4);
+      font-weight: 700;
+    }
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(610px, 1fr));
+      gap: 24px;
+    }
+    .screen-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-panel);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 1px solid var(--border-panel);
+      padding-bottom: 8px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--green-lvl-4);
+    }
+    .card-tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #142418;
+      color: var(--green-lvl-2);
+      border: 1px solid #25422c;
+    }
+    /* Exact 576x288 logical G2 canvas */
+    .g2-canvas {
+      position: relative;
+      width: 576px;
+      height: 288px;
+      background: var(--lens-bg);
+      border: 1px solid #2b4731;
+      border-radius: 6px;
+      margin: 0 auto;
+      overflow: hidden;
+      box-shadow: inset 0 0 24px rgba(102, 184, 120, 0.06);
+      user-select: none;
+    }
+    .g2-region {
+      position: absolute;
+      white-space: pre;
+      overflow: hidden;
+      font-size: 15px;
+      line-height: 22px;
+      letter-spacing: 0.01em;
+    }
+    /* status: x=32, y=20, w=512, h=36, brightness=2 */
+    .g2-status {
+      left: 32px;
+      top: 20px;
+      width: 512px;
+      height: 36px;
+      color: var(--green-lvl-2);
+      border-bottom: 1px dashed rgba(102, 184, 120, 0.18);
+      display: flex;
+      align-items: center;
+    }
+    /* primary: x=24, y=68, w=528, h=88, padding=8, brightness=4, capture=1 */
+    .g2-primary {
+      left: 24px;
+      top: 68px;
+      width: 528px;
+      height: 88px;
+      padding: 8px;
+      color: var(--green-lvl-4);
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .g2-primary.confirm-card {
+      border: 1px solid var(--green-lvl-5);
+      border-radius: 8px;
+      background: rgba(67, 143, 86, 0.07);
+    }
+    /* footer: x=32, y=168, w=512, h=76, brightness=2 */
+    .g2-footer {
+      left: 32px;
+      top: 168px;
+      width: 512px;
+      height: 76px;
+      color: var(--green-lvl-2);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .g2-ruler {
+      position: absolute;
+      right: 8px;
+      bottom: 4px;
+      font-size: 10px;
+      color: #3a5c42;
+    }
+    .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .meta-table th,
+    .meta-table td {
+      text-align: left;
+      padding: 4px 8px;
+      border-bottom: 1px solid #18271c;
+      vertical-align: top;
+    }
+    .meta-table th {
+      width: 135px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .budget-bar {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      background: #09100b;
+      padding: 6px 10px;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="disclaimer-banner">
+    <strong>Design Proposal Only — Non-Native Calibration Proxy:</strong>
+    This self-contained HTML artifact renders Till's M7A proposed <code>576×288</code> 3-region container geometry
+    (<code>status</code> <code>32,20,512,36</code>; <code>primary</code> <code>24,68,528,88</code>; <code>footer</code> <code>32,168,512,76</code>)
+    for information-architecture and gesture-map review. Browser monospace fonts and CSS colors do <strong>not</strong>
+    verify Even Hub native font metrics, 16-level greyscale luminance, or physical G2 waveguide legibility. Native verification
+    requires <code>@evenrealities/evenhub-simulator@0.9.5</code> in M7D per <code>docs/50-m7a-simulator-acceptance-checklist.md</code>.
+  </div>
+
+  <header>
+    <h1>Till M7A — Native 576×288 Monochrome Merchant Wireframes (24 States)</h1>
+    <p>3-Region TextContainerProperty Architecture • Core 4-Gesture Operable (Up / Down / Click / DoubleClick=OS Exit) • Schema v4/v5 Audit-Aware</p>
+  </header>
+
+  <div class="filter-bar" id="filterBar">
+    <button class="filter-btn active" data-filter="all">All Screens (24)</button>
+    <button class="filter-btn" data-filter="core">1–5: Core Charge Flow</button>
+    <button class="filter-btn" data-filter="queue">6: Active Queue &amp; Cancel</button>
+    <button class="filter-btn" data-filter="history">7–9: History, Audit &amp; Summary</button>
+    <button class="filter-btn" data-filter="system">10–11 &amp; 0: System, Voice &amp; Guards</button>
+    <button class="filter-btn" data-filter="edge">Long Handles &amp; Edge Cases</button>
+  </div>
+
+  <div class="gallery-grid" id="galleryGrid"></div>
+
+  <script>
+    const SCREENS = [
+      {
+        id: "1A",
+        category: ["core"],
+        title: "1A. Home Dashboard — Idle / Ready Counter",
+        tag: "HOME_DASHBOARD",
+        confirmCard: false,
+        status: "TILL ● LIVE              TODAY 3.5G (4 OK)",
+        primary: [
+          "READY FOR CHARGE",
+          "Last: #V8M3K2 1 GRAM PAID (@customer_a)"
+        ],
+        footer: [
+          "ACT (1/6): > [+ New Charge]",
+          "Next: [History (4)]  •  Swipe:Menu Tap:Go"
+        ],
+        focusDefault: "[+ New Charge] (Row 0 of 6)",
+        upDown: "Cycles 6 top-level destinations: [+ New Charge], [Active Queue], [History], [Today Summary], [System Status], [Voice Shortcut]",
+        click: "Opens focused screen (NEW_CHARGE_HUB)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Root screen (Double-tap exits to OS)"
+      },
+      {
+        id: "1B",
+        category: ["core", "queue"],
+        title: "1B. Home Dashboard — Active Counter with UNDERPAID Alert",
+        tag: "HOME_DASHBOARD (ALERT)",
+        confirmCard: false,
+        status: "TILL ● LIVE  !1 ALERT    TODAY 3.5G (4 OK)",
+        primary: [
+          "! #Q7N4P9 UNDERPAID 0.6/1 GRAM (@cust_b)",
+          "Need 0.4 GRAM  •  Queue: 2 open"
+        ],
+        footer: [
+          "ACT (2/6): > [Active Queue (2 / 1 Alert)]",
+          "Next: [+ New Charge] •  Swipe:Menu Tap:Go"
+        ],
+        focusDefault: "[Active Queue (2 / 1 Alert)] (Row 1 of 6 auto-focused on alert)",
+        upDown: "Cycles 6 top-level destinations",
+        click: "Opens ACTIVE_ORDER_QUEUE focused on #Q7N4P9",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Root screen"
+      },
+      {
+        id: "2",
+        category: ["core"],
+        title: "2. New Charge Hub — Customer & Amount Draft Builder",
+        tag: "NEW_CHARGE_HUB",
+        confirmCard: false,
+        status: "NEW CHARGE DRAFT               STEP 1 OF 2",
+        primary: [
+          "TO: @alex_dubai",
+          "AMT: 1 GRAM"
+        ],
+        footer: [
+          "ACT (1/4): > [Prepare Draft ->]",
+          "Next: [Customer: @alex_dubai] • Swipe/Tap"
+        ],
+        focusDefault: "[Prepare Draft ->] when customer & amount valid",
+        upDown: "Cycles [Prepare Draft ->], [Customer: @alex_dubai], [Amount: 1 GRAM], [< Back Home]",
+        click: "Sends {type:'prepare_charge', customer_id, amount_nano} (locks prepareInFlight)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 3: [< Back Home] (or gated LongPress)"
+      },
+      {
+        id: "3A",
+        category: ["core"],
+        title: "3A. Customer Selection — Registered Seller Roster",
+        tag: "CUSTOMER_SELECT",
+        confirmCard: false,
+        status: "SELECT CUSTOMER                      (1/4)",
+        primary: [
+          "> @alex_dubai                   (Last: 1G)",
+          "  @maria_coffee_roasters        (Last: 2G)"
+        ],
+        footer: [
+          "ACT: > [Use @alex_dubai]",
+          "Down: @maria_coffee_roasters  • [< Back]"
+        ],
+        focusDefault: "Current draftCustomer or most-recent customer (Row 0)",
+        upDown: "Scrolls registered customers anchored by customer_id + [< Back]",
+        click: "Sets draftCustomer = @alex_dubai and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back to New Charge]"
+      },
+      {
+        id: "3B",
+        category: ["core", "edge"],
+        title: "3B. Customer Selection — Max 32-Char Telegram Handle (Untruncated)",
+        tag: "CUSTOMER_SELECT (32-CHAR)",
+        confirmCard: false,
+        status: "SELECT CUSTOMER                      (3/4)",
+        primary: [
+          "> @merchant_vip_customer_dubai_2026",
+          "  Last order: 5 GRAM PAID"
+        ],
+        footer: [
+          "ACT: > [Use @merchant_vip_customer_dubai_2026]",
+          "Down: [< Back to New Charge]  • Swipe/Tap"
+        ],
+        focusDefault: "Focused customer row (33 chars fits 42-col primary line without truncation)",
+        upDown: "Scrolls customer list + [< Back]",
+        click: "Selects 32-char handle in full and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back to New Charge]"
+      },
+      {
+        id: "3C",
+        category: ["core", "edge"],
+        title: "3C. Customer Selection — Empty Roster State",
+        tag: "CUSTOMER_SELECT (EMPTY)",
+        confirmCard: false,
+        status: "SELECT CUSTOMER                    0 FOUND",
+        primary: [
+          "NO CUSTOMERS JOINED YET",
+          "Buyer sends /start join_<slug> to Till Bot"
+        ],
+        footer: [
+          "ACT (1/2): > [Refresh Customer List]",
+          "Next: [< Back Home]  •  Swipe/Tap"
+        ],
+        focusDefault: "[Refresh Customer List] (Row 0)",
+        upDown: "Toggles [Refresh Customer List] / [< Back Home]",
+        click: "Requests fresh snapshot / customer list",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "4A",
+        category: ["core"],
+        title: "4A. Amount Presets — Quick Counter Denominations",
+        tag: "AMOUNT_PRESET",
+        confirmCard: false,
+        status: "SELECT AMOUNT      TO @alex_dubai    (2/7)",
+        primary: [
+          "> 1 GRAM                        (Standard)",
+          "  2 GRAM  •  5 GRAM  •  10 GRAM  • Custom"
+        ],
+        footer: [
+          "ACT: > [Select 1 GRAM]",
+          "Up: 0.5 GRAM  •  Down: 2 GRAM / Custom"
+        ],
+        focusDefault: "[1 GRAM] (or active draftAmountNano preset)",
+        upDown: "Cycles [0.5G], [1G], [2G], [5G], [10G], [Custom Amount Stepper...], [< Back]",
+        click: "Sets draftAmountNano = 1000000000 and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 6: [< Back to New Charge]"
+      },
+      {
+        id: "4B",
+        category: ["core"],
+        title: "4B. Custom Amount Stepper — Value Adjust Mode",
+        tag: "AMOUNT_CUSTOM",
+        confirmCard: false,
+        status: "CUSTOM AMOUNT      STEP: 0.5 GRAM   [EDIT]",
+        primary: [
+          "AMOUNT: 3.5 GRAM",
+          "Bounds: 0.1 .. 20 GRAM  (To: @alex_dubai)"
+        ],
+        footer: [
+          "UP: +0.5 GRAM        DOWN: -0.5 GRAM",
+          "TAP: > [Lock 3.5 GRAM & Continue]"
+        ],
+        focusDefault: "Value Adjust Mode (Up=+step, Down=-step, Click=Lock & Focus Use Amount)",
+        upDown: "Increments / decrements custom amount by active step (0.1G / 0.5G / 1G / 5G)",
+        click: "Locks 3.5 GRAM and focuses [Use 3.5 GRAM ->]",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Browse row 3: [< Back to Presets]"
+      },
+      {
+        id: "5A",
+        category: ["core"],
+        title: "5A. Explicit Charge Confirmation — Bordered Confirm Card",
+        tag: "CONFIRM_CHARGE [BORDERED]",
+        confirmCard: true,
+        status: "CONFIRM CHARGE      DFT#c91a      TTL 118s",
+        primary: [
+          "CHARGE 1 GRAM",
+          "TO @alex_dubai"
+        ],
+        footer: [
+          "ACT (1/2): > [Confirm & Send Invoice]",
+          "Down: [Cancel / Edit Draft]  •  Tap:Send"
+        ],
+        focusDefault: "[Confirm & Send Invoice] (seller-initiated) or [Cancel / Edit Draft] (unsolicited voice push)",
+        upDown: "Toggles [Confirm & Send Invoice] <-> [Cancel / Edit Draft]",
+        click: "Verifies committedConfirmDeliveryIdentity & TTL > 0, sends {type:'confirm', draft_id}",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit (does NOT confirm)",
+        backPath: "Row 1: [Cancel / Edit Draft] -> NEW_CHARGE_HUB"
+      },
+      {
+        id: "5B",
+        category: ["core", "edge"],
+        title: "5B. Explicit Confirm — Max 32-Char Handle & 9-Decimal GRAM (Untruncated)",
+        tag: "CONFIRM_CHARGE (EXTREME)",
+        confirmCard: true,
+        status: "CONFIRM CHARGE      DFT#f402      TTL 114s",
+        primary: [
+          "CHARGE 19.999999999 GRAM",
+          "TO @merchant_vip_customer_dubai_2026"
+        ],
+        footer: [
+          "ACT (1/2): > [Confirm & Send Invoice]",
+          "Down: [Cancel / Edit Draft]  •  Tap:Send"
+        ],
+        focusDefault: "[Confirm & Send Invoice] (24-char amount & 36-char recipient both <= 42 cols)",
+        upDown: "Toggles [Confirm & Send Invoice] <-> [Cancel / Edit Draft]",
+        click: "Dispatches confirm only when full amount & handle are verified rendered",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [Cancel / Edit Draft]"
+      },
+      {
+        id: "5C",
+        category: ["core", "edge"],
+        title: "5C. Stale / Blocked Draft — Confirm Disarmed on Expiry or Disconnect",
+        tag: "CONFIRM_BLOCKED [SAFE]",
+        confirmCard: true,
+        status: "! DRAFT EXPIRED OR BLOCKED        DFT#c91a",
+        primary: [
+          "CANNOT CONFIRM: DRAFT EXPIRED (120S TTL)",
+          "1 GRAM to @alex_dubai was NOT sent"
+        ],
+        footer: [
+          "ACT (1/2): > [Re-Prepare Fresh Draft]",
+          "Down: [< Back Home]  •  No charge created"
+        ],
+        focusDefault: "[Re-Prepare Fresh Draft] ([Confirm] action completely removed)",
+        upDown: "Toggles [Re-Prepare Fresh Draft] <-> [< Back Home]",
+        click: "Returns to NEW_CHARGE_HUB to request a fresh draft_id",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "6A",
+        category: ["queue"],
+        title: "6A. Waiting / Progress — Active Order Awaiting On-Chain Payment",
+        tag: "ACTIVE_ORDER_QUEUE",
+        confirmCard: false,
+        status: "WAITING (1/1 OPEN)   ● WATCHER OK  11:42s",
+        primary: [
+          "#K4M8P2  1 GRAM              @alex_dubai",
+          "Invoice sent in Telegram  •  0 / 1 GRAM"
+        ],
+        footer: [
+          "ACT (1/4): > [+ New Charge]",
+          "Down: [Cancel Order #K4M8P2...] • [< Home]"
+        ],
+        focusDefault: "[+ New Charge] (allows concurrent counter sales while order waits)",
+        upDown: "Cycles [+ New Charge], [Inspect Details #K4M8P2], [Cancel Order #K4M8P2...], [< Back Home]",
+        click: "Executes focused queue action",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 3: [< Back Home]"
+      },
+      {
+        id: "6B",
+        category: ["queue"],
+        title: "6B. Partial Payment Received (UNDERPAID) — Deficit & Memo Guidance",
+        tag: "ACTIVE_ORDER_QUEUE (UNDERPAID)",
+        confirmCard: false,
+        status: "! UNDERPAID (1/2)    ● WATCHER OK  08:15s",
+        primary: [
+          "! #Q7N4P9  GOT 0.6 OF 1 GRAM  @cust_b",
+          "STILL NEED 0.4 GRAM  (Same memo #Q7N4P9)"
+        ],
+        footer: [
+          "ACT (1/5): > [Inspect Details #Q7N4P9]",
+          "Down: [Next Queue Item (2/2)] • [Cancel..]"
+        ],
+        focusDefault: "[Inspect Details #Q7N4P9] (Row 0)",
+        upDown: "Cycles [Inspect Details], [Next Queue Item], [+ New Charge], [Cancel Order...], [< Back Home]",
+        click: "Opens HISTORY_DETAIL or advances queue item",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 4: [< Back Home]"
+      },
+      {
+        id: "6C",
+        category: ["queue"],
+        title: "6C. Cancel Open Order Confirmation — Safe Default Focus",
+        tag: "CANCEL_CONFIRM [BORDERED]",
+        confirmCard: true,
+        status: "CANCEL OPEN ORDER?     #K4M8P2     11:20s",
+        primary: [
+          "CANCEL #K4M8P2 (1 GRAM @alex_dubai)?",
+          "Late on-chain transfers go to audit/review"
+        ],
+        footer: [
+          "ACT (1/2): > [Keep Waiting (Safe)]",
+          "Down: [Confirm Cancel #K4M8P2]  • Swipe"
+        ],
+        focusDefault: "[Keep Waiting (Safe)] (Row 0 — requires explicit Down + Click to cancel)",
+        upDown: "Toggles [Keep Waiting (Safe)] <-> [Confirm Cancel #K4M8P2]",
+        click: "Row 0 returns to queue; Row 1 sends {type:'cancel_order', code:'#K4M8P2'}",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit (does NOT cancel order)",
+        backPath: "Row 0: [Keep Waiting (Safe)]"
+      },
+      {
+        id: "6D",
+        category: ["queue"],
+        title: "6D. Payment Confirmed Celebration (PAID)",
+        tag: "PAID_CELEBRATION",
+        confirmCard: false,
+        status: "✓ PAYMENT CONFIRMED      TODAY 4.5G (5 OK)",
+        primary: [
+          "✓ PAID 1 GRAM                   #K4M8P2",
+          "From @alex_dubai  (1.0 / 1 GRAM settled)"
+        ],
+        footer: [
+          "ACT (1/2): > [Done -> Home Dashboard]",
+          "Down: [+ New Charge]  •  Tap to dismiss"
+        ],
+        focusDefault: "[Done -> Home Dashboard] (or [Next Open Order] if queue non-empty)",
+        upDown: "Toggles [Done -> Home Dashboard] <-> [+ New Charge]",
+        click: "Returns to HOME_DASHBOARD or starts next charge",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [Done -> Home Dashboard]"
+      },
+      {
+        id: "7",
+        category: ["history"],
+        title: "7. Transaction History — Chronological Log with v4/v5 Audit Tags",
+        tag: "HISTORY_LIST",
+        confirmCard: false,
+        status: "HISTORY (ALL: 12)                    (2/14)",
+        primary: [
+          "> #K4M8P2 PAID 1G         @alex_dubai 14:22",
+          "  #W8R2T5 PAID* 1G [CORR] @omar_tea   13:05"
+        ],
+        footer: [
+          "ACT: > [Inspect #K4M8P2]",
+          "Up: [Filter: ALL] • Down: #W8R2T5 [CORR]"
+        ],
+        focusDefault: "Most recent order row (index 1, below [Filter: ALL | PAID | ALERTS])",
+        upDown: "Scrolls Filter -> Order rows (anchored by order.code) -> [Load Older...] -> [< Back Home]",
+        click: "Opens HISTORY_DETAIL for focused order.code (or cycles filter on Row 0)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back Home]"
+      },
+      {
+        id: "8A",
+        category: ["history"],
+        title: "8A. Transaction Detail (Page 1/2) — Standard Paid Settlement",
+        tag: "HISTORY_DETAIL (P1)",
+        confirmCard: false,
+        status: "ORDER #K4M8P2             PAID • PAGE 1/2",
+        primary: [
+          "1 GRAM RECEIVED (1.0 / 1 GRAM)",
+          "From @alex_dubai  •  Paid 14:22:09 GST"
+        ],
+        footer: [
+          "ACT (1/3): > [Page 2: On-Chain & Audit]",
+          "Down: [Repeat 1G to @alex_dubai] • [< List]"
+        ],
+        focusDefault: "[Page 2: On-Chain & Audit]",
+        upDown: "Cycles [Page 2: On-Chain & Audit], [Repeat 1G to @alex_dubai], [< Back to History List]",
+        click: "Switches to Page 2 or pre-fills NEW_CHARGE_HUB (without auto-confirming)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back to History List]"
+      },
+      {
+        id: "8B",
+        category: ["history"],
+        title: "8B. Transaction Detail (Page 2/2) — Schema v5 Audited Allocation Correction",
+        tag: "HISTORY_DETAIL (CORR-V5)",
+        confirmCard: false,
+        status: "ORDER #W8R2T5       PAID [CORR] • PAGE 2/2",
+        primary: [
+          "SETTLED VIA AUDITED CORRECTION (SCHEMA V5)",
+          "1 GRAM late tx credited • Paid 13:05:44"
+        ],
+        footer: [
+          "ACT (1/3): > [< Back to History List]",
+          "Down: [Page 1: Customer Summary] • [Home]"
+        ],
+        focusDefault: "[< Back to History List]",
+        upDown: "Cycles [< Back to History List], [Page 1: Customer Summary], [< Back Home]",
+        click: "Returns to HISTORY_LIST or toggles Page 1",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [< Back to History List]"
+      },
+      {
+        id: "8C",
+        category: ["history", "edge"],
+        title: "8C. Transaction Detail — Collision-Extended 12-Char Order Reference",
+        tag: "HISTORY_DETAIL (12-CHAR REF)",
+        confirmCard: false,
+        status: "ORDER #7F3K9Q2M6R8X    EXPIRED • PAGE 1/2",
+        primary: [
+          "0 / 2.5 GRAM RECEIVED (EXPIRED 15M TTL)",
+          "Buyer: @maria_coffee_roasters  •  11:15:00"
+        ],
+        footer: [
+          "ACT (1/3): > [Repeat 2.5G to @maria_...]",
+          "Down: [< Back to History List]  •  [Home]"
+        ],
+        focusDefault: "[Repeat 2.5G to @maria_...]",
+        upDown: "Cycles [Repeat 2.5G...], [< Back to History List], [< Back Home]",
+        click: "Pre-fills NEW_CHARGE_HUB with @maria_coffee_roasters & 2.5 GRAM",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back to History List]"
+      },
+      {
+        id: "9",
+        category: ["history"],
+        title: "9. Daily Summary — Asia/Dubai Business Day Shift Totals",
+        tag: "DAILY_SUMMARY",
+        confirmCard: false,
+        status: "TODAY SUMMARY (ASIA/DUBAI)      2026-03-31",
+        primary: [
+          "TOTAL CREDITED: 6.5 GRAM  (7 PAID ORDERS)",
+          "Std: 6 (5.5G) • Audited/Grace: 1 (1G) • !0"
+        ],
+        footer: [
+          "ACT (1/3): > [View Today's Orders]",
+          "Down: [+ New Charge]  •  [< Back Home]"
+        ],
+        focusDefault: "[View Today's Orders] (Row 0)",
+        upDown: "Cycles [View Today's Orders], [+ New Charge], [< Back Home]",
+        click: "Opens HISTORY_LIST filtered to today's PAID orders",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "10A",
+        category: ["system"],
+        title: "10A. Settings & System Status — Watcher Health & Bot Join Slug",
+        tag: "SETTINGS_STATUS (P1)",
+        confirmCard: false,
+        status: "SYSTEM STATUS                  PAGE 1 OF 2",
+        primary: [
+          "WS: CONNECTED  •  TON WATCHER: OK (LAG 2S)",
+          "Customers: 4 joined  •  Bot: join_tillcafe"
+        ],
+        footer: [
+          "ACT (1/3): > [Page 2: Device & Gates]",
+          "Down: [Force Snapshot Sync] • [< Back Home]"
+        ],
+        focusDefault: "[Page 2: Device & Gates]",
+        upDown: "Cycles [Page 2: Device & Gates], [Force Snapshot Sync], [< Back Home]",
+        click: "Toggles Page 2 or triggers ping/snapshot refresh",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "10B",
+        category: ["system"],
+        title: "10B. Settings & System Status — Degraded TON Provider / Watcher Lag",
+        tag: "SETTINGS_STATUS (DEGRADED)",
+        confirmCard: false,
+        status: "! SYSTEM STATUS: WATCHER LAG   PAGE 1 OF 2",
+        primary: [
+          "WS: CONNECTED  •  WATCHER: CATCHING_UP 38S",
+          "New charges paused if provider is unhealthy"
+        ],
+        footer: [
+          "ACT (1/3): > [Retry Health / Sync Now]",
+          "Down: [Page 2: Device & Gates] • [< Home]"
+        ],
+        focusDefault: "[Retry Health / Sync Now]",
+        upDown: "Cycles [Retry Health / Sync Now], [Page 2: Device & Gates], [< Back Home]",
+        click: "Requests backend health & snapshot sync",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "11",
+        category: ["system"],
+        title: "11. Future Voice Shortcut — Hardware Mic Gate (M5C Safe Default)",
+        tag: "VOICE_SHORTCUT (GATED)",
+        confirmCard: false,
+        status: "VOICE SHORTCUT              MIC: GATED OFF",
+        primary: [
+          "NATIVE G2 MIC STREAMING IS GATED (M5C)",
+          "Use [+ New Charge] for 2-tap counter sales"
+        ],
+        footer: [
+          "ACT (1/2): > [Go to + New Charge]",
+          "Down: [< Back Home]  •  Swipe/Tap"
+        ],
+        focusDefault: "[Go to + New Charge] (Row 0)",
+        upDown: "Toggles [Go to + New Charge] <-> [< Back Home]",
+        click: "Opens NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "0D",
+        category: ["system"],
+        title: "0D. Offline / Reconnecting Guard — Active Confirm Drafts Disarmed",
+        tag: "GUARD_OFFLINE",
+        confirmCard: false,
+        status: "! TILL OFFLINE (RETRY IN 2S)   CACHED VIEW",
+        primary: [
+          "CONNECTION LOST — AUTO-RECONNECTING",
+          "New charges paused until WS reconnects"
+        ],
+        footer: [
+          "ACT (1/2): > [Reconnect Now]",
+          "Down: [View Cached History/Queue]"
+        ],
+        focusDefault: "[Reconnect Now] (Row 0)",
+        upDown: "Toggles [Reconnect Now] <-> [View Cached History/Queue]",
+        click: "Triggers immediate WebSocket reconnect or opens read-only cached view",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Auto-restores HOME_DASHBOARD on snapshot"
+      }
+    ];
+
+    const byteLen = (str) => new TextEncoder().encode(str).length;
+
+    function renderGallery(filter) {
+      const grid = document.getElementById("galleryGrid");
+      grid.innerHTML = "";
+      const visible = SCREENS.filter(s => filter === "all" || s.category.includes(filter));
+      for (const s of visible) {
+        const pText = s.primary.join("\n");
+        const fText = s.footer.join("\n");
+        const sBytes = byteLen(s.status);
+        const pBytes = byteLen(pText);
+        const fBytes = byteLen(fText);
+
+        const card = document.createElement("div");
+        card.className = "screen-card";
+        card.innerHTML = `
+          <div class="card-header">
+            <span class="card-title">${s.title}</span>
+            <span class="card-tag">${s.tag}</span>
+          </div>
+          <div class="g2-canvas" role="img" aria-label="${s.title}">
+            <div class="g2-region g2-status">${s.status}</div>
+            <div class="g2-region g2-primary ${s.confirmCard ? "confirm-card" : ""}">${pText}</div>
+            <div class="g2-region g2-footer">${fText}</div>
+            <div class="g2-ruler">576×288 • ID 1/2/3</div>
+          </div>
+          <div class="budget-bar">
+            <span>status: ${s.status.length}/44 cols (${sBytes}/120 B)</span>
+            <span>primary: ${Math.max(...s.primary.map(l => l.length))}/42 cols (${pBytes}/220 B)</span>
+            <span>footer: ${Math.max(...s.footer.map(l => l.length))}/44 cols (${fBytes}/220 B)</span>
+          </div>
+          <table class="meta-table">
+            <tr><th>Default Focus</th><td>${s.focusDefault}</td></tr>
+            <tr><th>Up / Down</th><td>${s.upDown}</td></tr>
+            <tr><th>Click (Tap)</th><td>${s.click}</td></tr>
+            <tr><th>DoubleClick</th><td>${s.doubleClick}</td></tr>
+            <tr><th>Back / Home</th><td>${s.backPath}</td></tr>
+          </table>
+        `;
+        grid.appendChild(card);
+      }
+    }
+
+    document.getElementById("filterBar").addEventListener("click", (e) => {
+      const btn = e.target.closest(".filter-btn");
+      if (!btn) return;
+      document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderGallery(btn.dataset.filter);
+    });
+
+    renderGallery("all");
+  </script>
+</body>
+</html>
