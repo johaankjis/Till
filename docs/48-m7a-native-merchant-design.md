@@ -90,7 +90,7 @@ stateDiagram-v2
     state "2. New Charge Hub (NEW_CHARGE_HUB)" as NEW_CHARGE_HUB
     state "3. Customer Selection (CUSTOMER_SELECT)" as CUSTOMER_SELECT
     state "4A. Amount Presets (AMOUNT_PRESET)" as AMOUNT_PRESET
-    state "4B. Custom Amount Stepper (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
+    state "4B. Custom Amount Editor, coarse-to-fine (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
     state "5A. Explicit Charge Confirm (CONFIRM_CHARGE) [Bordered]" as CONFIRM_CHARGE
     state "5B. Stale / Blocked Draft (CONFIRM_BLOCKED)" as CONFIRM_BLOCKED
     state "6A. Waiting / Active Queue (ACTIVE_ORDER_QUEUE)" as ACTIVE_ORDER_QUEUE
@@ -121,8 +121,11 @@ stateDiagram-v2
     AMOUNT_PRESET --> AMOUNT_CUSTOM: Click [Custom Stepper...]
     AMOUNT_PRESET --> NEW_CHARGE_HUB: Click [< Back]
 
-    AMOUNT_CUSTOM --> NEW_CHARGE_HUB: Click [Use X.XX GRAM]
-    AMOUNT_CUSTOM --> AMOUNT_PRESET: Click [< Back to Presets]
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Up/Down snap value (5 / 1 / 0.1 GRAM grid, clamped 0.1-20)
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Click COARSE -> WHOLE -> TENTHS -> locked (focus [Use X GRAM])
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: locked - Click [Edit Again] (restart at COARSE)
+    AMOUNT_CUSTOM --> NEW_CHARGE_HUB: locked - Click [Use X GRAM] (saves exact nano, focus Prepare)
+    AMOUNT_CUSTOM --> AMOUNT_PRESET: locked - Click [< Back to Presets] (no save)
 
     CONFIRM_CHARGE --> ACTIVE_ORDER_QUEUE: Click [Send Request] -> confirm {draft_id}
     CONFIRM_CHARGE --> CONFIRM_BLOCKED: WS drop / identity unsafe
@@ -286,9 +289,15 @@ Each wireframe below depicts the 3-region character grid with region line limits
   - `4`: `[10 GRAM]` (`10000000000` nano)
   - `5`: `[Custom Stepper...]`
   - `6`: `[< Back]`
-- **Custom Amount Stepper (`AMOUNT_CUSTOM`):**
-  - **Browse Mode (`stepperEditLocked = false`):** `Up`/`Down` moves focus across `[Adjust + / -]`, `[Step: 0.1G | 0.5G | 1G | 5G]`, `[Use Amount ->]`, and `[< Back to Presets]`.
-  - **Value Adjust Mode (`stepperEditLocked = true`):** `Up` increments by `step` (clamped to `20 GRAM` max), `Down` decrements by `step` (clamped to `0.1 GRAM` min), and `Click` locks the amount and focuses `[Use Amount ->]`.
+- **Custom Amount Editor (`AMOUNT_CUSTOM`), coarse-to-fine (M7D; docs/53 §2.2, docs/54).** There is no Step row and no persisted step choice.
+  - **Opening** enters edit mode at the current selection (floored to tenths, clamped to `0.1..20 GRAM`) or `1.0 GRAM`, **always in the COARSE stage**.
+  - **Editing stages.** `Up` moves to the next multiple of the stage step above the value, `Down` to the previous multiple below it; the result is clamped to `0.1..20 GRAM` and never wraps. Below the first multiple, `Down` lands on the `0.1 GRAM` minimum (COARSE `4 -> 0.1`).
+    - **COARSE (5 GRAM):** `1 -> 5 -> 10 -> 15 -> 20`; `7.3` Down `-> 5`.
+    - **WHOLE (1 GRAM):** `7.3` Up `-> 8`, Down `-> 7`.
+    - **TENTHS (0.1 GRAM):** `+/- 0.1`.
+  - **Click while editing** advances COARSE -> WHOLE -> TENTHS -> **done**. Done locks the value and focuses `[Use X GRAM]`.
+  - **Locked rows:** `[Use X GRAM]` (saves exactly the shown nano amount, returns to `NEW_CHARGE_HUB` on `[Prepare Draft ->]`), `[Edit Again]` (restarts at COARSE from the current value), `[< Back to Presets]` (no save).
+  - **Indication:** the status line names the stage step (`CUSTOM | STEP 5 GRAM`); footer L1 previews where Up/Down go; footer L2 says what the next click does (`Click: finer (1 GRAM)`, `Click: finer (0.1 GRAM)`, `Click: done`). At a limit, primary L2 shows `Max 20 GRAM` / `Min 0.1 GRAM`.
 
 #### Variant 4A: Amount Preset Selector (`AMOUNT_PRESET`)
 ```text
@@ -303,16 +312,29 @@ Each wireframe below depicts the 3-region character grid with region line limits
 +----------------------------+
 ```
 
-#### Variant 4B: Custom Amount Stepper — Value Adjust Mode (`AMOUNT_CUSTOM`)
+#### Variant 4B: Custom Amount Editor — Editing, COARSE stage (`AMOUNT_CUSTOM`)
 ```text
 +----------------------------+
-| CUSTOM AMOUNT  STEP 0.5G   | <- status (24/28 chars)
+| CUSTOM | STEP 5 GRAM       | <- status (20/28 chars; STEP 1 GRAM / STEP 0.1 GRAM later)
 +----------------------------+
-| 3.5 GRAM                   | <- primary L1 (8/28 chars, exact amount on own line)
-| Range: 0.1 to 20 GRAM      | <- primary L2 (21/28 chars)
+| 7.3 GRAM                   | <- primary L1 (8/28 chars, exact amount on own line)
+| Range: 0.1 to 20 GRAM      | <- primary L2 (21/28; `Max 20 GRAM` / `Min 0.1 GRAM` at a limit)
 +----------------------------+
-| UP: +0.5G | DOWN: -0.5G    | <- footer L1 (23/28 chars)
-| TAP > [Lock 3.5 GRAM]      | <- footer L2 (21/28 chars)
+| Up: 10 | Down: 5 GRAM      | <- footer L1 (21/28 chars, where Up / Down go)
+| Click: finer (1 GRAM)      | <- footer L2 (21/28; then `Click: finer (0.1 GRAM)`, `Click: done`)
++----------------------------+
+```
+
+#### Variant 4B (locked): Custom Amount Editor — after `Click: done`
+```text
++----------------------------+
+| CUSTOM AMOUNT | LOCKED     | <- status (22/28 chars)
++----------------------------+
+| 7.5 GRAM                   | <- primary L1 (8/28 chars)
+| Range: 0.1 to 20 GRAM      | <- primary L2 (pre-M7C backend: `Server: 0.5 GRAM only`)
++----------------------------+
+| 1/3 > [Use 7.5 GRAM]       | <- footer L1 (20/28 chars)
+| Down: [Edit Again]         | <- footer L2 (18/28 chars)
 +----------------------------+
 ```
 
@@ -668,7 +690,7 @@ Every screen defines deterministic behavior for the 4 baseline hardware gestures
 | **`2` New Charge Hub** (`NEW_CHARGE_HUB`) | Moves `hubFocusIndex` `(i - 1 + 4) % 4`. | Moves `hubFocusIndex` `(i + 1) % 4`. | `0`: Sends **PROPOSED (M7C)** `{type:"prepare_charge", customer_id, amount_nano}` (or parameterless `{type:"prepare_charge"}` today; sets `prepareInFlight=true`). `1`: Opens `CUSTOMER_SELECT`. `2`: Opens `AMOUNT_PRESET`. `3`: Returns to `HOME_DASHBOARD`. | Calls `shutDownPageContainer(1)` (OS exit). | Returns to `HOME_DASHBOARD` (clears unsent local draft). | Jumps to selected top-level screen (discards unsent local selection). | `[Prepare Draft ->]` (index `0`) when customer & amount are valid; `[Customer]` (index `1`) if customer unset. | Row `3`: `[< Back Home]`. | Background `snapshot` updates background store only; never mutates `draftCustomer` or `draftAmountNano`. |
 | **`3` Customer Selection** (`CUSTOMER_SELECT`) | Moves `customerFocusIdx` up by 1 across **PROPOSED (M7C)** `snapshot.customers` + `[< Back]`. | Moves `customerFocusIdx` down by 1 across `snapshot.customers` + `[< Back]`. | On customer row: sets `draftCustomer = row`, returns to `NEW_CHARGE_HUB`. On `[< Back]`: returns to `NEW_CHARGE_HUB` unchanged.On empty state `[Refresh Snapshot]`: sends `{type:"request_snapshot"}`. | Calls `shutDownPageContainer(1)` (OS exit). | Returns to `NEW_CHARGE_HUB` without changing `draftCustomer`. | Disabled inside sub-pickers. | Currently selected `draftCustomer` (by `customer_id`), or index `0`. | Last row `N`: `[< Back]`. | Focus is anchored by `customer_id`; if a new customer joins mid-scroll via WS `snapshot`, the focused `customer_id` stays highlighted. |
 | **`4A` Amount Presets** (`AMOUNT_PRESET`) | Moves `presetFocusIdx` `(i - 1 + 7) % 7`. | Moves `presetFocusIdx` `(i + 1) % 7`. | On preset (`0.5`, `1`, `2`, `5`, `10` GRAM): sets `draftAmountNano`, returns to `NEW_CHARGE_HUB` with focus on `[Prepare Draft ->]`. On `[Custom Stepper...]`: opens `AMOUNT_CUSTOM`. On `[< Back]`: returns to `NEW_CHARGE_HUB`. | Calls `shutDownPageContainer(1)` (OS exit). | Returns to `NEW_CHARGE_HUB` without changing `draftAmountNano`. | Disabled inside sub-pickers. | Currently active preset matching `draftAmountNano` (default `[1 GRAM]`, index `1`). | Row `6`: `[< Back]`. | Background WS updates never alter `presetFocusIdx` or `draftAmountNano`. |
-| **`4B` Custom Amount Stepper** (`AMOUNT_CUSTOM`) | **If `stepperEditLocked`:** increments `customNano` by `stepNano` (max `20 GRAM` = `voice_contracts.MAX_ORDER_NANO`). **Else:** moves focus up across 4 rows. | **If `stepperEditLocked`:** decrements `customNano` by `stepNano` (min `0.1 GRAM`). **Else:** moves focus down across 4 rows. | **If `stepperEditLocked`:** unlocks edit mode and focuses `[Use Amount ->]`. **Else:** Row `0` enters `stepperEditLocked=true`; Row `1` cycles step (`0.1G`/`0.5G`/`1G`/`5G`); Row `2` saves `draftAmountNano` & returns to `NEW_CHARGE_HUB`; Row `3` returns to `AMOUNT_PRESET`. | Calls `shutDownPageContainer(1)` (OS exit). | If `stepperEditLocked`: exits edit mode. Else: returns to `AMOUNT_PRESET` without saving. | Disabled inside sub-pickers. | Row `0` in `stepperEditLocked = true` mode. | Row `3`: `[< Back to Presets]`. | Pure local state; immune to background WS snapshots. |
+| **`4B` Custom Amount Editor** (`AMOUNT_CUSTOM`, M7D coarse-to-fine) | **Editing:** snaps up to the next multiple of the stage step (COARSE 5 / WHOLE 1 / TENTHS 0.1 GRAM), clamped at `20 GRAM` (`voice_contracts.MAX_ORDER_NANO`); at the limit primary L2 shows `Max 20 GRAM`. **Locked:** moves focus up across 3 rows (wraps). | **Editing:** snaps down to the previous multiple, clamped at `0.1 GRAM` (below the first multiple it lands on `0.1`); at the limit primary L2 shows `Min 0.1 GRAM`. Never wraps. **Locked:** moves focus down across 3 rows. | **Editing:** COARSE -> WHOLE -> TENTHS -> done; done locks the value and focuses `[Use X GRAM]`. **Locked:** Row `0` `[Use X GRAM]` saves exactly the shown nano into the selection & returns to `NEW_CHARGE_HUB` (`[Prepare Draft ->]`); Row `1` `[Edit Again]` restarts at COARSE from the current value; Row `2` returns to `AMOUNT_PRESET` without saving. | Calls `shutDownPageContainer(1)` (OS exit). | **Editing:** leaves edit mode keeping the value, focus `[Edit Again]`. **Locked:** returns to `AMOUNT_PRESET` without saving. | Disabled inside sub-pickers. | Editing, COARSE stage, at the selection (or `1.0 GRAM`); after done: `[Use X GRAM]`. | Locked row `2`: `[< Back to Presets]`. | Pure local state; immune to background WS snapshots. The selected customer is never changed. |
 | **`5A` Explicit Charge Confirm** (`CONFIRM_CHARGE`, Bordered) | Toggles `confirmFocusIndex` between `0` (`[Discard Draft (Safe)]`) and `1` (`[Send Request]`). | Toggles `confirmFocusIndex` between `0` and `1`. | **Row `0` (Safe Default):** Sends `{type:"discard_draft"}` and returns to `NEW_CHARGE_HUB`. **Row `1`:** Verifies `committedConfirmDeliveryIdentity`, `confirmationBlocked===false`, `!confirmInFlight`; sends `{type:"confirm", draft_id}` and locks `confirmInFlight=true`. | Sends `discard_draft` and calls `shutDownPageContainer(1)` (OS exit; draft is **not** confirmed). | Sends `{type:"discard_draft"}` and returns to `NEW_CHARGE_HUB` (never confirms). | **Blocked while in `CONFIRM_CHARGE`**. | **Row `0` (`[Discard Draft (Safe)]`)** — safe default choice on every confirmation screen. | Row `0`: `[Discard Draft (Safe)]` -> `NEW_CHARGE_HUB`. | **Critical Safety:** If WS disconnects or container delivery fails, immediately transitions to `5C CONFIRM_BLOCKED` and removes `[Send Request]`. |
 | **`5C` Stale / Blocked Draft** (`CONFIRM_BLOCKED`, Bordered) | Toggles between `[Re-Prepare Draft]` (`0`) and `[< Back Home]` (`1`). | Toggles between `0` and `1`. | Row `0`: Sends `{type:"discard_draft"}` and returns to `NEW_CHARGE_HUB`. Row `1`: Returns to `HOME_DASHBOARD`. | Calls `shutDownPageContainer(1)` (OS exit). | Returns to `NEW_CHARGE_HUB`. | Blocked until user exits modal. | Row `0`: `[Re-Prepare Draft]`. | Row `1`: `[< Back Home]`. | Zero financial action possible from this state. |
 | **`6A` Waiting / Active Queue** (`ACTIVE_ORDER_QUEUE`) | Moves `queueActionIdx` up across available actions for current order. | Moves `queueActionIdx` down across available actions for current order. | Executes focused action: `[Next (i/K)]`, `[+ New Charge]`, `[Inspect ...XXXXXX]`, `[Cancel ...XXXXXX]` (opens `6C CANCEL_CONFIRM`), or `[< Back Home]`. | Calls `shutDownPageContainer(1)` (OS exit). | Returns to `HOME_DASHBOARD`. | Jumps to top-level screen. | `[+ New Charge]` (for `pending`) or `[Inspect ...XXXXXX]` (for `underpaid` / problem). | Last row: `[< Back Home]`. | Focus is anchored by `selectedOrderCode`. When `snapshot` reports order transitioned to `paid`, transitions to `6D PAID_CELEBRATION`. |

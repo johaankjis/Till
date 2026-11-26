@@ -29,12 +29,14 @@ import {
   driveTo,
   focusOf,
   iso,
+  lockEditor,
   isFinancial,
   open,
   order,
   paidOrder,
   screenOf,
   snapshot,
+  up,
   type Harness,
 } from './m7b-helpers'
 
@@ -209,11 +211,15 @@ describe('M7B lens budgets under stress data (28 / 34 chars, 1 / 2 / 2 lines)', 
         open(h, 'amount')
         visitRows()
         open(h, 'custom')
-        for (let i = 0; i < 60; i += 1) {
+        // M7D: every editor stage, across the whole range in both directions, then locked.
+        for (let stage = 0; stage < 3; stage += 1) {
+          for (let i = 0; i < 25; i += 1) {
+            check()
+            h.app.handleScroll(stage === 1 ? 1 : -1)
+          }
           check()
-          h.app.handleScroll(-1)
+          click(h)
         }
-        click(h)
         visitRows()
         open(h, 'back')
         open(h, 'back')
@@ -257,7 +263,7 @@ describe('M7B lens budgets under stress data (28 / 34 chars, 1 / 2 / 2 lines)', 
     open(h, 'amount')
     open(h, 'custom')
     for (let i = 0; i < 40; i += 1) h.app.handleScroll(-1)
-    click(h)
+    lockEditor(h)
     click(h) // [Use 20 GRAM]
     expect(h.app.getState().nav.selection.amountNano).toBe('20000000000')
     click(h) // prepare
@@ -435,4 +441,47 @@ describe('M7B native confirm delivery guard', () => {
     expect(h.sent.some(isFinancial)).toBe(false)
     controller.dispose()
   })
+})
+
+describe('M7D custom-amount editor: native containers == companion mirror in every editor state', () => {
+  const editorStates: ReadonlyArray<[string, (h: Harness) => void]> = [
+    ['coarse', () => {}],
+    ['whole', h => click(h)],
+    ['tenths', h => { click(h); click(h); up(h) }],
+    ['at max', h => { for (let i = 0; i < 5; i += 1) up(h) }],
+    ['at min', h => { click(h); for (let i = 0; i < 3; i += 1) h.app.handleScroll(1) }],
+    ['locked', h => { up(h); lockEditor(h) }],
+    ['locked, Edit Again focused', h => { lockEditor(h); down(h) }],
+  ]
+  for (const backend of ['pre-M7C', 'capable'] as const) {
+    for (const [name, setup] of editorStates) {
+      it(`${backend} / ${name}`, async () => {
+        const { h, controller } = await nativeHarness()
+        boot(
+          h,
+          backend === 'capable'
+            ? snapshot({ capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order'], customers: [{ customer_id: 1001, username: 'alex' }] })
+            : snapshot(),
+        )
+        open(h, 'new')
+        open(h, 'amount')
+        open(h, 'custom')
+        setup(h)
+        await settle(controller)
+        const view = h.app.getState().lensView
+        expect(view.merchantScreen).toBe('AMOUNT_CUSTOM')
+        const mirror = { status: fakeElement(), primary: fakeElement(), footer: fakeElement() }
+        renderCompanionMirror(mirror, view, { fallbackActive: controller.styleFallbackActive })
+        expect(transport.lastRenderedRegions).toEqual(view.regions)
+        expect({
+          status: mirror.status.textContent,
+          primary: mirror.primary.textContent,
+          footer: mirror.footer.textContent,
+        }).toEqual(transport.lastRenderedRegions)
+        expect(view.budgetViolations).toEqual([])
+        expect(h.sent.filter(isFinancial)).toEqual([])
+        controller.dispose()
+      })
+    }
+  }
 })

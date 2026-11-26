@@ -27,7 +27,11 @@ import {
   CARD_SCREENS,
   CLAMPED_FOCUS_SCREENS,
   BACKEND_DEFAULT_AMOUNT_NANO,
-  STEPPER_STEPS_NANO,
+  atStepperMax,
+  atStepperMin,
+  nextEditorStage,
+  stageStepLabel,
+  stepEditorValue,
   alertCount,
   backendCapabilities,
   cancelCardRenderable,
@@ -41,7 +45,6 @@ import {
   orderRef,
   resolveQueueOrder,
   rosterOverflow,
-  stepLabel,
   type MerchantGateFlags,
   type MerchantNavState,
   type MerchantRow,
@@ -502,23 +505,26 @@ function buildAmountPreset(b: LineBuilder, input: MerchantLensInput): ScreenText
 
 function buildAmountCustom(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const { nav } = input
-  const step = STEPPER_STEPS_NANO[nav.stepper.stepIndex] ?? STEPPER_STEPS_NANO[0]
-  const stepText = stepLabel(step)
-  const value = gramNumber(nav.stepper.valueNano) ?? '?'
+  const { valueNano, editing, stage } = nav.stepper
+  const value = gramNumber(valueNano) ?? '?'
+  if (editing) {
+    // M7D (docs/53 §2.2): the status names the active step; a limit is stated, never silent.
+    const limit = atStepperMax(valueNano) ? 'Max 20 GRAM' : atStepperMin(valueNano) ? 'Min 0.1 GRAM' : null
+    return {
+      status: [b.normal('status', [`CUSTOM | STEP ${stageStepLabel(stage)}`])],
+      primary: [
+        b.normal('primary[0]', [`${value} GRAM`]),
+        b.normal('primary[1]', [limit, 'Range: 0.1 to 20 GRAM']),
+      ],
+      l2Override: null,
+    }
+  }
   return {
-    status: [
-      b.normal('status', [
-        `CUSTOM AMOUNT | STEP ${stepText}${nav.stepper.editing ? ' *' : ''}`,
-        `CUSTOM | STEP ${stepText}`,
-      ]),
-    ],
+    status: [b.normal('status', ['CUSTOM AMOUNT | LOCKED', 'CUSTOM | LOCKED'])],
     primary: [
       b.normal('primary[0]', [`${value} GRAM`]),
-      // Browse mode keeps the footer's `Down: [...]` hint; the capability note moves here.
-      b.normal('primary[1]', [
-        !nav.stepper.editing ? capabilityNote(input) : null,
-        'Range: 0.1 to 20 GRAM',
-      ]),
+      // Locked: the footer keeps its `Down: [...]` hint; the capability note moves here.
+      b.normal('primary[1]', [capabilityNote(input), 'Range: 0.1 to 20 GRAM']),
     ],
     l2Override: null,
   }
@@ -963,13 +969,26 @@ function buildScreenText(b: LineBuilder, input: MerchantLensInput): ScreenText {
   }
 }
 
+/**
+ * Editing footer: line 1 previews exactly where Up / Down go (`max` / `min` at a limit);
+ * line 2 says what the next Click does (`Click: finer (1 GRAM)` ... `Click: done`).
+ */
 function customFooter(b: LineBuilder, input: MerchantLensInput): LensLine[] | null {
   if (input.screen !== 'AMOUNT_CUSTOM' || !input.nav.stepper.editing) return null
-  const step = stepLabel(STEPPER_STEPS_NANO[input.nav.stepper.stepIndex] ?? STEPPER_STEPS_NANO[0])
-  const value = gramNumber(input.nav.stepper.valueNano) ?? '?'
+  const { valueNano, stage } = input.nav.stepper
+  if (!isValidNanoString(valueNano)) return null
+  const target = (direction: -1 | 1, word: string): string => {
+    const next = stepEditorValue(valueNano, stage, direction)
+    return next === valueNano ? word : (gramNumber(next) ?? '?')
+  }
+  const up = target(-1, 'max')
+  const down = target(1, 'min')
+  const next = nextEditorStage(stage)
+  // The unit follows the last number shown: `Up: 10 | Down: 5 GRAM`, `Up: 5 GRAM | Down: min`.
+  const preview = down === 'min' ? `Up: ${up} GRAM | Down: min` : `Up: ${up} | Down: ${down} GRAM`
   return [
-    b.normal('footer[0]', [`UP: +${step} | DOWN: -${step}`, `UP +${step} | DOWN -${step}`]),
-    b.normal('footer[1]', [`TAP > [Lock ${value} GRAM]`, 'TAP > [Lock amount]']),
+    b.normal('footer[0]', [preview, `Up: ${up} | Down: ${down}`]),
+    b.normal('footer[1]', [next !== null ? `Click: finer (${stageStepLabel(next)})` : 'Click: done']),
   ]
 }
 

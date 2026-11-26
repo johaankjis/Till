@@ -104,12 +104,67 @@ export const AMOUNT_PRESETS_NANO: readonly string[] = Object.freeze([
 export const BACKEND_DEFAULT_AMOUNT_NANO = '500000000'
 export const STEPPER_MIN_NANO = '100000000'
 export const STEPPER_MAX_NANO = MAX_ORDER_NANO
-export const STEPPER_STEPS_NANO: readonly string[] = Object.freeze([
-  '100000000',
-  '500000000',
-  '1000000000',
-  '5000000000',
-])
+/** Value the custom editor opens at when the selection holds no valid amount. */
+export const STEPPER_DEFAULT_NANO = '1000000000'
+
+/**
+ * M7D progressive custom-amount editor (docs/53 §2.2, docs/54): Click moves
+ * COARSE (5 GRAM) -> WHOLE (1 GRAM) -> TENTHS (0.1 GRAM) -> done (locked).
+ */
+export type EditorStage = 'COARSE' | 'WHOLE' | 'TENTHS'
+export const EDITOR_STAGES: readonly EditorStage[] = Object.freeze(['COARSE', 'WHOLE', 'TENTHS'])
+export const EDITOR_STAGE_STEP_NANO: Readonly<Record<EditorStage, string>> = Object.freeze({
+  COARSE: '5000000000',
+  WHOLE: '1000000000',
+  TENTHS: '100000000',
+})
+const TENTH_NANO = 100000000n
+
+/** The stage after `stage`, or `null` when the next click locks the value (done). */
+export function nextEditorStage(stage: EditorStage): EditorStage | null {
+  const idx = EDITOR_STAGES.indexOf(stage)
+  return EDITOR_STAGES[idx + 1] ?? null
+}
+
+/** Clamp to 0.1..20 GRAM (BigInt nano; never wraps). */
+export function clampStepperNano(value: bigint): bigint {
+  const min = BigInt(STEPPER_MIN_NANO)
+  const max = BigInt(STEPPER_MAX_NANO)
+  return value < min ? min : value > max ? max : value
+}
+
+/**
+ * Editor start value: the selection amount floored to tenths and clamped to 0.1..20 GRAM, or
+ * 1.0 GRAM when the selection is not a valid nano string. (Only a repeat charge can hold a
+ * non-tenths amount, e.g. 19.999999999 -> 19.9; flooring never raises the amount.)
+ */
+export function editorStartNano(selectionNano: string | null | undefined): string {
+  if (!selectionNano || !isValidNanoString(selectionNano)) return STEPPER_DEFAULT_NANO
+  const floored = (BigInt(selectionNano) / TENTH_NANO) * TENTH_NANO
+  return clampStepperNano(floored).toString(10)
+}
+
+/**
+ * One Up (`direction = -1`) / Down (`+1`) in `stage`. Up snaps to the next multiple of the stage
+ * step strictly above the value; Down to the previous multiple strictly below it. The result is
+ * clamped to 0.1..20 GRAM, so Down below the first multiple lands on the 0.1 GRAM minimum
+ * (e.g. COARSE 4 -> 0.1, WHOLE 0.7 -> 0.1) and nothing ever wraps.
+ */
+export function stepEditorValue(valueNano: string, stage: EditorStage, direction: -1 | 1): string {
+  const value = BigInt(valueNano)
+  const step = BigInt(EDITOR_STAGE_STEP_NANO[stage])
+  const below = value % step === 0n ? value - step : (value / step) * step
+  const above = (value / step) * step + step
+  return clampStepperNano(direction < 0 ? above : below).toString(10)
+}
+
+export function atStepperMax(valueNano: string): boolean {
+  return isValidNanoString(valueNano) && BigInt(valueNano) >= BigInt(STEPPER_MAX_NANO)
+}
+
+export function atStepperMin(valueNano: string): boolean {
+  return isValidNanoString(valueNano) && BigInt(valueNano) <= BigInt(STEPPER_MIN_NANO)
+}
 
 /** docs/49 (b): the lens shows at most 20 customers and directs the seller to the companion beyond. */
 export const MAX_LENS_CUSTOMERS = 20
@@ -201,7 +256,9 @@ export interface BlockContext {
 
 export interface StepperState {
   readonly valueNano: string
-  readonly stepIndex: number
+  /** Current editing stage (meaningful while `editing`); every visit starts at COARSE. */
+  readonly stage: EditorStage
+  /** `true` while Up/Down adjust the value; `false` once locked (Use / Edit Again / Back). */
   readonly editing: boolean
 }
 
@@ -280,7 +337,7 @@ export function initialNavState(): MerchantNavState {
     focusId: null,
     focusIndexHint: 0,
     selection: INITIAL_SELECTION,
-    stepper: { valueNano: '1000000000', stepIndex: 1, editing: true },
+    stepper: { valueNano: STEPPER_DEFAULT_NANO, stage: 'COARSE', editing: true },
     historyFilter: 'ALL',
     history: EMPTY_HISTORY_PAGING,
     detail: null,
@@ -309,9 +366,9 @@ export function gramNumber(nano: string | null | undefined): string | null {
   return formatGram(nano)
 }
 
-/** Compact step label (`0.1G`, `0.5G`, `1G`, `5G`). */
-export function stepLabel(stepNano: string): string {
-  return `${formatGram(stepNano)}G`
+/** Stage step label (`5 GRAM`, `1 GRAM`, `0.1 GRAM`). */
+export function stageStepLabel(stage: EditorStage): string {
+  return `${formatGram(EDITOR_STAGE_STEP_NANO[stage])} GRAM`
 }
 
 export function orderRef(order: OrderSnapshot, flow: Pick<TillFlowState, 'displayRefs'>): string {
@@ -576,12 +633,12 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('back', '< Back'),
       ]
     case 'AMOUNT_CUSTOM': {
+      // While editing there is one row: Up/Down adjust the value, Click advances the stage.
+      if (nav.stepper.editing) return [row('adjust', 'Click: finer step')]
       const value = gramNumber(nav.stepper.valueNano) ?? '?'
-      const step = STEPPER_STEPS_NANO[nav.stepper.stepIndex] ?? STEPPER_STEPS_NANO[0]
       return [
-        row('adjust', 'Adjust + / -'),
-        row('step', `Step: ${stepLabel(step)}`),
         row('use', `Use ${value} GRAM`, 'Use Amount ->'),
+        row('edit', 'Edit Again'),
         row('back', '< Back to Presets'),
       ]
     }
@@ -703,7 +760,7 @@ export function defaultFocusId(screen: MerchantScreenId, ctx: RowContext): strin
       return match ? presetRowId(match) : 'custom'
     }
     case 'AMOUNT_CUSTOM':
-      return 'adjust'
+      return nav.stepper.editing ? 'adjust' : 'use'
     case 'CONFIRM_CHARGE':
       return 'discard'
     case 'CONFIRM_BLOCKED':

@@ -22,6 +22,7 @@ import {
   focusOf,
   focusRow,
   iso,
+  lockEditor,
   isFinancial,
   open,
   order,
@@ -145,9 +146,9 @@ describe('M7B explicit Back rows', () => {
     })
   }
 
-  it('AMOUNT_CUSTOM: Click locks the value, then [< Back to Presets] returns to presets', () => {
+  it('AMOUNT_CUSTOM: Click x3 (whole, tenths, done) locks the value, then [< Back to Presets] returns to presets', () => {
     const h = prepared('AMOUNT_CUSTOM')
-    click(h)
+    expect(lockEditor(h)).toBe(3) // M7D: coarse -> whole -> tenths -> done
     expect(focusOf(h)).toBe('use')
     open(h, 'back')
     expect(screenOf(h)).toBe('AMOUNT_PRESET')
@@ -158,7 +159,7 @@ describe('M7B explicit Back rows', () => {
     for (const screen of MERCHANT_ROUTE_SCREENS) {
       if (screen === 'HOME_DASHBOARD') continue
       const h = prepared(screen)
-      if (screen === 'AMOUNT_CUSTOM') click(h) // leave value-adjust mode
+      if (screen === 'AMOUNT_CUSTOM') lockEditor(h) // leave edit mode (M7D: three clicks)
       const ids = h.app.getState().lensView.rowIds
       expect(ids.some(id => safeRows.has(id))).toBe(true)
     }
@@ -358,21 +359,23 @@ describe('M7B explicit charge confirmation (owner decision 1)', () => {
     expect(view.regions.footer).toContain('Picked other customer')
   })
 
-  it('custom stepper: Up/Down adjust within 0.1..20 GRAM, Click locks, [Use] returns to the hub', () => {
+  it('custom editor: Up/Down adjust within 0.1..20 GRAM (no wrap), Click advances stages then locks, [Use] returns to the hub', () => {
     const h = prepared('AMOUNT_CUSTOM')
     expect(h.app.getState().lensView.regions.primary).toBe('0.5 GRAM\nRange: 0.1 to 20 GRAM')
     for (let i = 0; i < 100; i += 1) up(h)
     expect(h.app.getState().nav.stepper.valueNano).toBe('20000000000')
     for (let i = 0; i < 400; i += 1) down(h)
     expect(h.app.getState().nav.stepper.valueNano).toBe('100000000')
-    up(h) // +0.5G
-    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('0.6 GRAM')
-    expect(h.app.getState().lensView.regions.footer).toBe('UP: +0.5G | DOWN: -0.5G\nTAP > [Lock 0.6 GRAM]')
-    click(h)
+    click(h) // -> WHOLE
+    click(h) // -> TENTHS
+    up(h) // +0.1
+    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('0.2 GRAM')
+    expect(h.app.getState().lensView.regions.footer).toBe('Up: 0.3 | Down: 0.1 GRAM\nClick: done')
+    click(h) // done
     expect(focusOf(h)).toBe('use')
     click(h)
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
-    expect(h.app.getState().nav.selection.amountNano).toBe('600000000')
+    expect(h.app.getState().nav.selection.amountNano).toBe('200000000')
     expect(h.sent).toEqual([])
   })
 

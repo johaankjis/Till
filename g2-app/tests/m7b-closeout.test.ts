@@ -1,7 +1,7 @@
 /** M7B closeout: Argon LOW-1..3 and the paired-status wording (docs/51 §5). */
 import { describe, expect, it } from 'vitest'
 import {
-  HANDLE_32, OPEN_CODE, boot, click, createHarness, down, driveTo, focusOf, open, order, snapshot, standardSnapshot, up,
+  HANDLE_32, OPEN_CODE, boot, createHarness, down, driveTo, focusOf, lockEditor, open, order, snapshot, standardSnapshot, up,
 } from './m7b-helpers'
 
 describe('M7B closeout fixes', () => {
@@ -39,11 +39,11 @@ describe('M7B closeout fixes', () => {
   it('LOW-3: locked custom amount keeps the footer Down hint; capability note moves to primary', () => {
     const h = createHarness()
     driveTo(h, 'AMOUNT_CUSTOM')
-    up(h)
-    click(h) // lock -> focus [Use ...]
+    up(h) // coarse: 0.5 -> 5 GRAM
+    lockEditor(h) // M7D: three clicks (whole, tenths, done) lock -> focus [Use ...]
     const view = h.app.getState().lensView
-    expect(view.regions.primary).toBe('1 GRAM\nServer: 0.5 GRAM only')
-    expect(view.regions.footer).toBe('3/4 > [Use 1 GRAM]\nDown: [< Back to Presets]')
+    expect(view.regions.primary).toBe('5 GRAM\nServer: 0.5 GRAM only')
+    expect(view.regions.footer).toBe('1/3 > [Use 5 GRAM]\nDown: [Edit Again]')
     expect(view.budgetViolations).toEqual([])
   })
 

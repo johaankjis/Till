@@ -6,7 +6,8 @@
  * controller's `TillG2FlowTarget`, so the SDK bridge drives it exactly like the legacy store.
  *
  * Safety invariants:
- * - Up/Down only move focus (or adjust the custom stepper value). Click activates the focused row.
+ * - Up/Down only move focus (or adjust the custom editor value). Click activates the focused row
+ *   (in the custom editor, Click while editing advances COARSE -> WHOLE -> TENTHS -> locked).
  * - `confirm {draft_id}` is sent ONLY by Click on the focused `[Send Request]` row of a
  *   CONFIRM_CHARGE card showing a draft solicited by `prepare_charge` on the current connection.
  *   A freshly shown card always focuses `[Discard Draft (Safe)]`; focus is clamped, so only
@@ -44,9 +45,9 @@ import {
   HISTORY_FILTERS,
   HISTORY_PAGE_LIMIT,
   INITIAL_SELECTION,
-  STEPPER_MAX_NANO,
-  STEPPER_MIN_NANO,
-  STEPPER_STEPS_NANO,
+  editorStartNano,
+  nextEditorStage,
+  stepEditorValue,
   backendCapabilities,
   computeRows,
   customerRoster,
@@ -123,12 +124,6 @@ const MENU_BLOCKED_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScre
   'GUARD_ORIGIN',
   'GUARD_OFFLINE',
 ])
-
-function clampNano(value: bigint): bigint {
-  const min = BigInt(STEPPER_MIN_NANO)
-  const max = BigInt(STEPPER_MAX_NANO)
-  return value < min ? min : value > max ? max : value
-}
 
 export class MerchantApp {
   readonly store: TillFlowStore
@@ -608,11 +603,10 @@ export class MerchantApp {
     if (screen !== this.nav.route) return // guard screens: single row
 
     if (screen === 'AMOUNT_CUSTOM' && this.nav.stepper.editing) {
-      const step = BigInt(STEPPER_STEPS_NANO[this.nav.stepper.stepIndex] ?? STEPPER_STEPS_NANO[0])
-      const current = BigInt(this.nav.stepper.valueNano)
-      // Up increments, Down decrements (docs48 4B).
-      const next = clampNano(direction < 0 ? current + step : current - step)
-      this.setNav({ stepper: { ...this.nav.stepper, valueNano: next.toString(10) } })
+      // Up increments, Down decrements (docs48 4B): snap to the stage grid, clamp, never wrap.
+      // At a limit the value stays put and the lens shows `Max 20 GRAM` / `Min 0.1 GRAM`.
+      const { valueNano, stage } = this.nav.stepper
+      this.setNav({ stepper: { ...this.nav.stepper, valueNano: stepEditorValue(valueNano, stage, direction) } })
       this.emit()
       return
     }
@@ -809,30 +803,30 @@ export class MerchantApp {
     this.navigate('NEW_CHARGE_HUB', 'prepare')
   }
 
+  /** Opens the custom editor in edit mode, ALWAYS at the coarse stage (no persisted step). */
   private openStepper(): void {
-    const amount = this.nav.selection.amountNano
-    const start = isValidNanoString(amount) ? clampNano(BigInt(amount)) : BigInt('1000000000')
     this.navigate('AMOUNT_CUSTOM', 'adjust', {
-      stepper: { valueNano: start.toString(10), stepIndex: this.nav.stepper.stepIndex, editing: true },
+      stepper: { valueNano: editorStartNano(this.nav.selection.amountNano), stage: 'COARSE', editing: true },
     })
   }
 
   private activateStepper(rowId: string): void {
     const stepper = this.nav.stepper
     if (stepper.editing) {
-      // Click while adjusting locks the value and focuses [Use Amount ->].
+      // Click while editing: COARSE -> WHOLE -> TENTHS -> done (lock, focus [Use X GRAM]).
+      const next = nextEditorStage(stepper.stage)
+      if (next !== null) {
+        this.setNav({ stepper: { ...stepper, stage: next } })
+        this.emit()
+        return
+      }
       this.setNav({ stepper: { ...stepper, editing: false } })
       return this.navigate('AMOUNT_CUSTOM', 'use')
     }
-    if (rowId === 'adjust') {
-      this.setNav({ stepper: { ...stepper, editing: true } })
-      this.emit()
-      return
-    }
-    if (rowId === 'step') {
-      this.setNav({ stepper: { ...stepper, stepIndex: (stepper.stepIndex + 1) % STEPPER_STEPS_NANO.length } })
-      this.emit()
-      return
+    if (rowId === 'edit') {
+      // Edit Again: restart at the coarse stage from the current (locked) value.
+      this.setNav({ stepper: { ...stepper, stage: 'COARSE', editing: true } })
+      return this.navigate('AMOUNT_CUSTOM', 'adjust')
     }
     if (rowId === 'use') {
       this.setNav({ selection: { ...this.nav.selection, amountNano: stepper.valueNano } })
@@ -975,9 +969,10 @@ export class MerchantApp {
         return this.navigate('NEW_CHARGE_HUB', 'amount')
       case 'AMOUNT_CUSTOM':
         if (this.nav.stepper.editing) {
+          // Back while editing: leave edit mode keeping the value; focus [Edit Again]
+          // (the old behaviour left focus on [Adjust]; Click there re-enters editing).
           this.setNav({ stepper: { ...this.nav.stepper, editing: false } })
-          this.emit()
-          return
+          return this.navigate('AMOUNT_CUSTOM', 'edit')
         }
         return this.navigate('AMOUNT_PRESET')
       case 'CONFIRM_CHARGE':

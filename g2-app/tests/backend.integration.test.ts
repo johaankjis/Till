@@ -184,10 +184,12 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
     focusRow(h, 'customer:1002')
     click(h)
     open(h, 'amount')
-    open(h, 'custom') // editing from 0.5 GRAM with a 0.5G step
-    up(h)
-    up(h)
-    click(h) // lock 1.5 GRAM
+    open(h, 'custom') // editing from 0.5 GRAM, coarse stage (M7D)
+    click(h) // -> WHOLE
+    up(h) // 1 GRAM
+    click(h) // -> TENTHS
+    for (let i = 0; i < 5; i += 1) up(h) // 1.5 GRAM
+    click(h) // done: lock 1.5 GRAM
     click(h) // [Use 1.5 GRAM]
     expect(screen()).toBe('NEW_CHARGE_HUB')
     focusRow(h, 'prepare')

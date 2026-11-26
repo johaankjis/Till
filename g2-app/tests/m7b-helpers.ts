@@ -290,5 +290,19 @@ export function driveTo(h: Harness, screen: MerchantScreenId): void {
   }
 }
 
+/**
+ * M7D: clicks through the remaining editor stages (COARSE -> WHOLE -> TENTHS -> done) so the
+ * custom amount is locked and `[Use X GRAM]` is focused. Returns the number of clicks used.
+ */
+export function lockEditor(h: Harness): number {
+  let clicks = 0
+  while (h.app.getState().nav.route === 'AMOUNT_CUSTOM' && h.app.getState().nav.stepper.editing) {
+    if (clicks >= 3) throw new Error('editor did not lock within three clicks')
+    click(h)
+    clicks += 1
+  }
+  return clicks
+}
+
 export const isFinancial = (cmd: ClientCommandMessage): boolean =>
   cmd.type === 'confirm' || cmd.type === 'cancel'

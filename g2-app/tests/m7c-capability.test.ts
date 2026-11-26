@@ -29,6 +29,7 @@ import {
   focusOf,
   focusRow,
   iso,
+  lockEditor,
   open,
   order,
   paidOrder,
@@ -220,9 +221,13 @@ describe('M7C parameterised prepare (owner scope 1-3)', () => {
     boot(h, capable())
     open(h, 'new')
     open(h, 'amount')
-    open(h, 'custom') // editing, value starts at the selection (0.5 GRAM), step 0.5G
-    for (let i = 0; i < 4; i += 1) up(h) // 2.5 GRAM
-    click(h) // lock -> [Use 2.5 GRAM]
+    open(h, 'custom') // editing, value starts at the selection (0.5 GRAM), coarse stage
+    click(h) // -> WHOLE (1 GRAM)
+    up(h)
+    up(h) // 2 GRAM
+    click(h) // -> TENTHS (0.1 GRAM)
+    for (let i = 0; i < 5; i += 1) up(h) // 2.5 GRAM
+    click(h) // done: lock -> [Use 2.5 GRAM]
     expect(focusOf(h)).toBe('use')
     expect(h.app.getState().lensView.regions.primary).toBe('2.5 GRAM\nRange: 0.1 to 20 GRAM')
     click(h)
@@ -240,7 +245,7 @@ describe('M7C parameterised prepare (owner scope 1-3)', () => {
     open(h, 'amount')
     open(h, 'custom')
     for (let i = 0; i < 60; i += 1) up(h) // clamped at 20 GRAM
-    click(h)
+    lockEditor(h)
     click(h) // [Use 20 GRAM]
     focusRow(h, 'prepare')
     click(h)

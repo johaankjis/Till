@@ -430,23 +430,23 @@
       {
         id: "4B",
         category: ["core"],
-        title: "4B. Custom Amount Stepper — Value Adjust Mode",
+        title: "4B. Custom Amount Editor — Editing (coarse-to-fine, M7D)",
         tag: "AMOUNT_CUSTOM",
         confirmCard: false,
-        status: "CUSTOM AMOUNT  STEP 0.5G",
+        status: "CUSTOM | STEP 5 GRAM",
         primary: [
-          "3.5 GRAM",
+          "7.3 GRAM",
           "Range: 0.1 to 20 GRAM"
         ],
         footer: [
-          "UP: +0.5G | DOWN: -0.5G",
-          "TAP > [Lock 3.5 GRAM]"
+          "Up: 10 | Down: 5 GRAM",
+          "Click: finer (1 GRAM)"
         ],
-        focusDefault: "Value Adjust Mode (Up=+step, Down=-step, Click=Lock & Focus Use Amount)",
-        upDown: "Increments / decrements custom amount (0 < amount <= 20 GRAM = voice_contracts.MAX_ORDER_NANO)",
-        click: "Locks 3.5 GRAM and focuses [Use 3.5 GRAM ->]",
+        focusDefault: "Editing, always COARSE stage at the selection (or 1.0 GRAM); no Step row",
+        upDown: "Snap to the next / previous multiple of 5 / 1 / 0.1 GRAM (stage); clamped 0.1..20, never wraps; at a limit primary L2 = Max 20 GRAM / Min 0.1 GRAM",
+        click: "COARSE -> WHOLE -> TENTHS -> done; done locks and focuses [Use X GRAM]. Locked rows: [Use X GRAM], [Edit Again], [< Back to Presets]",
         doubleClick: "shutDownPageContainer(1) -> Even OS exit",
-        backPath: "Browse row 3: [< Back to Presets]"
+        backPath: "Locked row 2: [< Back to Presets] (no save)"
       },
       {
         id: "5A",

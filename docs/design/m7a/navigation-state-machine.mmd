@@ -21,7 +21,7 @@ stateDiagram-v2
     state "2. New Charge Hub (NEW_CHARGE_HUB)" as NEW_CHARGE_HUB
     state "3. Customer Selection (CUSTOMER_SELECT)" as CUSTOMER_SELECT
     state "4A. Amount Presets (AMOUNT_PRESET)" as AMOUNT_PRESET
-    state "4B. Custom Amount Stepper (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
+    state "4B. Custom Amount Editor, coarse-to-fine (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
     state "5A/5B. Explicit Charge Confirm (CONFIRM_CHARGE) [Bordered]" as CONFIRM_CHARGE
     state "5C. Stale / Blocked Draft (CONFIRM_BLOCKED) [Bordered]" as CONFIRM_BLOCKED
     state "6A/6B. Waiting / Partial / Active Queue (ACTIVE_ORDER_QUEUE)" as ACTIVE_ORDER_QUEUE
@@ -52,8 +52,11 @@ stateDiagram-v2
     AMOUNT_PRESET --> AMOUNT_CUSTOM: Click [Custom Stepper...]
     AMOUNT_PRESET --> NEW_CHARGE_HUB: Click [< Back]
 
-    AMOUNT_CUSTOM --> NEW_CHARGE_HUB: Click [Use X.XX GRAM]
-    AMOUNT_CUSTOM --> AMOUNT_PRESET: Click [< Back to Presets]
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Up/Down snap value (5 / 1 / 0.1 GRAM grid, clamped 0.1-20)
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Click COARSE -> WHOLE -> TENTHS -> locked (focus [Use X GRAM])
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: locked - Click [Edit Again] (restart at COARSE)
+    AMOUNT_CUSTOM --> NEW_CHARGE_HUB: locked - Click [Use X GRAM] (saves exact nano, focus Prepare)
+    AMOUNT_CUSTOM --> AMOUNT_PRESET: locked - Click [< Back to Presets] (no save)
 
     CONFIRM_CHARGE --> ACTIVE_ORDER_QUEUE: Click [Send Request] -> confirm {draft_id}
     CONFIRM_CHARGE --> CONFIRM_BLOCKED: WS drop / identity unsafe

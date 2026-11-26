@@ -42,7 +42,10 @@ function mulberry32(seed: number): () => number {
 }
 
 type Gesture = 'up' | 'down' | 'click' | 'double_click' | 'long_press' | 'menu'
-type EventName = Gesture | 'deliver' | 'chain' | 'disconnect' | 'reconnect' | 'unsolicited' | 'watcher' | 'tick'
+type EventName =
+  | Gesture
+  | 'deliver' | 'chain' | 'disconnect' | 'reconnect' | 'unsolicited' | 'watcher' | 'tick'
+  | 'to_editor'
 
 interface SentRecord {
   cmd: ClientCommandMessage
@@ -233,7 +236,12 @@ class FakeBackend {
   }
 }
 
-function runSequence(seed: number, steps: number, capable = false) {
+/**
+ * `editorBias` (M7D): adds a `to_editor` event that walks Home -> [+ New Charge] -> [Amount] ->
+ * [Custom Stepper...] with real Down/Click gestures (each recorded as that gesture), so a large
+ * share of every walk is spent inside the progressive custom-amount editor.
+ */
+function runSequence(seed: number, steps: number, capable = false, editorBias = false) {
   const rnd = mulberry32(seed)
   const clock = new ManualClock()
   const backend = new FakeBackend(rnd, clock, capable)
@@ -274,7 +282,9 @@ function runSequence(seed: number, steps: number, capable = false) {
   }
 
   const GESTURES: ReadonlySet<EventName> = new Set(['up', 'down', 'click', 'double_click', 'long_press', 'menu'])
+  let editorEvents = 0
   const act = (event: EventName, fn: () => void): void => {
+    if (GESTURES.has(event) && app.getState().merchantScreen === 'AMOUNT_CUSTOM') editorEvents += 1
     // Pre-gesture state is captured eagerly for gestures. Server events record `pre: null`
     // semantics via the event name: any confirm/cancel during them is a violation anyway.
     const pre = GESTURES.has(event) ? app.getState() : (null as unknown as MerchantAppState)
@@ -291,10 +301,23 @@ function runSequence(seed: number, steps: number, capable = false) {
     app.applySnapshot(backend.snap(), true)
   })
 
+  /** One real gesture toward the editor (Down to the wanted row, then Click). */
+  const towardEditor = (): boolean => {
+    const s = app.getState()
+    const want = ({ HOME_DASHBOARD: 'new', NEW_CHARGE_HUB: 'amount', AMOUNT_PRESET: 'custom' } as Record<string, string>)[
+      s.merchantScreen
+    ]
+    if (!want || !s.lensView.rowIds.includes(want)) return false
+    if (s.lensView.focusedRowId === want) act('click', () => app.handleTap())
+    else act('down', () => app.handleScroll(1))
+    return true
+  }
+
   const weighted: Array<[number, EventName]> = [
     [18, 'up'], [22, 'down'], [26, 'click'], [2, 'double_click'], [2, 'long_press'], [2, 'menu'],
     [16, 'deliver'], [4, 'chain'], [2, 'disconnect'], [3, 'reconnect'], [1, 'unsolicited'],
     [1, 'watcher'], [2, 'tick'],
+    ...(editorBias ? ([[30, 'to_editor']] as Array<[number, EventName]>) : []),
   ]
   const total = weighted.reduce((sum, [w]) => sum + w, 0)
   for (let i = 0; i < steps; i += 1) {
@@ -371,10 +394,15 @@ function runSequence(seed: number, steps: number, capable = false) {
       case 'tick':
         act(event, () => clock.advance(5000))
         break
+      case 'to_editor':
+        for (let k = 0; k < 12 && app.getState().merchantScreen !== 'AMOUNT_CUSTOM'; k += 1) {
+          if (!towardEditor()) break
+        }
+        break
     }
   }
   app.dispose()
-  return { records, backend }
+  return { records, backend, editorEvents }
 }
 
 describe('M7B accidental confirmation prevention (seeded property test)', () => {
@@ -688,4 +716,135 @@ describe('M7B reconnect recovery', () => {
     click(h)
     expect(h.sent.some(c => c.type === 'confirm')).toBe(false)
   })
+})
+
+describe('M7D progressive custom-amount editor (seeded property test)', () => {
+  const EDITOR_SCREENS = new Set(['AMOUNT_PRESET', 'AMOUNT_CUSTOM'])
+
+  function checkEditorWalk(capable: boolean, seeds: [number, number]) {
+    let editorGestures = 0
+    let stageClicks = 0
+    let locks = 0
+    let confirms = 0
+    let prepares = 0
+    let editorCommands = 0
+    let editorVisits = 0
+    for (let seed = seeds[0]; seed <= seeds[1]; seed += 1) {
+      const { records, backend, editorEvents } = runSequence(seed, 80, capable, true)
+      editorVisits += editorEvents
+      for (const rec of records) {
+        const { cmd, pre } = rec
+        if (cmd.type === 'confirm' || cmd.type === 'cancel' || cmd.type === 'prepare_charge') {
+          expect(rec.event, `seed ${seed}: ${cmd.type} outside a click`).toBe('click')
+        }
+        if (!pre) continue
+        const where = `seed ${seed}: ${cmd.type} during ${rec.event} on ${pre.merchantScreen}/${pre.lensView.focusedRowId}`
+        if (EDITOR_SCREENS.has(pre.merchantScreen)) {
+          // The editor and the preset picker never send anything. The only exception is the
+          // pre-existing double-tap OS exit, which may discard an unconfirmed draft.
+          editorCommands += 1
+          expect(rec.event, where).toBe('double_click')
+          expect(cmd.type, where).toBe('discard_draft')
+        }
+        if (cmd.type === 'prepare_charge') {
+          prepares += 1
+          expect(pre.merchantScreen, where).toBe('NEW_CHARGE_HUB')
+          expect(pre.lensView.focusedRowId, where).toBe('prepare')
+          if (capable) {
+            const sel = pre.nav.selection
+            expect(cmd, where).toEqual({
+              type: 'prepare_charge',
+              ...(sel.customer?.customerId != null ? { customer_id: sel.customer.customerId } : {}),
+              amount_nano: sel.amountNano,
+            })
+          } else {
+            expect(Object.keys(cmd), where).toEqual(['type'])
+          }
+        }
+        if (cmd.type === 'confirm') {
+          confirms += 1
+          expect(pre.merchantScreen, where).toBe('CONFIRM_CHARGE')
+          expect(pre.lensView.focusedRowId, where).toBe('send')
+          expect(pre.lensView.sendAvailable, where).toBe(true)
+          expect(cmd.draft_id, where).toBe(pre.nav.confirm?.draftId)
+          expect(rec.cardFresh, `${where}: first click on a fresh card`).toBe(false)
+          expect(backend.draftEpoch.get(cmd.draft_id), where).toBe(rec.epoch)
+        }
+        if (cmd.type === 'cancel') {
+          expect(pre.merchantScreen, where).toBe('CANCEL_CONFIRM')
+          expect(pre.lensView.focusedRowId, where).toBe('cancel')
+        }
+      }
+      // Every created charge maps to exactly one legitimate confirm (none from the editor).
+      const confirmed = new Set(records.filter(r => r.cmd.type === 'confirm').map(r => (r.cmd as { draft_id: string }).draft_id))
+      for (const draft of backend.createdByDraft.keys()) expect(confirmed.has(draft), `seed ${seed}: charge without confirm`).toBe(true)
+    }
+    // Replay a few walks to measure how much editor time they contain (gestures, not commands).
+    for (let seed = seeds[0]; seed < seeds[0] + 200; seed += 1) {
+      const h = createHarness({ gates: { longPress: true, menu: true } })
+      boot(h, capable
+        ? standardSnapshot({ capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order'], customers: [{ customer_id: 1001, username: 'alex' }] })
+        : standardSnapshot())
+      open(h, 'new')
+      if (capable) {
+        open(h, 'customer')
+        open(h, 'customer:1001')
+      }
+      open(h, 'amount')
+      open(h, 'custom')
+      const rnd = mulberry32(seed)
+      for (let i = 0; i < 40; i += 1) {
+        // Re-enter the editor whenever a gesture left it (Use -> hub, Back -> presets).
+        if (screenOf(h) === 'NEW_CHARGE_HUB') open(h, 'amount')
+        if (screenOf(h) === 'AMOUNT_PRESET') open(h, 'custom')
+        expect(screenOf(h)).toBe('AMOUNT_CUSTOM')
+        const pre = h.app.getState()
+        const sentBefore = h.sent.length
+        const r = rnd()
+        if (r < 0.35) up(h)
+        else if (r < 0.7) down(h)
+        else if (r < 0.95) click(h)
+        else h.app.handleLongPress()
+        const post = h.app.getState()
+        // No gesture inside the editor sends anything (prepare, confirm, cancel or otherwise).
+        expect(h.sent.slice(sentBefore), `seed ${seed}: editor gesture sent a command`).toEqual([])
+        editorGestures += 1
+        if (pre.nav.stepper.editing && post.nav.stepper.editing && pre.nav.stepper.stage !== post.nav.stepper.stage) stageClicks += 1
+        if (pre.nav.stepper.editing && !post.nav.stepper.editing) locks += 1
+        // Editor invariants: tenths precision within 0.1..20 GRAM (never wraps); the customer
+        // chosen before entering is untouched; every frame fits the lens budgets.
+        const v = BigInt(post.nav.stepper.valueNano)
+        expect(v % 100000000n).toBe(0n)
+        expect(v >= 100000000n && v <= 20000000000n).toBe(true)
+        if (pre.nav.stepper.editing && post.nav.stepper.editing && pre.nav.stepper.stage === post.nav.stepper.stage) {
+          const delta = v - BigInt(pre.nav.stepper.valueNano)
+          expect(delta > -5000000000n - 1n && delta < 5000000000n + 1n).toBe(true)
+        }
+        expect(post.nav.selection.customer).toEqual(pre.nav.selection.customer)
+        expect(post.lensView.budgetViolations).toEqual([])
+      }
+      expect(h.sent, `seed ${seed}: editor gestures sent commands`).toEqual([])
+    }
+    return { editorGestures, stageClicks, locks, confirms, prepares, editorCommands, editorVisits }
+  }
+
+  it('pre-M7C backend: 1500 editor-biased walks never send from the editor; confirm only via Send', () => {
+    const stats = checkEditorWalk(false, [40_001, 41_500])
+    expect(stats.editorGestures).toBeGreaterThan(3000)
+    expect(stats.stageClicks).toBeGreaterThan(500)
+    expect(stats.locks).toBeGreaterThan(200)
+    expect(stats.prepares).toBeGreaterThan(100)
+    expect(stats.confirms).toBeGreaterThan(5)
+    expect(stats.editorVisits).toBeGreaterThan(5000) // random-walk gestures inside AMOUNT_CUSTOM
+  }, 120_000)
+
+  it('capable backend: 1500 editor-biased walks; prepare carries exactly the selection; confirm only via Send', () => {
+    const stats = checkEditorWalk(true, [50_001, 51_500])
+    expect(stats.editorGestures).toBeGreaterThan(3000)
+    expect(stats.stageClicks).toBeGreaterThan(500)
+    expect(stats.locks).toBeGreaterThan(200)
+    expect(stats.prepares).toBeGreaterThan(100)
+    expect(stats.confirms).toBeGreaterThan(5)
+    expect(stats.editorVisits).toBeGreaterThan(5000) // random-walk gestures inside AMOUNT_CUSTOM
+  }, 120_000)
 })
