@@ -88,6 +88,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 53 | [M7C acceptance and M7D plan](53-m7c-acceptance-and-m7d-plan.md) | M7C Mac acceptance record with open items, custom-amount editor review, M7D deployment and live acceptance plan (prepared, not executed) |
 | 54 | [M7D progressive amount editor](54-m7d-progressive-amount-editor.md) | Coarse-to-fine custom amount editor (5 / 1 / 0.1 GRAM stages, no Step row): behaviour, deviations, tests |
 | 55 | [M7D review and deployment rehearsal](55-m7d-review-and-deployment-rehearsal.md) | Argon approval of the editor at 9ba6bda, six-stage deployment package, local rehearsal with rollbacks and negative gates (not deployed) |
+| 56 | [M7D closeout and M8 plan](56-m7d-closeout-and-m8-plan.md) | M7D live acceptance record and read-only ledger closeout; M8 live voice-to-charge inventory, verified provider facts, design, prerequisites, workers and checklist (for approval) |
 
 ## References
 
