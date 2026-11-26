@@ -85,6 +85,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 49 | [M7B-M7D implementation plan](49-m7b-m7d-implementation-plan.md) | Verified current protocol, four proposed M7C backend additions, staged roadmap |
 | 50 | [M7A simulator acceptance checklist](50-m7a-simulator-acceptance-checklist.md) | Mac simulator acceptance and glyph-calibration checks (wireframes and state diagram in design/m7a/) |
 | 52 | [M7C implementation notes](52-m7c-implementation-notes.md) | Parameterised prepare, roster, cross-day history, read-only detail provenance; capability negotiation and mixed-version safety |
+| 53 | [M7C acceptance and M7D plan](53-m7c-acceptance-and-m7d-plan.md) | M7C Mac acceptance record with open items, custom-amount editor review, M7D deployment and live acceptance plan (prepared, not executed) |
 
 ## References
 
