@@ -193,3 +193,36 @@ The owner approved the six-stage deployment of `9ba6bdabd4da5c1ee0633b92f6061b54
 - no linked T3 environment.
 
 So the operator runs each stage in a ZimaOS root shell, as with every earlier live change, and the manager verifies each stage's log before the next one.
+
+## 9. ZimaOS stage 1 stop and package revision 2 (2026-11-26)
+
+**Operator report.** Stage 1 stopped safely at line 164 with `xargs: command not found` (exit 127). ZimaOS has neither `xargs` nor BusyBox.
+- Package checksums had passed.
+- 132 GB is free.
+- The database is untouched.
+
+**What that attempt had done before stopping:**
+- read-only checks;
+- created `backups/m7d-9ba6bda/`;
+- recorded the current web image name and backend image ID there.
+
+There was no probe, no session revocation and no container change.
+
+**Cause.** The config/secrets snapshot used `find | sort -z | xargs`. The local rehearsal had a full GNU userland, so it could not catch this.
+
+**Revision 2.** Still target `9ba6bda`, with no application code change and no verification removed or weakened.
+- **Unproven commands replaced:**
+  - `find | xargs sha256sum` and `xargs stat` are replaced by `python3 -I` with `os.walk`. Config files keep their content digests. Secret files are still only `lstat`'d for mode, owner, size, mtime and inode, never read.
+  - `diff` is replaced by `difflib` from the Python standard library.
+  - `ls | grep` is replaced by a shell glob.
+  - `grep -Eo | head` for the asset path is replaced by a Python regex.
+- **New tool gate.** Each stage first checks for exactly the external commands the script uses: `awk basename cat chmod cmp cp curl date dirname docker grep gzip head id install mv python3 sed seq sha256sum sleep sort stat tail tar wc`. If any is missing, it stops before changing anything. Every one was used by earlier live runs on this host. `gzip` is used through `tar -xzf`, as in the live `restart.sh`.
+- **Rehearsal on a restricted PATH** holding only those tools, plus `bash` and the Docker/curl stand-ins. This caught one more hidden dependency (`gzip`, via `tar -xzf`), now gated.
+  - Stages 1–6, both rollbacks and `status` pass.
+  - N1–N8 pass again.
+  - N9: a missing tool stops stage 1 before the work folder is created.
+  - N10, the exact ZimaOS retry state: stage 1 refuses while the partial work folder exists, and passes after it is renamed.
+- **Unchanged:** the source bundle, change list, ledger checker, probe and operator helper are byte-identical to revision 1.
+- **Published package:** `deploy.sh`, the probe, helper, change list and bundle are byte-identical to the rehearsed copies. The checker differs only in the documented rehearsal boundary constant.
+
+**Package location:** `/home/node/artifacts/till-m7d-deploy/`. The `SHA256SUMS` manifest has SHA-256 `927577e67d0772038165a3d0c414c9f48cc2b648e36356d0271e6ddf87b8c175`. Retry steps are in its README: rename the partial work folder (never delete it), replace the staging folder, and start again at stage 1.
