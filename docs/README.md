@@ -76,6 +76,14 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 40 | [Milestone 6D handoff](40-milestone-6d-handoff.md) | One Claude worker, binding user requirements, schema v3/CLI ownership and constraints |
 | 41 | [Milestone 6D results](41-milestone-6d-results.md) | Schema v3 audited boundary, two-phase atomic provisioning, regression evidence, ZimaOS upgrade bundle |
 | 42 | [M6D-R2 history-head verification](42-milestone-6d-r2-history-head-verification.md) | Missed-payment incident, account-head verification, anchored forward scan, 24 h chain-time reconciliation grace, schema v4 |
+| 43 | [Late-payment allocation correction](43-late-payment-allocation-correction-proposal.md) | Approved append-only correction contract for an already-recorded late receipt |
+| 44 | [Late allocation offline verification](44-late-allocation-offline-verification.md) | Schema v5 correction implementation, verification and guarded operator procedure |
+| 45 | [M6 live payment validation](45-m6-live-payment-validation.md) | Live testnet flow, audited recovery, restart verification and final uninterrupted payment |
+| 46 | [M7A handoff](46-m7a-native-interaction-handoff.md) | Native glasses interaction research/design scope and constraints |
+| 47 | [M7A gesture capability matrix](47-m7a-gesture-capability-matrix.md) | SDK/host/simulator/physical evidence per gesture and container; safety invariants |
+| 48 | [M7A native merchant design](48-m7a-native-merchant-design.md) | Eleven-screen 576x288 interface, 28/34-character wireframes, per-screen gesture mapping |
+| 49 | [M7B-M7D implementation plan](49-m7b-m7d-implementation-plan.md) | Verified current protocol, four proposed M7C backend additions, staged roadmap |
+| 50 | [M7A simulator acceptance checklist](50-m7a-simulator-acceptance-checklist.md) | Mac simulator acceptance and glyph-calibration checks (wireframes and state diagram in design/m7a/) |
 
 ## References
 
