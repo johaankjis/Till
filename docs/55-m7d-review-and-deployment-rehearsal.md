@@ -104,3 +104,66 @@ The kit is `/home/node/artifacts/till-m7b-sim/`, with bundle `till-m7d-9ba6bda.b
 - **M-05, X-06 and X-07** are rewritten for the new editor.
 
 Rehearsed here (Python and simulator stand-ins): the upgrade of an existing `6c2d115` clone to `9ba6bda` passes, with locked dependencies and the simulator detected.
+
+## 5. Mac acceptance on `9ba6bda` (operator report)
+
+Source: the operator's report. The manager did not inspect the screenshots or logs. Mock payments and mock Telegram only.
+
+| Reported PASS | Checklist IDs |
+|---|---|
+| Updated kit setup (upgrade to `9ba6bda`) | §0 |
+| Startup focus on Active Queue when an alert exists | C-01 |
+| Progressive editor 5 → 1 → 0.1 GRAM | E-01, E-03 (stage progression) |
+| 7.5 GRAM custom amount to the 32-character customer, settled | E-08 |
+| Full 32-character username | X-03 (focused form) |
+| Discard focused first on the confirm card | E-08 / X-05 (default focus) |
+| Mock settlement and daily accounting | E-08 |
+
+**Order and totals:**
+- **Order:** `TILL-CPP79X6CV2H3`.
+- **Final summary:** 2 paid, 27.5 GRAM, 2 existing problems. That is the earlier 20 GRAM sale plus 7.5 GRAM, all on Nov 27 in Asia/Dubai.
+- **The two problems** are the two `after_paid` extra payments from the M7C run. They are recorded and are not sales.
+
+**Not reported, still open:** see §6. Paid flows are **not** to be repeated: 0.5/0.2+0.3 (M7B), 1.3 and 20 (M7C), and 7.5 GRAM to the 32-character customer (M7D).
+
+## 6. Remaining acceptance, after 9ba6bda
+
+**Mandatory manual checks** need the real simulator: native events, rendering and fit, network loss. None needs a payment.
+
+| ID | Check |
+|---|---|
+| R-1 | Editor limits on screen (E-02, E-06): `Max 20 GRAM` / `Up: max`, `Min 0.1 GRAM` / `Down: min`, with no wrap at either end |
+| R-2 | Locked screen, Edit Again and Back to Presets (E-05, E-07): Back leaves the hub amount unchanged |
+| R-3 | Double-tap inside the editor exits natively, and nothing is sent (E-10) |
+| R-4 | Discard on a chosen-terms card creates nothing (X-05), and Repeat Charge sends nothing before Send (X-08). Watch the payment tab and the Telegram log. |
+| R-5 | Offline guard (S-05) and unpaired guard (S-06) |
+| R-6 | System Status `Session active`, with no "Re-pair" (C-04) |
+| R-7 | Glasses/companion parity, fit, and lag/flicker on the editor and the confirm card (E-11, P-01..P-03) |
+
+**Optional manual checks:**
+- C-02: Home focus without an alert.
+- X-01: hub default.
+- X-04: preset to the 32-character customer.
+- X-09: the end of `[Load Older]`.
+- X-03: the unfocused handle form.
+- M-09: the underpaid screenshot (the flow already passed).
+- S-07: expiry.
+
+**Automated coverage only**, deliberately not repeated by hand:
+- **Gesture counts and step snapping:** every tenth from 0.1 to 20 in all stages (2,430 frames, Argon).
+- **Safety:** 3,000 editor-heavy random walks, plus the M7B/M7C property suites. `confirm` is sent only from Send; Discard is the default focus.
+- **Mixed versions:** the pre-M7C backend.
+- **Back while editing:** long press is gated off.
+- **Not producible in mock:** delayed-confirmation and correction audit pages, rosters over 20, 19.999999999 GRAM. The live correction audit page is checked by deployment stage 4, and by the read-only live check L-04.
+
+## 7. Deployment readiness (prepared, not executed)
+
+The package is unchanged: `/home/node/artifacts/till-m7d-deploy/` targets `9ba6bda`. This commit only adds documentation.
+
+**Operator preconditions before stage 1:**
+- No pending or underpaid live orders, and no Telegram update pending. Stage 1 refuses otherwise.
+- The Till tunnel is running on metrics `127.0.0.1:18682`, and the public origin answers.
+- A root shell on ZimaOS. Check `df -h /DATA /var/lib/docker` first: the two image builds, the source export and the database backup need space. The script does not check disk space itself.
+- Approval to run stages 1–6. The probe revokes seller sessions, so the simulator must pair again afterwards.
+
+The 0.3 GRAM live charge (L-07 to L-09) needs separate approval after stage 6 and the read-only checks L-01 to L-06.
