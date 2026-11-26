@@ -18,6 +18,10 @@ import {
   type ClientCommandMessage,
   type ConfirmDraftMessage,
   type ListeningMessage,
+  type OrderDetailMessage,
+  type OrderReconciliation,
+  type OrderSnapshot,
+  type OrdersPageMessage,
   type ProcessingMessage,
   type ServerErrorMessage,
   type ServerMessage,
@@ -66,6 +70,10 @@ export interface TillWsClientCallbacks {
   onVoiceTranscript?(message: TranscriptMessage): void
   onVoiceProcessing?(message: ProcessingMessage): void
   onVoiceMetrics?(message: VoiceMetricsMessage): void
+  /** M7C (c) `orders_page` (read-only history page). */
+  onOrdersPage?(message: OrdersPageMessage): void
+  /** M7C (d) `order_detail` (read-only detail + reconciliation provenance). */
+  onOrderDetail?(message: OrderDetailMessage): void
 }
 
 export interface TillWsClientOptions {
@@ -95,6 +103,58 @@ function looksLikeAuthFailure(message: string): boolean {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+const ORDER_STATUSES = new Set(['pending', 'underpaid', 'paid', 'expired', 'cancelled'])
+const ORDER_CODE_RE = /^TILL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{12}$/
+const CURSOR_RE = /^[A-Za-z0-9_-]{1,64}$/
+const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+
+/** Strict shape check for an order in an M7C history page or detail (never trusted blindly). */
+function parseHistoryOrder(value: unknown): OrderSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const o = value as Record<string, unknown>
+  if (
+    typeof o.code !== 'string' ||
+    !ORDER_CODE_RE.test(o.code) ||
+    typeof o.customer !== 'string' ||
+    !isValidNanoString(o.amount_nano) ||
+    !isValidNanoString(o.received_nano) ||
+    !isValidNanoString(o.remaining_nano) ||
+    !isValidNanoString(o.extra_nano) ||
+    typeof o.status !== 'string' ||
+    !ORDER_STATUSES.has(o.status) ||
+    typeof o.created_at !== 'string' ||
+    typeof o.expires_at !== 'string'
+  ) {
+    return null
+  }
+  return value as OrderSnapshot
+}
+
+function parseCursor(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value === 'string' && CURSOR_RE.test(value)) return value
+  return undefined
+}
+
+function parseReconciliation(value: unknown): OrderReconciliation | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const r = value as Record<string, unknown>
+  const ts = (v: unknown): v is string => typeof v === 'string' && TS_RE.test(v)
+  if (r.kind === 'standard') return { kind: 'standard' }
+  if (r.kind === 'delayed_confirmation' && ts(r.chain_time) && ts(r.processed_at)) {
+    return { kind: 'delayed_confirmation', chain_time: r.chain_time, processed_at: r.processed_at }
+  }
+  if (r.kind === 'allocation_correction' && ts(r.chain_time) && ts(r.observed_at) && ts(r.corrected_at)) {
+    return {
+      kind: 'allocation_correction',
+      chain_time: r.chain_time,
+      observed_at: r.observed_at,
+      corrected_at: r.corrected_at,
+    }
+  }
+  return null
 }
 
 export function parseServerMessage(rawData: unknown): ServerMessage | null {
@@ -220,6 +280,22 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
       confirmMsg.simulation = record.simulation
     }
     return confirmMsg
+  }
+
+  if (record.type === 'orders_page') {
+    const before = parseCursor(record.before)
+    const nextBefore = parseCursor(record.next_before)
+    if (before === undefined || nextBefore === undefined || !Array.isArray(record.orders)) return null
+    const orders = record.orders.map(parseHistoryOrder)
+    if (orders.some(o => o === null)) return null
+    return { type: 'orders_page', before, orders: orders as OrderSnapshot[], next_before: nextBefore }
+  }
+
+  if (record.type === 'order_detail') {
+    const order = parseHistoryOrder(record.order)
+    const reconciliation = parseReconciliation(record.reconciliation)
+    if (!order || !reconciliation) return null
+    return { type: 'order_detail', order, reconciliation }
   }
 
   if (record.type === 'error') {
@@ -411,6 +487,18 @@ export class TillWsClient {
       if (msg.type === 'confirm') {
         if (!this.authenticated) return
         this.callbacks.onConfirmDraft(msg)
+        return
+      }
+
+      if (msg.type === 'orders_page') {
+        if (!this.authenticated) return
+        this.callbacks.onOrdersPage?.(msg)
+        return
+      }
+
+      if (msg.type === 'order_detail') {
+        if (!this.authenticated) return
+        this.callbacks.onOrderDetail?.(msg)
         return
       }
 

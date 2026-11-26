@@ -113,6 +113,11 @@ STATUSES = ACTIVE + TERMINAL
 
 TIMEZONE_NAME = "Asia/Dubai"
 
+#: M7C read-only views (docs/49 §2): roster bound and history page clamp.
+ROSTER_LIMIT = 50
+HISTORY_PAGE_DEFAULT = 10
+HISTORY_PAGE_MAX = 20
+
 
 def _dubai_tz() -> tzinfo:
     try:
@@ -1359,6 +1364,108 @@ class OrderEngine:
             return [{key: (str(r[key]) if key == "amount_nano" else r[key]) for key in r.keys()}
                     for r in conn.execute("SELECT * FROM delayed_confirmations WHERE seller_id = ? ORDER BY id",
                                           (sid,))]
+
+    # -- M7C read-only merchant views (docs/49 §2 (b)-(d), docs/52) --------------
+
+    @_locked
+    def customer_roster(self, seller_id: int, limit: int = ROSTER_LIMIT) -> list[dict[str, Any]]:
+        """The seller's registered customers that have a current username, ordered by username.
+
+        Only ``customer_id`` and ``username``: no chat id, name or any other personal field.
+        """
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            rows = conn.execute(
+                "SELECT c.telegram_id AS customer_id, c.username FROM seller_customers sc "
+                "JOIN customers c ON c.telegram_id = sc.customer_id "
+                "WHERE sc.seller_id = ? AND c.username IS NOT NULL "
+                "ORDER BY c.username ASC LIMIT ?", (sid, limit)).fetchall()
+            return [{"customer_id": r["customer_id"], "username": r["username"]} for r in rows]
+
+    @_locked
+    def roster_customer(self, seller_id: int, customer_id: int) -> dict[str, Any] | None:
+        """One registered customer of this seller with a current username, else ``None``."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            row = conn.execute(
+                "SELECT c.telegram_id AS customer_id, c.username FROM seller_customers sc "
+                "JOIN customers c ON c.telegram_id = sc.customer_id "
+                "WHERE sc.seller_id = ? AND sc.customer_id = ? AND c.username IS NOT NULL",
+                (sid, customer_id)).fetchone()
+            return None if row is None else {"customer_id": row["customer_id"], "username": row["username"]}
+
+    def _history_order(self, row: Any, received: int, ref: str) -> dict[str, Any]:
+        """``_serialize_order`` without the Telegram chat and message ids."""
+        item = self._serialize_order(row, received, ref)
+        del item["telegram_chat_id"], item["telegram_message_id"]
+        return item
+
+    @_locked
+    def list_orders_page(self, seller_id: int, before: tuple[str, str] | None = None,
+                         limit: int = HISTORY_PAGE_DEFAULT) -> dict[str, Any]:
+        """Seller-scoped order history across business days, newest first.
+
+        Ordered by ``(created_at DESC, code DESC)``; ``before`` is the decoded cursor of
+        the last row of the previous page. ``next_before`` is ``None`` on the last page.
+        Due expiries are applied first, exactly as :meth:`snapshot` and :meth:`get_order` do.
+        """
+        sid = self._seller_id(seller_id)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= HISTORY_PAGE_MAX:
+            raise DomainError("Invalid page request")
+        with self._tx.transaction() as conn:
+            self._require_seller(conn, sid)
+            self._expire_due(conn, self._now_ts(), seller_id=sid)
+            if before is None:
+                rows = conn.execute("SELECT * FROM orders WHERE seller_id = ? "
+                                    "ORDER BY created_at DESC, code DESC LIMIT ?", (sid, limit + 1)).fetchall()
+            else:
+                created, code = before
+                rows = conn.execute(
+                    "SELECT * FROM orders WHERE seller_id = ? AND "
+                    "(created_at < ? OR (created_at = ? AND code < ?)) "
+                    "ORDER BY created_at DESC, code DESC LIMIT ?",
+                    (sid, created, created, code, limit + 1)).fetchall()
+            more = len(rows) > limit
+            rows = rows[:limit]
+            received = self._received_map(conn, sid)
+            refs = display_refs(r["code"] for r in rows)
+            orders = [self._history_order(r, received.get(r["code"], 0), refs[r["code"]]) for r in rows]
+            last = rows[-1] if (more and rows) else None
+            return {"orders": orders,
+                    "next_before": None if last is None else (last["created_at"], last["code"])}
+
+    @_locked
+    def order_detail(self, seller_id: int, code: object) -> dict[str, Any] | None:
+        """One order of this seller plus its read-only reconciliation provenance, else ``None``.
+
+        ``reconciliation`` is ``{"kind": "allocation_correction", ...}`` when a docs/43
+        audited correction settled it (it takes precedence: it is what made the order
+        paid), else ``{"kind": "delayed_confirmation", ...}`` for the latest docs/42
+        chain-time reconciliation, else ``{"kind": "standard"}``. Display only.
+        """
+        sid = self._seller_id(seller_id)
+        if not isinstance(code, str) or not CODE_RE.match(code):
+            return None
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT seller_id FROM orders WHERE code = ?", (code,)).fetchone()
+            if row is None or row["seller_id"] != sid:
+                return None
+            self._expire_due(conn, self._now_ts(), code=code)
+            row = conn.execute("SELECT * FROM orders WHERE code = ?", (code,)).fetchone()
+            order = self._history_order(row, self._received(conn, code), default_ref(code))
+            correction = self._allocation_correction(conn, code)
+            delayed = self._delayed_confirmation(conn, code)
+            if correction is not None:
+                reconciliation = {"kind": "allocation_correction", "chain_time": correction["chain_time"],
+                                  "observed_at": correction["observed_at"],
+                                  "corrected_at": correction["corrected_at"]}
+            elif delayed is not None:
+                reconciliation = {"kind": "delayed_confirmation", "chain_time": delayed["chain_time"],
+                                  "processed_at": delayed["processed_at"]}
+            else:
+                reconciliation = {"kind": "standard"}
+            return {"order": order, "reconciliation": reconciliation}
 
     @_locked
     def ack_notification(self, code: str, chat_id: int, message_id: int, status: str,

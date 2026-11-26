@@ -22,6 +22,10 @@
  *   while watching it -> 6D, and a cancel target that is no longer open -> back to the queue.
  * - Disconnect blocks the confirm card; after reconnect a snapshot is re-requested and the old
  *   draft can never be confirmed (a fresh `prepare_charge` -> `confirm` frame is required).
+ * - M7C (docs/52): only when the CURRENT snapshot advertises the capability does `[Prepare Draft]`
+ *   send the hub selection as `prepare_charge {customer_id?, amount_nano}`, `[Load Older]` send
+ *   `list_orders`, and opening detail send `get_order` (read-only). Replies are applied only to
+ *   the request still on screen. Without the marker the client behaves exactly as in M7B.
  */
 
 import {
@@ -36,21 +40,26 @@ import { buildMerchantLensView, type MerchantLensViewModel } from './merchant-le
 import {
   CLAMPED_FOCUS_SCREENS,
   DEFAULT_MERCHANT_GATES,
+  EMPTY_HISTORY_PAGING,
   HISTORY_FILTERS,
+  HISTORY_PAGE_LIMIT,
   INITIAL_SELECTION,
   STEPPER_MAX_NANO,
   STEPPER_MIN_NANO,
   STEPPER_STEPS_NANO,
+  backendCapabilities,
   computeRows,
   customerRoster,
   defaultFocusId,
   evaluateConfirmTerms,
   initialNavState,
   findSnapshotOrder,
+  orderRowId,
   orderRef,
   resolveFocusIndex,
   resolveQueueOrder,
   type BlockReason,
+  type DetailContext,
   type MerchantGateFlags,
   type MerchantNavState,
   type MerchantRoute,
@@ -62,6 +71,9 @@ import type {
   ConfirmDraftMessage,
   FrontendScreen,
   ListeningMessage,
+  OrderDetailMessage,
+  OrderSnapshot,
+  OrdersPageMessage,
   ProcessingMessage,
   ServerErrorMessage,
   SnapshotMessage,
@@ -240,6 +252,10 @@ export class MerchantApp {
   /** Navigates to `route` and applies its docs48 default focus (or an explicit focus id). */
   private go(route: MerchantRoute, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
     const leavingHub = this.nav.route === 'NEW_CHARGE_HUB' && route !== 'NEW_CHARGE_HUB'
+    if (route !== 'HISTORY_LIST' && route !== 'HISTORY_DETAIL' && this.nav.history !== EMPTY_HISTORY_PAGING) {
+      // Leaving history drops loaded pages and any outstanding request: a late reply is ignored.
+      this.setNav({ history: EMPTY_HISTORY_PAGING })
+    }
     this.setNav({
       ...patch,
       route,
@@ -285,6 +301,9 @@ export class MerchantApp {
     if (!connected) {
       if (this.hydrated) this.resyncAfterReconnect = true
       if (this.nav.awaitingPrepare) this.setNav({ awaitingPrepare: false })
+      // M7C read-only requests cannot be answered on a closed socket.
+      if (this.nav.history.pending) this.setNav({ history: { ...this.nav.history, pending: null } })
+      if (this.nav.detail?.audit === 'loading') this.setNav({ detail: { ...this.nav.detail, audit: 'unavailable' } })
       if (this.nav.route === 'CONFIRM_CHARGE' && this.nav.confirm) {
         const c = this.nav.confirm
         this.block(c.sent ? 'confirm_outcome_unknown' : 'connection_lost', c.terms, c.draftId)
@@ -467,11 +486,73 @@ export class MerchantApp {
     this.batch(() => {
       const wasAwaiting = this.nav.awaitingPrepare
       this.store.handleServerError(error)
+      // M7C read-only refusals (fixed server texts). Errors are uncorrelated, so only these exact
+      // messages end an outstanding request; anything else leaves it to be retried.
+      if (error.message === 'Unknown order' && this.nav.detail?.audit === 'loading') {
+        this.setNav({ detail: { ...this.nav.detail, audit: 'unavailable' } })
+      }
+      if ((error.message === 'Invalid cursor' || error.message === 'Invalid page request') && this.nav.history.pending) {
+        this.setNav({ history: { ...this.nav.history, pending: null }, notice: 'Older orders unavailable' })
+      }
       if (wasAwaiting) {
         this.setNav({ awaitingPrepare: false, notice: error.message || 'Prepare refused' })
       } else if (this.nav.route === 'ACTIVE_ORDER_QUEUE') {
         this.setNav({ notice: error.message || 'Request refused' })
       }
+    })
+  }
+
+  /**
+   * M7C (c) `orders_page`. Accepted only as the reply to the outstanding `list_orders` request
+   * (same `before` cursor) while history paging is active; stale or unsolicited pages are ignored.
+   * Never moves focus, except from `[Load Older]` to the first newly loaded order row.
+   */
+  handleOrdersPage(message: OrdersPageMessage): void {
+    if (this.exited) return
+    const paging = this.nav.history
+    const onHistory = this.nav.route === 'HISTORY_LIST' || this.nav.route === 'HISTORY_DETAIL'
+    if (!onHistory || paging.pending === null || paging.pending.before !== message.before) return
+    if (!backendCapabilities(this.store.getState()).listOrders) return
+    this.batch(() => {
+      const known = new Set(paging.orders.map(o => o.code))
+      const added = message.orders.filter(o => !known.has(o.code))
+      const flow = this.store.getState()
+      const visibleBefore = new Set(this.rowsFor('HISTORY_LIST', flow).map(r => r.id))
+      this.setNav({
+        history: {
+          orders: [...paging.orders, ...added.map(o => ({ ...o }))],
+          nextBefore: message.next_before,
+          loaded: true,
+          pending: null,
+        },
+      })
+      if (this.nav.route === 'HISTORY_LIST' && this.nav.focusId === 'older') {
+        const rows = this.rowsFor('HISTORY_LIST', flow)
+        const firstNew = rows.findIndex(r => r.id.startsWith('order:') && !visibleBefore.has(r.id))
+        if (firstNew >= 0) this.setNav({ focusId: rows[firstNew].id, focusIndexHint: firstNew })
+      }
+    })
+  }
+
+  /**
+   * M7C (d) `order_detail`. Applied only to the detail currently on screen for the same code;
+   * anything else (a detail the seller already left) is ignored. Display only.
+   */
+  handleOrderDetail(message: OrderDetailMessage): void {
+    if (this.exited) return
+    const detail = this.nav.detail
+    if (this.nav.route !== 'HISTORY_DETAIL' || !detail || detail.code !== message.order.code) return
+    if (detail.audit !== 'loading' && detail.audit !== 'loaded') return
+    this.batch(() => {
+      const fresh = findSnapshotOrder(this.store.getState(), detail.code)
+      this.setNav({
+        detail: {
+          ...detail,
+          order: fresh ?? { ...message.order },
+          audit: 'loaded',
+          reconciliation: message.reconciliation,
+        },
+      })
     })
   }
 
@@ -630,10 +711,19 @@ export class MerchantApp {
       return
     }
     if (this.nav.awaitingPrepare || flow.prepareInFlight) return
+    // M7C (a): with the server capability, send the hub selection (an unset customer is omitted
+    // so the server applies its default). Without it: exactly the M7B parameterless command.
+    const selection = this.nav.selection
+    const params = backendCapabilities(flow).prepareParams
+      ? {
+          ...(selection.customer?.customerId != null ? { customer_id: selection.customer.customerId } : {}),
+          ...(isValidNanoString(selection.amountNano) ? { amount_nano: selection.amountNano } : {}),
+        }
+      : undefined
     this.batch(() => {
       // Never reuse an older server draft: discard first if one is somehow still held.
       if (flow.draft !== null) this.store.discardDraft()
-      const sent = this.store.requestPrepareCharge()
+      const sent = this.store.requestPrepareCharge(params)
       this.setNav({ awaitingPrepare: sent, notice: sent ? null : 'Prepare not sent' })
     })
   }
@@ -686,6 +776,7 @@ export class MerchantApp {
       this.setNav({ selection: { ...this.nav.selection, customer: null } })
       return this.navigate('NEW_CHARGE_HUB', 'prepare')
     }
+    if (rowId === 'more') return // informational: customers beyond 20 are in the companion
     const id = Number(rowId.slice('customer:'.length))
     const entry = customerRoster(flow)?.find(c => c.customer_id === id)
     if (!entry) return
@@ -739,9 +830,7 @@ export class MerchantApp {
         return this.navigate('CANCEL_CONFIRM', 'keep', { cancel: { code: order.code, order } })
       case 'inspect':
         if (!order) return
-        return this.navigate('HISTORY_DETAIL', 'page', {
-          detail: { code: order.code, page: 1, returnTo: 'ACTIVE_ORDER_QUEUE', order },
-        })
+        return this.openDetail(order, 'ACTIVE_ORDER_QUEUE')
       case 'next': {
         if (!order || flow.openOrders.length < 2) return
         const idx = flow.openOrders.findIndex(o => o.code === order.code)
@@ -763,14 +852,47 @@ export class MerchantApp {
     }
     if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
     if (rowId === 'home') return this.navigate('HOME_DASHBOARD')
+    if (rowId === 'older') return this.loadOlder(flow)
     if (rowId.startsWith('order:')) {
       const code = rowId.slice('order:'.length)
-      const order = findSnapshotOrder(flow, code)
+      const order = findSnapshotOrder(flow, code) ?? this.nav.history.orders.find(o => o.code === code)
       if (!order) return
-      this.navigate('HISTORY_DETAIL', 'page', {
-        detail: { code, page: 1, returnTo: 'HISTORY_LIST', order },
-      })
+      this.openDetail(order, 'HISTORY_LIST')
     }
+  }
+
+  /** M7C (c): `[Load Older]` sends one read-only `list_orders` (re-sent if still unanswered). */
+  private loadOlder(flow: TillFlowState): void {
+    if (!backendCapabilities(flow).listOrders) return
+    const paging = this.nav.history
+    const before = paging.pending ? paging.pending.before : paging.loaded ? paging.nextBefore : null
+    if (paging.loaded && !paging.pending && paging.nextBefore === null) return
+    this.batch(() => {
+      const sent = this.store.requestOrdersPage(before, HISTORY_PAGE_LIMIT)
+      this.setNav({
+        history: { ...paging, pending: sent ? { before } : paging.pending },
+        notice: sent ? null : 'Older orders: not sent',
+      })
+    })
+  }
+
+  /** Opens detail; with the M7C capability it also requests `get_order` (read-only). */
+  private openDetail(order: OrderSnapshot, returnTo: DetailContext['returnTo']): void {
+    this.batch(() => {
+      const requested = backendCapabilities(this.store.getState()).getOrder
+        ? this.store.requestOrderDetail(order.code)
+        : null
+      this.go('HISTORY_DETAIL', 'page', {
+        detail: {
+          code: order.code,
+          page: 1,
+          returnTo,
+          order,
+          audit: requested === null ? 'snapshot' : requested ? 'loading' : 'unavailable',
+          reconciliation: null,
+        },
+      })
+    })
   }
 
   private activateDetail(rowId: string): void {
@@ -792,7 +914,7 @@ export class MerchantApp {
     if (rowId === 'list') {
       return detail.returnTo === 'ACTIVE_ORDER_QUEUE'
         ? this.navigate('ACTIVE_ORDER_QUEUE', undefined, { queueCode: detail.code })
-        : this.navigate('HISTORY_LIST', `order:${detail.code}`)
+        : this.navigate('HISTORY_LIST', orderRowId(detail.code))
     }
     this.navigate('HOME_DASHBOARD')
   }

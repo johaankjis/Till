@@ -26,10 +26,10 @@ import {
 import {
   CARD_SCREENS,
   CLAMPED_FOCUS_SCREENS,
-  PARAMETERIZED_PREPARE_SUPPORTED,
   BACKEND_DEFAULT_AMOUNT_NANO,
   STEPPER_STEPS_NANO,
   alertCount,
+  backendCapabilities,
   cancelCardRenderable,
   customerRoster,
   draftTag,
@@ -40,6 +40,7 @@ import {
   lensHandle,
   orderRef,
   resolveQueueOrder,
+  rosterOverflow,
   stepLabel,
   type MerchantGateFlags,
   type MerchantNavState,
@@ -109,6 +110,33 @@ function secondsLeft(expiresAtIso: string, nowMs: number): number | null {
   const expires = Date.parse(expiresAtIso)
   if (!Number.isFinite(expires)) return null
   return Math.max(0, Math.ceil((expires - nowMs) / 1000))
+}
+
+/** `YYYY-MM-DD` business date of `iso` in the snapshot timezone (UTC fallback), or `null`. */
+function businessDate(iso: string | null | undefined, timeZone: string | undefined): string | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return null
+  const format = (tz: string): string =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(
+      new Date(ms),
+    )
+  try {
+    return format(timeZone ?? 'UTC')
+  } catch {
+    return format('UTC')
+  }
+}
+
+/**
+ * History time label: `HH:MM` for today's business day; `MM-DD` for another day (M7C cross-day
+ * pages), so an older order never shows an ambiguous clock time.
+ */
+function historyWhen(iso: string | null | undefined, flow: TillFlowState): string | null {
+  const tz = flow.snapshot?.timezone
+  const day = businessDate(iso, tz)
+  if (day !== null && flow.snapshot && day !== flow.snapshot.business_date) return day.slice(5)
+  return hhmm(iso, tz)
 }
 
 function hhmm(iso: string | null | undefined, timeZone: string | undefined): string | null {
@@ -360,13 +388,14 @@ function selectionHandleOrNote(b: LineBuilder, input: MerchantLensInput): LensLi
   return b.handle('primary[0]', customer.username)
 }
 
-function capabilityNote(): string | null {
-  if (PARAMETERIZED_PREPARE_SUPPORTED) return null
+/** M7B-only honesty note; absent once the server advertises `prepare_params` (M7C). */
+function capabilityNote(input: MerchantLensInput): string | null {
+  if (backendCapabilities(input.flow).prepareParams) return null
   return 'Server: 0.5 GRAM only'
 }
 
 function selectionDiffersFromBackend(input: MerchantLensInput): boolean {
-  if (PARAMETERIZED_PREPARE_SUPPORTED) return false
+  if (backendCapabilities(input.flow).prepareParams) return false
   const amount = input.nav.selection.amountNano
   if (!isValidNanoString(amount)) return true
   return BigInt(amount) !== BigInt(BACKEND_DEFAULT_AMOUNT_NANO) || input.nav.selection.customer !== null
@@ -383,7 +412,7 @@ function buildHub(b: LineBuilder, input: MerchantLensInput): ScreenText {
   } else if (flow.connection === 'authenticated' && flow.snapshot?.watcher.status !== 'healthy') {
     l2 = ['Charges paused: watcher']
   } else if (focused === 'prepare' && selectionDiffersFromBackend(input)) {
-    l2 = ['Server offers 0.5 GRAM only', capabilityNote()]
+    l2 = ['Server offers 0.5 GRAM only', capabilityNote(input)]
   }
   return {
     status: [b.normal('status', ['NEW CHARGE | STEP 1 OF 2', 'NEW CHARGE'])],
@@ -422,6 +451,10 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
     const r = rows[idx]
     if (!r) return normalLine('')
     if (r.id === 'back') return b.normal(role, [`${prefix}[< Back]`])
+    if (r.id === 'more') {
+      const more = rosterOverflow(input.flow)
+      return b.normal(role, [`${prefix}+${more} more: see companion`, `${prefix}More: see companion`])
+    }
     const id = Number(r.id.slice('customer:'.length))
     const entry = roster.find(c => c.customer_id === id)
     return b.handle(role, entry?.username ?? null, prefix)
@@ -453,7 +486,7 @@ function buildAmountPreset(b: LineBuilder, input: MerchantLensInput): ScreenText
   const focused = rows[focusIndex]?.id
   const next = rows[(focusIndex + 1) % rows.length]?.id
   const offersOther =
-    !PARAMETERIZED_PREPARE_SUPPORTED &&
+    !backendCapabilities(input.flow).prepareParams &&
     focused !== undefined &&
     focused !== 'back' &&
     focused !== `preset:${BACKEND_DEFAULT_AMOUNT_NANO}`
@@ -463,7 +496,7 @@ function buildAmountPreset(b: LineBuilder, input: MerchantLensInput): ScreenText
       b.normal('primary[0]', [`> ${presetText(focused)}`]),
       b.normal('primary[1]', [`  ${presetText(next)}`]),
     ],
-    l2Override: offersOther ? [capabilityNote()] : null,
+    l2Override: offersOther ? [capabilityNote(input)] : null,
   }
 }
 
@@ -483,7 +516,7 @@ function buildAmountCustom(b: LineBuilder, input: MerchantLensInput): ScreenText
       b.normal('primary[0]', [`${value} GRAM`]),
       // Browse mode keeps the footer's `Down: [...]` hint; the capability note moves here.
       b.normal('primary[1]', [
-        !nav.stepper.editing && !PARAMETERIZED_PREPARE_SUPPORTED ? capabilityNote() : null,
+        !nav.stepper.editing ? capabilityNote(input) : null,
         'Range: 0.1 to 20 GRAM',
       ]),
     ],
@@ -671,20 +704,36 @@ function buildCelebration(b: LineBuilder, input: MerchantLensInput): ScreenText 
   }
 }
 
+function olderPrimary(b: LineBuilder, input: MerchantLensInput): LensLine[] {
+  const paging = input.nav.history
+  return [
+    b.normal('primary[0]', [paging.pending ? 'LOADING OLDER ORDERS' : 'OLDER ORDERS']),
+    b.normal('primary[1]', [
+      paging.pending ? 'Waiting for server...' : paging.loaded ? 'Tap: load the next page' : 'Tap: load all days',
+    ]),
+  ]
+}
+
 function buildHistory(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const { flow, nav, rows, focusIndex } = input
-  const all = historyOrders(flow, 'ALL')
+  const caps = backendCapabilities(flow)
+  const paged = caps.listOrders ? nav.history.orders : []
+  const all = historyOrders(flow, 'ALL', paged)
+  const focusedId = rows[focusIndex]?.id ?? ''
   if (all.length === 0) {
     return {
       status: [b.normal('status', ['HISTORY (ALL: 0) | EMPTY', 'HISTORY | EMPTY'])],
-      primary: [
-        b.normal('primary[0]', ['NO TRANSACTIONS YET']),
-        b.normal('primary[1]', ['Create your first charge']),
-      ],
-      l2Override: null,
+      primary:
+        focusedId === 'older'
+          ? olderPrimary(b, input)
+          : [
+              b.normal('primary[0]', [caps.listOrders && nav.history.loaded ? 'NO TRANSACTIONS' : 'NO TRANSACTIONS YET']),
+              b.normal('primary[1]', ['Create your first charge']),
+            ],
+      l2Override: nav.notice ? [nav.notice] : null,
     }
   }
-  const filtered = historyOrders(flow, nav.historyFilter)
+  const filtered = historyOrders(flow, nav.historyFilter, paged)
   const f = nav.historyFilter
   const pos = `(${focusIndex + 1}/${rows.length})`
   const status = b.normal('status', [
@@ -701,7 +750,7 @@ function buildHistory(b: LineBuilder, input: MerchantLensInput): ScreenText {
     if (order) {
       const ref = orderRef(order, flow)
       const word = statusWord(order, input.nowMs)
-      const time = hhmm(order.terminal_at ?? order.paid_at ?? order.created_at, flow.snapshot?.timezone)
+      const time = historyWhen(order.terminal_at ?? order.paid_at ?? order.created_at, flow)
       primary = [
         b.normal('primary[0]', [
           time ? `${ref} ${word} ${time}` : null,
@@ -718,9 +767,16 @@ function buildHistory(b: LineBuilder, input: MerchantLensInput): ScreenText {
     primary = [
       b.normal('primary[0]', [`Filter: ${f} (tap: cycle)`, `Filter: ${f}`]),
       b.normal('primary[1]', [
-        `${filtered.length} of ${all.length} today`,
+        caps.listOrders ? `${filtered.length} of ${all.length} loaded` : `${filtered.length} of ${all.length} today`,
         `${filtered.length} orders`,
       ]),
+    ]
+  } else if (focused === 'older') {
+    primary = olderPrimary(b, input)
+  } else if (caps.listOrders) {
+    primary = [
+      b.normal('primary[0]', [nav.history.loaded ? 'ALL BUSINESS DAYS' : 'TODAY + OLDER PAGES']),
+      b.normal('primary[1]', [`${all.length} orders loaded`, `${all.length} orders`]),
     ]
   } else {
     primary = [
@@ -732,7 +788,23 @@ function buildHistory(b: LineBuilder, input: MerchantLensInput): ScreenText {
       ]),
     ]
   }
-  return { status: [status], primary, l2Override: null }
+  return { status: [status], primary, l2Override: nav.notice ? [nav.notice] : null }
+}
+
+/** docs/48 8B/8C wording: read-only reconciliation provenance on detail page 2 (M7C (d)). */
+function provenanceLine(input: MerchantLensInput): Array<string | null> | null {
+  const detail = input.nav.detail
+  if (!detail || detail.audit === 'snapshot') return null
+  if (detail.audit === 'loading') return ['Audit: loading...']
+  if (detail.audit === 'unavailable' || detail.reconciliation === null) return ['Audit: see companion']
+  switch (detail.reconciliation.kind) {
+    case 'allocation_correction':
+      return ['allocation_correction (v5)', 'allocation correction']
+    case 'delayed_confirmation':
+      return ['delayed_confirmation (24h)', 'delayed confirmation']
+    case 'standard':
+      return null
+  }
 }
 
 function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
@@ -747,7 +819,6 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const order = detail.order
   const ref = orderRef(order, input.flow)
   const word = statusWord(order, input.nowMs)
-  const tz = input.flow.snapshot?.timezone
   if (detail.page === 1) {
     return {
       status: [
@@ -762,18 +833,27 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
       l2Override: null,
     }
   }
-  const terminalTime = hhmm(order.terminal_at ?? order.paid_at ?? order.cancelled_at, tz)
-  const expiresTime = hhmm(order.expires_at, tz)
-  const createdTime = hhmm(order.created_at, tz)
+  const terminalTime = historyWhen(order.terminal_at ?? order.paid_at ?? order.cancelled_at, input.flow)
+  const expiresTime = historyWhen(order.expires_at, input.flow)
+  const createdTime = historyWhen(order.created_at, input.flow)
   const when =
     word === 'PENDING' || word === 'UNDERPAID'
       ? [expiresTime ? `${word} until ${expiresTime}` : null]
       : [terminalTime ? `${word} at ${terminalTime}` : null]
+  const provenance = provenanceLine(input)
+  const corrected = detail.audit === 'loaded' && detail.reconciliation?.kind === 'allocation_correction'
   return {
-    status: [b.normal('status', [`${order.code} P2/2`, 'ORDER DETAIL P2/2'])],
+    status: [
+      b.normal(
+        'status',
+        corrected
+          ? [`ORDER ${ref} | CORR P2/2`, `${ref} CORR P2/2`, 'ORDER CORR P2/2']
+          : [`${order.code} P2/2`, 'ORDER DETAIL P2/2'],
+      ),
+    ],
     primary: [
       b.normal('primary[0]', [gramLabel(order.amount_nano), 'Amount: see companion']),
-      b.normal('primary[1]', [...when, createdTime ? `Created ${createdTime}` : null, word]),
+      b.normal('primary[1]', provenance ?? [...when, createdTime ? `Created ${createdTime}` : null, word]),
     ],
     l2Override: null,
   }

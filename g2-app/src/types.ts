@@ -112,13 +112,40 @@ export type PaymentModeKind = 'unknown' | 'mock' | 'testnet-demo'
 export type BackendVoiceCapability = 'unknown' | 'offline_only' | 'live_configured'
 
 /**
- * PROPOSED (M7C) backend addition (b): `snapshot.customers` roster entry.
- * Not sent by the backend today; the M7B client only reads it when present
- * (capability check) and never synthesises it.
+ * M7C backend addition (b): `snapshot.customers` roster entry (docs/49 §2, docs/52).
+ * Seller-scoped, usernames only (no chat ids). Older servers omit it; the client reads it
+ * only when present (capability check) and never synthesises it.
  */
 export interface CustomerRosterEntry {
   customer_id: number
   username: string
+}
+
+/**
+ * M7C capability marker advertised in every snapshot (`snapshot.capabilities`). A server
+ * without it (e.g. the deployed fe29b70 backend) gets exactly the M7B parameterless protocol.
+ */
+export type BackendCapability = 'prepare_params' | 'customers' | 'list_orders' | 'get_order' | (string & {})
+
+/** M7C (d) read-only reconciliation provenance (display only; docs/42-44). */
+export type OrderReconciliation =
+  | { kind: 'standard' }
+  | { kind: 'delayed_confirmation'; chain_time: string; processed_at: string }
+  | { kind: 'allocation_correction'; chain_time: string; observed_at: string; corrected_at: string }
+
+/** M7C (c) `list_orders` reply. `before` echoes the request cursor (null = first page). */
+export interface OrdersPageMessage {
+  type: 'orders_page'
+  before: string | null
+  orders: OrderSnapshot[]
+  next_before: string | null
+}
+
+/** M7C (d) `get_order` reply. */
+export interface OrderDetailMessage {
+  type: 'order_detail'
+  order: OrderSnapshot
+  reconciliation: OrderReconciliation
 }
 
 export interface SnapshotMessage {
@@ -136,8 +163,10 @@ export interface SnapshotMessage {
   mode?: 'mock' | 'testnet-demo' | (string & {})
   network?: string
   seller_name?: string
-  /** PROPOSED (M7C) addition (b); absent on today's backend. */
+  /** M7C addition (b); absent on pre-M7C backends. */
   customers?: CustomerRosterEntry[]
+  /** M7C capability marker; absent on pre-M7C backends. */
+  capabilities?: BackendCapability[]
 }
 
 export interface ListeningMessage {
@@ -193,6 +222,8 @@ export type ServerMessage =
   | VoiceMetricsMessage
   | ConfirmDraftMessage
   | ServerErrorMessage
+  | OrdersPageMessage
+  | OrderDetailMessage
 
 export interface ListenStartCommand {
   type: 'listen_start'
@@ -203,11 +234,24 @@ export interface ListenStartCommand {
 }
 
 /**
- * Client -> server commands. M7B deliberately keeps `prepare_charge` parameterless:
- * the parameterised form is PROPOSED (M7C) addition (a) and must not be sent yet.
+ * M7C (a) parameterised `prepare_charge`. Sent ONLY when the snapshot advertises the
+ * `prepare_params` capability; an omitted field means "server default for that field".
+ * The server resolves and stores the terms; `confirm {draft_id}` can never change them.
+ */
+export interface PrepareChargeCommand {
+  type: 'prepare_charge'
+  customer_id?: number
+  amount_nano?: string
+}
+
+/**
+ * Client -> server commands. Without the M7C capability the client sends exactly the M7B
+ * set: parameterless `prepare_charge`, and never `list_orders` / `get_order`.
  */
 export type ClientCommandMessage =
-  | { type: 'prepare_charge' }
+  | PrepareChargeCommand
+  | { type: 'list_orders'; before?: string; limit?: number }
+  | { type: 'get_order'; code: string }
   | ListenStartCommand
   | { type: 'listen_stop' }
   | { type: 'confirm'; draft_id: string }

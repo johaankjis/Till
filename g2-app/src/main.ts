@@ -24,7 +24,7 @@ import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
 import type { TillFlowState } from './flow-state'
 import { MerchantApp, type MerchantAppState } from './merchant-nav'
-import { DEFAULT_MERCHANT_GATES } from './merchant-model'
+import { DEFAULT_MERCHANT_GATES, backendCapabilities, fullCustomerRoster } from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
 import {
@@ -202,6 +202,8 @@ async function bootstrap(): Promise<void> {
       onVoiceMetrics: msg => app.handleVoiceMetrics(msg),
       onConfirmDraft: draft => app.handleConfirmDraft(draft),
       onServerError: err => app.handleServerError(err),
+      onOrdersPage: page => app.handleOrdersPage(page),
+      onOrderDetail: detail => app.handleOrderDetail(detail),
       onDisconnected: (reason, meta) => app.handleDisconnected(reason, meta),
       onOriginRejected: reason => {
         app.handleOriginRejected(reason)
@@ -426,6 +428,38 @@ async function bootstrap(): Promise<void> {
     return Number.isInteger(value) ? `${value}ms` : `${value.toFixed(1)}ms`
   }
 
+  function capabilityText(appState: MerchantAppState): string {
+    const caps = backendCapabilities(appState.flow)
+    const on = Object.entries(caps)
+      .filter(([, value]) => value)
+      .map(([key]) => key)
+    return on.length > 0 ? on.join(', ') : 'none (pre-M7C server: parameterless prepare, today-only history)'
+  }
+
+  /** The full roster (the lens shows at most 20 and points here beyond that). Usernames only. */
+  function companionRosterLines(appState: MerchantAppState): string[] {
+    const roster = fullCustomerRoster(appState.flow)
+    if (roster === null) return []
+    return [`Customers (${roster.length}): ${roster.map(c => `@${c.username}`).join(', ') || 'none'}`]
+  }
+
+  /** Read-only provenance for the detail on screen (M7C (d)); display only, never actionable. */
+  function companionAuditLines(appState: MerchantAppState): string[] {
+    const detail = appState.nav.detail
+    if (appState.merchantScreen !== 'HISTORY_DETAIL' || !detail) return []
+    const r = detail.reconciliation
+    if (detail.audit !== 'loaded' || r === null) return [`Audit ${detail.code}: ${detail.audit}`]
+    if (r.kind === 'delayed_confirmation') {
+      return [`Audit ${detail.code}: delayed confirmation (chain ${r.chain_time}, processed ${r.processed_at})`]
+    }
+    if (r.kind === 'allocation_correction') {
+      return [
+        `Audit ${detail.code}: offline allocation correction (chain ${r.chain_time}, observed ${r.observed_at}, corrected ${r.corrected_at})`,
+      ]
+    }
+    return [`Audit ${detail.code}: standard settlement`]
+  }
+
   function renderUi(appState: MerchantAppState): void {
     const state: TillFlowState = appState.flow
     const lensView = appState.lensView
@@ -453,6 +487,9 @@ async function bootstrap(): Promise<void> {
       `Connection: ${state.connection}${state.connectionMessage ? ` — ${state.connectionMessage}` : ''}`,
       `Watcher: ${watcherText}`,
       `Today: ${todayText}`,
+      `Backend capabilities (M7C): ${capabilityText(appState)}`,
+      ...companionRosterLines(appState),
+      ...companionAuditLines(appState),
       `Last event: ${state.lastEventLabel}`,
     ].join('\n')
 

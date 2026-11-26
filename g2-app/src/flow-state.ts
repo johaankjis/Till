@@ -12,6 +12,7 @@
  * - PROBLEM: partial (`underpaid` / `partial_closed`), unmatched payments, Telegram `delivery_error`, `watcher_error`, `voice_error`, server errors
  */
 
+import { isValidNanoString } from './money'
 import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
 import {
   STATIC_MOTION_STATE,
@@ -26,9 +27,11 @@ import {
   CANDIDATE_AUDIO_FORMAT,
   DEFAULT_SIMULATION_VOICE_TEXT,
   MAX_AUDIO_BYTES,
+  MAX_ORDER_NANO,
   MAX_TRANSCRIPT_CHARS,
   MAX_VOICE_SECONDS,
   VOICE_SILENCE_STOP_MS,
+  type BackendCapability,
   type BackendVoiceCapability,
   type ChargeInputMode,
   type ClientCommandMessage,
@@ -39,6 +42,7 @@ import {
   type NativeVoiceGateConfig,
   type OrderSnapshot,
   type PaymentModeKind,
+  type PrepareChargeCommand,
   type ProblemSnapshot,
   type ProcessingMessage,
   type ResolvedProblem,
@@ -1639,13 +1643,43 @@ export class TillFlowStore {
   }
 
   /**
-   * M7B: sends the parameterless `prepare_charge` (backend addition (a) is not implemented, so
-   * no customer/amount is ever sent). Refused when unhealthy, already in flight, or exited.
+   * True only when the CURRENT authoritative snapshot advertises the M7C capability
+   * (`snapshot.capabilities`). A pre-M7C server (no marker) never receives M7C commands.
    */
-  requestPrepareCharge(): boolean {
+  hasBackendCapability(capability: BackendCapability): boolean {
+    const caps = this.snapshot?.capabilities
+    return Array.isArray(caps) && caps.includes(capability)
+  }
+
+  /**
+   * Sends `prepare_charge`. With no `params` this is exactly the M7B parameterless command.
+   * M7C: `params` (customer id and/or exact amount) are sent ONLY when the snapshot advertises
+   * `prepare_params`; otherwise the request is refused (never silently sent without them).
+   * Refused when unhealthy, already in flight, or exited.
+   */
+  requestPrepareCharge(params?: { customer_id?: number; amount_nano?: string }): boolean {
     if (this.exited || !this.isHealthyForNewCharge() || this.prepareInFlight) return false
+    const command: PrepareChargeCommand = { type: 'prepare_charge' }
+    if (params !== undefined) {
+      if (!this.hasBackendCapability('prepare_params')) return false
+      if (params.customer_id !== undefined) {
+        if (!Number.isSafeInteger(params.customer_id) || params.customer_id <= 0) return false
+        command.customer_id = params.customer_id
+      }
+      if (params.amount_nano !== undefined) {
+        // Canonical positive decimal only (no leading zeros): the server rejects anything else.
+        if (
+          !isValidNanoString(params.amount_nano) ||
+          !/^[1-9][0-9]*$/.test(params.amount_nano) ||
+          BigInt(params.amount_nano) > BigInt(MAX_ORDER_NANO)
+        ) {
+          return false
+        }
+        command.amount_nano = params.amount_nano
+      }
+    }
     this.cancelMotionSequence()
-    const sent = this.sendCommand({ type: 'prepare_charge' })
+    const sent = this.sendCommand(command)
     if (sent) {
       this.prepareInFlight = true
       this.lastEventLabel = 'prepare_charge'
@@ -1694,6 +1728,40 @@ export class TillFlowStore {
     const sent = this.sendCommand({ type: 'cancel', code })
     this.lastEventLabel = sent ? `cancel:${code}` : 'cancel:blocked(not_authenticated)'
     this.emit()
+    return sent
+  }
+
+  /**
+   * M7C (c): read-only `list_orders` page request. Sent only when authenticated and the
+   * snapshot advertises `list_orders`; works while the watcher is unhealthy.
+   */
+  requestOrdersPage(before: string | null, limit: number): boolean {
+    if (this.exited || this.connection !== 'authenticated' || !this.hasBackendCapability('list_orders')) {
+      return false
+    }
+    const command: ClientCommandMessage =
+      before === null ? { type: 'list_orders', limit } : { type: 'list_orders', before, limit }
+    const sent = this.sendCommand(command)
+    if (sent) {
+      this.lastEventLabel = 'list_orders'
+      this.emit()
+    }
+    return sent
+  }
+
+  /**
+   * M7C (d): read-only `get_order` request (detail + reconciliation provenance). Sent only when
+   * authenticated and the snapshot advertises `get_order`; works while the watcher is unhealthy.
+   */
+  requestOrderDetail(code: string): boolean {
+    if (this.exited || this.connection !== 'authenticated' || !this.hasBackendCapability('get_order')) {
+      return false
+    }
+    const sent = this.sendCommand({ type: 'get_order', code })
+    if (sent) {
+      this.lastEventLabel = `get_order:${code}`
+      this.emit()
+    }
     return sent
   }
 

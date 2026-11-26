@@ -1,5 +1,6 @@
 """Manager-owned composition: offline default, explicitly authorized testnet-demo."""
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 import json
@@ -15,7 +16,8 @@ from fastapi.responses import HTMLResponse
 
 from .auth import Auth, PairingRateLimit
 from .contracts import DomainError
-from .orders import OrderEngine
+from .orders import CODE_RE, HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, OrderEngine
+from .voice_contracts import MAX_ORDER_NANO
 from .provision import require_mock_seller
 from .config import AppConfig, TESTNET_DEMO
 from .readiness import readiness_report, check_database_alignment
@@ -29,6 +31,48 @@ logger = logging.getLogger("till.runtime")
 HANDSHAKE_TIMEOUT = 5.0
 PUBLIC_FIELDS = ("code", "status", "amount_nano", "received_nano", "remaining_nano", "extra_nano", "expires_at")
 DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
+
+# M7C (docs/49 §2, docs/52): additive, backward-compatible merchant protocol.
+#: Advertised in every snapshot so a client can detect support; an older server
+#: sends no ``capabilities`` and the client keeps the M7B parameterless behaviour.
+CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order")
+DEFAULT_AMOUNT_NANO = "500000000"
+SIMULATION_CUSTOMER = {"customer_id": 1001, "username": "alex"}
+_AMOUNT_RE = re.compile(r"[1-9][0-9]{0,18}")
+_TS_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_CURSOR_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def encode_cursor(position):
+    """Opaque history cursor over ``(created_at, code)`` of the last row of a page."""
+    if position is None:
+        return None
+    created, code = position
+    return base64.urlsafe_b64encode(f"{created}|{code}".encode("ascii")).decode("ascii").rstrip("=")
+
+
+def decode_cursor(value):
+    """Strictly decode a cursor this server issued; anything else is a ``DomainError``."""
+    if not isinstance(value, str) or not _CURSOR_RE.fullmatch(value):
+        raise DomainError("Invalid cursor")
+    try:
+        text = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        raise DomainError("Invalid cursor") from None
+    created, sep, code = text.partition("|")
+    if not sep or not _TS_RE.fullmatch(created) or not CODE_RE.match(code) or encode_cursor((created, code)) != value:
+        raise DomainError("Invalid cursor")
+    return created, code
+
+
+def resolve_amount(data):
+    """``amount_nano`` of a parameterized ``prepare_charge``: canonical decimal string in (0, max]."""
+    if "amount_nano" not in data:
+        return DEFAULT_AMOUNT_NANO
+    value = data["amount_nano"]
+    if not isinstance(value, str) or not _AMOUNT_RE.fullmatch(value) or int(value) > MAX_ORDER_NANO:
+        raise DomainError("Invalid amount")
+    return value
 
 
 def public_order(engine, code, *, simulation=True):
@@ -178,6 +222,9 @@ class Runtime:
         data["simulation"] = self.config.simulation
         data["mode"] = self.config.mode
         data["voice"] = {"live_configured": self.verified_live_voice}
+        # M7C (b): roster without chat ids; capability marker for mixed-version clients.
+        data["customers"] = self.engine.customer_roster(seller)
+        data["capabilities"] = list(CAPABILITIES)
         return data
 
     # -- delivery -----------------------------------------------------------
@@ -526,6 +573,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         rt = app.state.runtime
         draft = None
         draft_customer = None
+        draft_amount = None
+        draft_default = False  # True only for a parameterless (pre-M7C default) draft
         voice = None
         channel = None
         close_code = None
@@ -581,8 +630,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                     # Voice, socket, Telegram and chain awaits happen outside the
                     # shared operation lock; it only guards engine command sections.
                     if kind == "listen_start":
-                        draft = None
-                        draft_customer = None
+                        draft, draft_customer, draft_amount, draft_default = None, None, None, False
                         await voice.discard()
                         if rt.watcher_status != "healthy":
                             raise DomainError("Watcher unavailable; charge disabled")
@@ -596,17 +644,42 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                         await voice.discard()
                         if rt.watcher_status != "healthy":
                             raise DomainError("Watcher unavailable; charge disabled")
-                        if draft is None:
+
+                        def default_customer():
                             if config.simulation:
-                                draft_customer = {"customer_id": 1001, "username": "alex"}
+                                return dict(SIMULATION_CUSTOMER)
+                            with rt.engine.transaction() as conn:
+                                customers = conn.execute("SELECT c.telegram_id AS customer_id, c.username FROM customers c JOIN seller_customers sc ON sc.customer_id=c.telegram_id WHERE sc.seller_id=? AND c.username IS NOT NULL", (seller,)).fetchall()
+                            if len(customers) != 1:
+                                raise DomainError("Hardcoded demo needs exactly one registered customer with a username; otherwise use an explicit voice proposal")
+                            return dict(customers[0])
+
+                        if "customer_id" not in data and "amount_nano" not in data:
+                            # Parameterless: exactly the pre-M7C behaviour (a repeated request
+                            # re-offers the same default draft id and customer).
+                            if draft is None or not draft_default:
+                                draft, draft_customer, draft_amount, draft_default = None, None, None, False
+                                draft_customer = default_customer()
+                                draft_amount = DEFAULT_AMOUNT_NANO
+                                draft = secrets.token_urlsafe(18)
+                                draft_default = True
+                        else:
+                            # Parameterized (M7C (a)): any invalid parameter leaves no usable draft.
+                            draft, draft_customer, draft_amount, draft_default = None, None, None, False
+                            if "customer_id" in data:
+                                cid = data["customer_id"]
+                                if isinstance(cid, bool) or not isinstance(cid, int) or not 0 < cid < 2**63:
+                                    raise DomainError("Invalid customer")
+                                resolved = rt.engine.roster_customer(seller, cid)
+                                if resolved is None:
+                                    raise DomainError("Invalid customer")
                             else:
-                                with rt.engine.transaction() as conn:
-                                    customers = conn.execute("SELECT c.telegram_id AS customer_id, c.username FROM customers c JOIN seller_customers sc ON sc.customer_id=c.telegram_id WHERE sc.seller_id=? AND c.username IS NOT NULL", (seller,)).fetchall()
-                                if len(customers) != 1:
-                                    raise DomainError("Hardcoded demo needs exactly one registered customer with a username; otherwise use an explicit voice proposal")
-                                draft_customer = dict(customers[0])
+                                resolved = None
+                            amount = resolve_amount(data)
+                            draft_customer = resolved if resolved is not None else default_customer()
+                            draft_amount = amount
                             draft = secrets.token_urlsafe(18)
-                        await channel.send({"type": "confirm", "draft_id": draft, "amount_nano": "500000000",
+                        await channel.send({"type": "confirm", "draft_id": draft, "amount_nano": draft_amount,
                                             "asset": "GRAM", "customer": draft_customer["username"], "alternatives": []})
                     elif kind == "confirm":
                         did = data.get("draft_id")
@@ -619,14 +692,14 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                                 if rt.watcher_status != "healthy":
                                     raise DomainError("Watcher unavailable; charge disabled")
                                 if draft is not None and did == draft:
+                                    # Exactly the terms stored by prepare_charge; the client sends only the id.
                                     rt.engine.create_order(seller, draft_customer["customer_id"],
-                                                           draft_customer["username"], 500_000_000, did)
+                                                           draft_customer["username"], int(draft_amount), did)
                                 else:
                                     proposal = voice.proposal(did)
                                     rt.engine.create_order(seller, proposal["customer_id"],
                                                            proposal["customer_username"], proposal["amount_nano"], did)
-                        draft = None
-                        draft_customer = None
+                        draft, draft_customer, draft_amount, draft_default = None, None, None, False
                         await voice.discard()
                         # No chain poll from commands: the supervised poller owns it.
                         await rt.notify()
@@ -637,12 +710,28 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                         await rt.notify()
                         await rt.broadcast()
                     elif kind == "discard_draft":
-                        draft = None
-                        draft_customer = None
+                        draft, draft_customer, draft_amount, draft_default = None, None, None, False
                         await voice.discard()
                         await channel.send(lambda: rt.snapshot(seller))
                     elif kind in ("request_snapshot", "request_total"):
                         await channel.send(lambda: rt.snapshot(seller))
+                    elif kind == "list_orders":
+                        # M7C (c): read-only history; works while the watcher is unhealthy.
+                        before = None if data.get("before") is None else decode_cursor(data.get("before"))
+                        limit = data.get("limit", HISTORY_PAGE_DEFAULT)
+                        if isinstance(limit, bool) or not isinstance(limit, int):
+                            raise DomainError("Invalid page request")
+                        page = rt.engine.list_orders_page(seller, before, max(1, min(HISTORY_PAGE_MAX, limit)))
+                        await channel.send({"type": "orders_page", "before": encode_cursor(before),
+                                            "orders": page["orders"],
+                                            "next_before": encode_cursor(page["next_before"])})
+                    elif kind == "get_order":
+                        # M7C (d): read-only detail and reconciliation provenance; display only.
+                        detail = rt.engine.order_detail(seller, data.get("code"))
+                        if detail is None:
+                            raise DomainError("Unknown order")
+                        await channel.send({"type": "order_detail", "order": detail["order"],
+                                            "reconciliation": detail["reconciliation"]})
                     else:
                         raise DomainError("Unsupported command")
                 except (ValueError, DomainError) as exc:

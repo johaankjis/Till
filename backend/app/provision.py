@@ -67,6 +67,53 @@ def require_mock_seller(engine):
         raise RuntimeError("Mock mode requires its explicitly provisioned synthetic receiver/checkpoint")
 
 
+#: Mock-only demo roster (docs/52): synthetic Telegram ids/chat ids, never real accounts.
+DEMO_CUSTOMERS = (
+    (1002, "maria_coffee_roasters"),
+    (1003, "bob"),
+    (1004, "merchant_vip_customer_dubai_2026"),  # 32 characters: longest Telegram username
+)
+
+
+def _readonly_mock_precheck(database) -> None:
+    """Refuse before any write unless the file is an existing provisioned mock database."""
+    path = Path(database)
+    if not path.is_file():
+        raise RuntimeError("Refusing fixtures: database file not found (fixtures never create one)")
+    try:
+        # ``immutable=1``: read the main file without locks or creating -wal/-shm sidecars, so
+        # a refused database is left byte-identical. Seller 1's receiver and its checkpoint are
+        # written once at provisioning; an unreadable or uncheckpointed state only refuses.
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    except sqlite3.Error:
+        raise RuntimeError("Refusing fixtures: database cannot be opened read-only") from None
+    try:
+        seller = conn.execute("SELECT wallet_address FROM sellers WHERE id = 1").fetchone()
+        checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = 1").fetchone()
+    except sqlite3.Error:
+        raise RuntimeError("Refusing fixtures: not a provisioned Till database") from None
+    finally:
+        conn.close()
+    if seller is None or seller[0] != SYNTHETIC_RECEIVER or checkpoint is None:
+        raise RuntimeError("Refusing fixtures: mock-only; the database is not the provisioned synthetic mock seller")
+
+
+def add_demo_customers(database, engine_factory=None) -> list[dict[str, Any]]:
+    """Mock-only, idempotent: register the demo roster to seller 1 (``python -m app.demo_fixtures``).
+
+    Refuses (before any write) unless ``database`` is the provisioned mock seller: the
+    synthetic unowned receiver and its checkpoint. A testnet-demo database always has a
+    real receiver, so it is refused. Creates no order, payment or other record.
+    """
+    _readonly_mock_precheck(database)
+    from .orders import OrderEngine
+    with (engine_factory or OrderEngine)(database) as engine:
+        require_mock_seller(engine)
+        for telegram_id, username in DEMO_CUSTOMERS:
+            engine.upsert_customer(1, telegram_id, telegram_id, username)
+        return engine.customer_roster(1)
+
+
 def _require_testnet(config):
     from .config import AppConfig, TESTNET_DEMO
     if not isinstance(config, AppConfig) or config.mode != TESTNET_DEMO:

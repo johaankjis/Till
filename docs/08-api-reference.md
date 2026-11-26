@@ -49,6 +49,34 @@ Full-MVP selection design: `listen_start` accepts optional `selected_order_code`
 
 The approved [action menu](07-glasses-ui.md) reuses these commands; no new endpoint is required. A menu request while recording sends `listen_stop` and waits for the parse result before opening the appropriate menu. `discard_draft` invalidates transient capture/parsing/draft state and returns to idle; late parser output from invalidated work must be ignored. It never changes a persisted order. Snapshot/total requests leave unconfirmed drafts intact. Menu cancellation retains the full code captured on entry and requires explicit confirmation; the backend revalidates its current state. OS exit stops local capture/discards transient work and closes the socket when the host exits; it never implicitly cancels payment orders. Hardware input validation is required before implementing the gesture/menu mapping.
 
+### M7C merchant additions ([docs52](52-m7c-implementation-notes.md), spec [docs49](49-m7b-m7d-implementation-plan.md) §2)
+
+All four additions are additive and backward compatible. The server advertises them in every snapshot as `"capabilities":["prepare_params","customers","list_orders","get_order"]`. A client must read that marker from the current snapshot and send none of the commands below to a server without it.
+
+```jsonl
+{"type":"prepare_charge","customer_id":1002,"amount_nano":"1500000000"}
+{"type":"list_orders","before":"<opaque next_before>","limit":20}
+{"type":"get_order","code":"TILL-7F3K9Q2M6R8X"}
+```
+
+- **`prepare_charge {customer_id?, amount_nano?}`.**
+  - Without parameters it behaves exactly as before.
+  - `customer_id` must be an integer registered to this seller with a username; `amount_nano` must be a canonical decimal string `0 < amount <= 20000000000`.
+  - A missing field uses today's default for that field only. An invalid field returns `error "Invalid customer"` / `"Invalid amount"` (fixed text, never echoed) and leaves no usable draft.
+  - The reply is the existing `confirm` frame with the server-resolved terms, and `confirm {draft_id}` creates exactly those terms.
+- **`snapshot.customers`.** `[{customer_id, username}]`: seller-scoped, non-null usernames, ordered by username, at most 50 entries, no chat ids.
+- **`list_orders` → `orders_page`.** Reply: `{"type":"orders_page","before":<request cursor|null>,"orders":[...],"next_before":<cursor|null>}`.
+  - Read-only and seller-scoped, newest first across business days, by `(created_at, code)`.
+  - `limit` defaults to 10 and is clamped to 1..20.
+  - Orders have the snapshot order shape without `telegram_chat_id` / `telegram_message_id`.
+  - Errors: `error "Invalid cursor"` / `"Invalid page request"`.
+- **`get_order` → `order_detail`.** Reply: `{"type":"order_detail","order":{...},"reconciliation":R}`.
+  - `R` is `{"kind":"standard"}`, `{"kind":"delayed_confirmation","chain_time","processed_at"}` or `{"kind":"allocation_correction","chain_time","observed_at","corrected_at"}`.
+  - An unknown code, or another seller's order, returns `error "Unknown order"`.
+  - Display only: no command creates, approves or applies a correction.
+
+`list_orders` and `get_order` work while the watcher is unhealthy. `prepare_charge` and `confirm` keep the watcher-must-be-healthy refusal.
+
 Server transient messages:
 
 ```jsonl

@@ -10,8 +10,10 @@ import { join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { pairWithBackend, submitDemoTransaction, fetchDemoMessages } from '../src/api'
 import { TillFlowStore } from '../src/flow-state'
+import { MerchantApp } from '../src/merchant-nav'
 import { TillWsClient, type WebSocketLike } from '../src/ws-client'
-import type { StoredSession } from '../src/types'
+import type { ClientCommandMessage, StoredSession } from '../src/types'
+import { click, down, focusRow, open, up, type Harness } from './m7b-helpers'
 
 const enabled = process.env.TILL_RUN_INTEGRATION === '1'
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -28,6 +30,8 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
   let dir: string, api: string, child: ChildProcess, session: StoredSession
   let client: TillWsClient | null = null
   let flow: TillFlowStore | null = null
+  let merchantClient: TillWsClient | null = null
+  let merchant: MerchantApp | null = null
   const sockets: WebSocket[] = []
 
   beforeAll(async () => {
@@ -52,6 +56,12 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
     ].join('\n')], { cwd: backend, env, encoding: 'utf8' })
     if (provision.status !== 0) throw new Error('Local fixture provisioning failed')
     const code = provision.stdout.trim()
+    // M7C: the mock-only demo roster (refuses anything but the provisioned mock seller).
+    const fixtures = spawnSync(python, ['-m', 'app.demo_fixtures', '--database', env.DATABASE_PATH],
+      { cwd: backend, env, encoding: 'utf8' })
+    if (fixtures.status !== 0 || !fixtures.stdout.includes('@merchant_vip_customer_dubai_2026')) {
+      throw new Error('Mock demo roster fixtures failed')
+    }
     child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(port), '--no-access-log', '--log-level', 'warning'],
       { cwd: backend, env, stdio: 'ignore' })
     let ready = false
@@ -67,6 +77,8 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
   afterAll(async () => {
     client?.disconnect()
     flow?.dispose()
+    merchantClient?.disconnect()
+    merchant?.dispose()
     for (const socket of sockets) { try { socket.close() } catch { /* already closed */ } }
     if (child && child.exitCode === null) {
       child.kill('SIGTERM')
@@ -131,5 +143,101 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
     await until(() => flow!.getState().screen === 'PAID' && flow!.getState().paidView?.order.code === second, 'offline settlement hydration')
     expect(flow.getState().paidView!.isCelebration).toBe(false)
     expect(flow.getState().snapshot!.today).toEqual({ count: 2, total_nano: '1000000000' })
+  }, 20000)
+
+  it('M7C: native navigation picks a non-default customer and a custom amount, confirms, pays, then pages history and reads detail', async () => {
+    const sent: ClientCommandMessage[] = []
+    merchantClient = new TillWsClient({
+      wsUrl: api.replace('http:', 'ws:') + '/ws', reconnectBaseDelayMs: 1000,
+      webSocketFactory: url => {
+        const socket = new WebSocket(url)
+        sockets.push(socket)
+        return socket as unknown as WebSocketLike
+      },
+      callbacks: {
+        onConnecting: () => merchant!.setConnecting(), onAuthenticating: () => merchant!.setAuthenticating(),
+        onAuthenticatedSnapshot: (snapshot, first) => merchant!.applySnapshot(snapshot, first),
+        onConfirmDraft: draft => merchant!.handleConfirmDraft(draft), onServerError: error => merchant!.handleServerError(error),
+        onDisconnected: reason => merchant!.handleDisconnected(reason), onAuthRejected: reason => merchant!.handleAuthRejected(reason),
+        onOrdersPage: page => merchant!.handleOrdersPage(page), onOrderDetail: detail => merchant!.handleOrderDetail(detail),
+      },
+    })
+    merchant = new MerchantApp({
+      sendCommand: command => {
+        const ok = merchantClient!.sendCommand(command)
+        if (ok) sent.push(command)
+        return ok
+      },
+    })
+    const app = merchant
+    const h = { app } as Harness
+    const screen = () => app.getState().merchantScreen
+    merchantClient.connect(session)
+    await until(() => screen() === 'HOME_DASHBOARD' && app.getState().flow.snapshot !== null, 'merchant home')
+    const snap = app.getState().flow.snapshot!
+    expect(snap.capabilities).toEqual(['prepare_params', 'customers', 'list_orders', 'get_order'])
+    expect(snap.customers!.map(c => c.username)).toEqual(['alex', 'bob', 'maria_coffee_roasters', 'merchant_vip_customer_dubai_2026'])
+    expect(JSON.stringify(snap.customers)).not.toContain('chat')
+
+    open(h, 'new')
+    open(h, 'customer')
+    focusRow(h, 'customer:1002')
+    click(h)
+    open(h, 'amount')
+    open(h, 'custom') // editing from 0.5 GRAM with a 0.5G step
+    up(h)
+    up(h)
+    click(h) // lock 1.5 GRAM
+    click(h) // [Use 1.5 GRAM]
+    expect(screen()).toBe('NEW_CHARGE_HUB')
+    focusRow(h, 'prepare')
+    click(h)
+    expect(sent.at(-1)).toEqual({ type: 'prepare_charge', customer_id: 1002, amount_nano: '1500000000' })
+    await until(() => screen() === 'CONFIRM_CHARGE', 'server-resolved confirm card')
+    const card = app.getState().lensView
+    expect(card.regions.primary).toBe('1.5 GRAM\n@maria_coffee_roasters')
+    expect(card.focusedRowId).toBe('discard')
+    down(h)
+    click(h)
+    await until(() => screen() === 'ACTIVE_ORDER_QUEUE', 'order created')
+    const created = app.getState().flow.openOrders.find(o => o.code === app.getState().nav.queueCode)!
+    expect([created.customer_id, created.customer, created.amount_nano]).toEqual([1002, 'maria_coffee_roasters', '1500000000'])
+    expect(sent.filter(c => c.type === 'confirm')).toHaveLength(1)
+
+    const log = await fetchDemoMessages(api, session.token)
+    expect(log.messages.some(m => m.text.includes(created.code))).toBe(true)
+    await submitDemoTransaction(api, session.token, { code: created.code, amount_nano: '1500000000' })
+    await until(() => screen() === 'PAID_CELEBRATION', 'paid celebration')
+    const paid = app.getState().flow.recentTerminalOrders.find(o => o.code === created.code)!
+    expect([paid.status, paid.received_nano, paid.customer]).toEqual(['paid', '1500000000', 'maria_coffee_roasters'])
+    expect(app.getState().flow.snapshot!.today).toEqual({ count: 3, total_nano: '2500000000' })
+
+    // History paging (list_orders) across everything this database holds.
+    focusRow(h, 'done')
+    click(h)
+    if (screen() !== 'HOME_DASHBOARD') open(h, 'home')
+    open(h, 'history')
+    focusRow(h, 'older')
+    click(h)
+    expect(sent.at(-1)).toEqual({ type: 'list_orders', limit: 20 })
+    await until(() => app.getState().nav.history.loaded, 'orders_page')
+    const paging = app.getState().nav.history
+    expect(paging.nextBefore).toBeNull()
+    expect(paging.orders.map(o => o.code)[0]).toBe(created.code) // newest first
+    expect(paging.orders).toHaveLength(3)
+    for (const o of paging.orders) expect(Object.keys(o)).not.toContain('telegram_chat_id')
+    expect(app.getState().lensView.rowIds).not.toContain('older')
+
+    // Detail with read-only provenance (get_order).
+    focusRow(h, `order:${created.code}`)
+    click(h)
+    expect(sent.at(-1)).toEqual({ type: 'get_order', code: created.code })
+    await until(() => app.getState().nav.detail?.audit === 'loaded', 'order_detail')
+    expect(app.getState().nav.detail!.reconciliation).toEqual({ kind: 'standard' })
+    expect(app.getState().nav.detail!.order.amount_nano).toBe('1500000000')
+    open(h, 'page')
+    expect(app.getState().lensView.regions.primary.split('\n')[0]).toBe('1.5 GRAM')
+    expect(app.getState().lensView.budgetViolations).toEqual([])
+    expect(sent.filter(c => c.type === 'confirm' || c.type === 'cancel')).toHaveLength(1)
   }, 20000)
 })

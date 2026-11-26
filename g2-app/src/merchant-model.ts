@@ -5,11 +5,14 @@
  * confirm-terms evaluation shared by the navigator (`merchant-nav.ts`) and the lens
  * formatter (`merchant-lens.ts`). Nothing here sends commands or mutates state.
  *
- * Backend capability boundary (owner decision, docs/49 §2):
- * - (a) parameterised `prepare_charge` is NOT implemented: `PARAMETERIZED_PREPARE_SUPPORTED`
- *   is a compile-time `false`, and `ClientCommandMessage` only allows `{type:'prepare_charge'}`.
- * - (b) `snapshot.customers` is read only when present (capability check).
- * - (c)/(d) history pagination and order detail are not requested; history is today's snapshot.
+ * Backend capability boundary (docs/49 §2, docs/52 M7C): runtime capability detection.
+ * - The server advertises `snapshot.capabilities` (`prepare_params`, `customers`, `list_orders`,
+ *   `get_order`). `backendCapabilities()` reads the CURRENT snapshot only; a pre-M7C server
+ *   (e.g. the deployed fe29b70 backend) sends no marker, so the client keeps exactly the M7B
+ *   behaviour: parameterless `prepare_charge`, honest single-customer / 0.5 GRAM / today-only.
+ * - (b) `snapshot.customers` is read only when present (roster support).
+ * - The confirm card always shows the server's terms and blocks (5C) if they differ from the
+ *   local selection, with or without the capability (defence in depth).
  */
 
 import { displayRefForCode, toAsciiSafe } from './codes'
@@ -20,6 +23,7 @@ import {
   MAX_ORDER_NANO,
   type ConfirmDraftMessage,
   type CustomerRosterEntry,
+  type OrderReconciliation,
   type OrderSnapshot,
 } from './types'
 
@@ -110,12 +114,34 @@ export const STEPPER_STEPS_NANO: readonly string[] = Object.freeze([
 /** docs/49 (b): the lens shows at most 20 customers and directs the seller to the companion beyond. */
 export const MAX_LENS_CUSTOMERS = 20
 
+/** docs/49 (c): `list_orders` page size requested by the lens (server clamps to 1..20). */
+export const HISTORY_PAGE_LIMIT = 20
+
+export interface BackendCapabilities {
+  /** (a) `prepare_charge {customer_id?, amount_nano?}`. */
+  readonly prepareParams: boolean
+  /** (b) `snapshot.customers` roster is present. */
+  readonly roster: boolean
+  /** (c) `list_orders` -> `orders_page`. */
+  readonly listOrders: boolean
+  /** (d) `get_order` -> `order_detail`. */
+  readonly getOrder: boolean
+}
+
 /**
- * M7B: backend addition (a) is NOT implemented, so `prepare_charge` is always parameterless.
- * M7C flips this behind a server-advertised capability; until then the confirm card blocks
- * any server terms that differ from the seller's local selection.
+ * Runtime capability detection from the CURRENT snapshot (never cached across connections):
+ * a client talking to a pre-M7C server sees every flag `false` except a roster it actually sent.
  */
-export const PARAMETERIZED_PREPARE_SUPPORTED = false as const
+export function backendCapabilities(flow: Pick<TillFlowState, 'snapshot'>): BackendCapabilities {
+  const caps = flow.snapshot?.capabilities
+  const has = (name: string): boolean => Array.isArray(caps) && caps.includes(name)
+  return {
+    prepareParams: has('prepare_params'),
+    roster: Array.isArray(flow.snapshot?.customers),
+    listOrders: has('list_orders'),
+    getOrder: has('get_order'),
+  }
+}
 
 export interface MerchantGateFlags {
   readonly longPress: boolean
@@ -179,13 +205,39 @@ export interface StepperState {
   readonly editing: boolean
 }
 
+/** Where the detail's audit (page 2) information comes from. */
+export type DetailAudit = 'snapshot' | 'loading' | 'loaded' | 'unavailable'
+
 export interface DetailContext {
   readonly code: string
   readonly page: 1 | 2
   readonly returnTo: 'HISTORY_LIST' | 'ACTIVE_ORDER_QUEUE'
-  /** Last snapshot copy; detail stays readable if the order leaves today's snapshot. */
+  /** Last known copy (snapshot, history page or `order_detail`); stays readable if it leaves the snapshot. */
   readonly order: OrderSnapshot
+  /** M7C (d): `snapshot` = no capability (M7B); otherwise the `get_order` request state. */
+  readonly audit: DetailAudit
+  /** M7C (d) read-only provenance; `null` until `order_detail` for THIS code arrives. */
+  readonly reconciliation: OrderReconciliation | null
 }
+
+/** M7C (c) cross-day history paging state (only used with the `list_orders` capability). */
+export interface HistoryPaging {
+  /** Orders received from `orders_page` replies, in arrival order (deduped by code). */
+  readonly orders: readonly OrderSnapshot[]
+  /** Server cursor for the next older page; `null` once the oldest page was received. */
+  readonly nextBefore: string | null
+  /** At least one page has been received. */
+  readonly loaded: boolean
+  /** The outstanding request (`before` it was sent with), or `null`. Replies must match it. */
+  readonly pending: { readonly before: string | null } | null
+}
+
+export const EMPTY_HISTORY_PAGING: HistoryPaging = Object.freeze({
+  orders: Object.freeze([]) as readonly OrderSnapshot[],
+  nextBefore: null,
+  loaded: false,
+  pending: null,
+})
 
 export interface CancelContext {
   readonly code: string
@@ -199,6 +251,7 @@ export interface MerchantNavState {
   readonly selection: ChargeSelection
   readonly stepper: StepperState
   readonly historyFilter: HistoryFilter
+  readonly history: HistoryPaging
   readonly detail: DetailContext | null
   readonly queueCode: string | null
   readonly cancel: CancelContext | null
@@ -229,6 +282,7 @@ export function initialNavState(): MerchantNavState {
     selection: INITIAL_SELECTION,
     stepper: { valueNano: '1000000000', stepIndex: 1, editing: true },
     historyFilter: 'ALL',
+    history: EMPTY_HISTORY_PAGING,
     detail: null,
     queueCode: null,
     cancel: null,
@@ -264,20 +318,31 @@ export function orderRef(order: OrderSnapshot, flow: Pick<TillFlowState, 'displa
   return displayRefForCode(order.code, flow.displayRefs, order.display_ref) ?? toAsciiSafe(order.code)
 }
 
-/** Seller customers from PROPOSED (M7C) `snapshot.customers`, or `null` when the capability is absent. */
-export function customerRoster(flow: Pick<TillFlowState, 'snapshot'>): CustomerRosterEntry[] | null {
+/** Every well-formed `snapshot.customers` entry (server bound: 50), or `null` without the roster. */
+export function fullCustomerRoster(flow: Pick<TillFlowState, 'snapshot'>): CustomerRosterEntry[] | null {
   const roster = flow.snapshot?.customers
   if (!Array.isArray(roster)) return null
-  return roster
-    .filter(
-      entry =>
-        entry !== null &&
-        typeof entry === 'object' &&
-        typeof entry.customer_id === 'number' &&
-        typeof entry.username === 'string' &&
-        entry.username.trim().length > 0,
-    )
-    .slice(0, MAX_LENS_CUSTOMERS)
+  return roster.filter(
+    entry =>
+      entry !== null &&
+      typeof entry === 'object' &&
+      Number.isSafeInteger(entry.customer_id) &&
+      entry.customer_id > 0 &&
+      typeof entry.username === 'string' &&
+      entry.username.trim().length > 0,
+  )
+}
+
+/** The lens roster: at most 20 customers (docs/49 (b)), or `null` when the roster is absent. */
+export function customerRoster(flow: Pick<TillFlowState, 'snapshot'>): CustomerRosterEntry[] | null {
+  const roster = fullCustomerRoster(flow)
+  return roster === null ? null : roster.slice(0, MAX_LENS_CUSTOMERS)
+}
+
+/** Roster entries beyond the lens limit (shown as "see companion"). */
+export function rosterOverflow(flow: Pick<TillFlowState, 'snapshot'>): number {
+  const roster = fullCustomerRoster(flow)
+  return roster === null ? 0 : Math.max(0, roster.length - MAX_LENS_CUSTOMERS)
 }
 
 export function isWatcherHealthy(flow: Pick<TillFlowState, 'snapshot'>): boolean {
@@ -310,14 +375,19 @@ function compareHistory(a: OrderSnapshot, b: OrderSnapshot): number {
   return a.code.localeCompare(b.code)
 }
 
-/** Today's history only: snapshot `open_orders` + `recent_terminal_orders`. */
+/**
+ * History rows: today's snapshot (`open_orders` + `recent_terminal_orders`) plus, with the M7C
+ * `list_orders` capability, every order received from `orders_page` (cross-day). The live
+ * snapshot copy wins over a page copy of the same order.
+ */
 export function historyOrders(
   flow: Pick<TillFlowState, 'openOrders' | 'recentTerminalOrders' | 'snapshot'>,
   filter: HistoryFilter,
+  paged: readonly OrderSnapshot[] = [],
 ): OrderSnapshot[] {
   const seen = new Set<string>()
   const merged: OrderSnapshot[] = []
-  for (const order of [...flow.openOrders, ...flow.recentTerminalOrders]) {
+  for (const order of [...flow.openOrders, ...flow.recentTerminalOrders, ...paged]) {
     if (seen.has(order.code)) continue
     seen.add(order.code)
     merged.push(order)
@@ -489,8 +559,11 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       if (roster.length === 0) {
         return [row('refresh', 'Refresh Snapshot'), row('back', '< Back')]
       }
+      const overflow = rosterOverflow(flow)
       return [
         ...roster.map(entry => row(customerRowId(entry.customer_id), 'Select Customer')),
+        // docs/49 (b): beyond 20 customers the lens only points to the companion (no action).
+        ...(overflow > 0 ? [row('more', `+${overflow} more: companion`, 'More: see companion')] : []),
         row('back', '< Back'),
       ]
     }
@@ -555,17 +628,25 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('new', '+ New Charge'),
       ]
     case 'HISTORY_LIST': {
-      const all = historyOrders(flow, 'ALL')
+      const caps = backendCapabilities(flow)
+      const paged = caps.listOrders ? nav.history.orders : []
+      // [Load Older] only with the capability, until the server reports the oldest page.
+      const older =
+        caps.listOrders && (!nav.history.loaded || nav.history.nextBefore !== null)
+          ? [row('older', ...(nav.history.pending ? ['Loading older...'] : ['Load Older']))]
+          : []
+      const all = historyOrders(flow, 'ALL', paged)
       if (all.length === 0) {
-        return [row('new', '+ New Charge'), row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), ...older, row('home', '< Back Home')]
       }
-      const filtered = historyOrders(flow, nav.historyFilter)
+      const filtered = historyOrders(flow, nav.historyFilter, paged)
       return [
         row('filter', `Filter: ${nav.historyFilter}`),
         ...filtered.map(order => {
           const ref = orderRef(order, flow)
           return row(orderRowId(order.code), `Inspect ${ref}`, 'Inspect Order')
         }),
+        ...older,
         row('home', '< Back Home'),
       ]
     }

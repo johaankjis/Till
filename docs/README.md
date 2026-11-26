@@ -84,6 +84,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 48 | [M7A native merchant design](48-m7a-native-merchant-design.md) | Eleven-screen 576x288 interface, 28/34-character wireframes, per-screen gesture mapping |
 | 49 | [M7B-M7D implementation plan](49-m7b-m7d-implementation-plan.md) | Verified current protocol, four proposed M7C backend additions, staged roadmap |
 | 50 | [M7A simulator acceptance checklist](50-m7a-simulator-acceptance-checklist.md) | Mac simulator acceptance and glyph-calibration checks (wireframes and state diagram in design/m7a/) |
+| 52 | [M7C implementation notes](52-m7c-implementation-notes.md) | Parameterised prepare, roster, cross-day history, read-only detail provenance; capability negotiation and mixed-version safety |
 
 ## References
 
