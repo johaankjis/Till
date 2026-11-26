@@ -209,3 +209,13 @@ python -m app.demo_fixtures --database ./till.db        # + bob, maria_coffee_ro
 - `list_orders` has no `created_at` index. That is fine at demo scale; an index would be a schema change and is out of scope.
 - Errors are uncorrelated frames. Only the exact refusal texts above end an outstanding read; a lost reply is recovered by re-pressing `[Load Older]` or reopening detail.
 - `display_ref` in a history page is collision-safe within that page only; the snapshot's references are computed over the snapshot.
+
+## 9. Closeout after Argon review of 9031ae2 (2026-11-26)
+Argon (Antigravity, gemini-4-argon) approved `9031ae2` with three minor findings. The manager fixed all three:
+1. **Companion wording.** The companion's flow line now says "server-validated prepare_charge with the chosen customer and amount" when the server advertises `prepare_params`. It keeps the parameterless wording otherwise (`main.ts`).
+2. **Cross-page display refs.** Display refs are now computed collision-free over today's snapshot plus every loaded `orders_page` (`MerchantApp.withHistoryRefs`). Two codes on different pages that share their last six characters therefore get distinct, longer refs.
+3. **Uncorrelated detail errors.** Any server error while Detail page 2 waits for `get_order` ends the wait with "Audit: see companion". The detail screen issues no other command.
+
+Tests: `g2-app/tests/m7c-closeout.test.ts`. The collision test fails without fix 2.
+
+Review note: Argon's pasted screen dump did not match the real renderer. Its wording and line lengths were not those the code produces. The manager regenerated the real text for every new M7C state. Max lengths: status 28, primary 34 (handle-only line), footer 28. No budget violations.

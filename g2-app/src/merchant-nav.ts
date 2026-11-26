@@ -66,6 +66,7 @@ import {
   type MerchantRow,
   type MerchantScreenId,
 } from './merchant-model'
+import { computeDisplayRefs } from './codes'
 import { isValidNanoString } from './money'
 import type {
   ConfirmDraftMessage,
@@ -202,7 +203,8 @@ export class MerchantApp {
     return resolveFocusIndex(rows, this.nav.focusId, this.nav.focusIndexHint)
   }
 
-  private buildState(flow: TillFlowState): MerchantAppState {
+  private buildState(storeFlow: TillFlowState): MerchantAppState {
+    const flow = this.withHistoryRefs(storeFlow)
     const screen = this.effectiveScreen(flow)
     const rows = this.rowsFor(screen, flow)
     const focusIndex = this.focusIndexFor(screen, rows)
@@ -223,6 +225,25 @@ export class MerchantApp {
       lensView,
       exited: this.exited,
     }
+  }
+
+  /**
+   * Display refs must be collision-free across everything the seller can see: today's snapshot
+   * plus every loaded `orders_page` (two pages may hold codes sharing the last 6 characters).
+   */
+  private historyRefsKey: readonly OrderSnapshot[] | null = null
+  private historyRefsBase: ReadonlyMap<string, string> | null = null
+  private historyRefs: ReadonlyMap<string, string> | null = null
+
+  private withHistoryRefs(flow: TillFlowState): TillFlowState {
+    const loaded = this.nav.history.orders
+    if (loaded.length === 0) return flow
+    if (this.historyRefsKey !== loaded || this.historyRefsBase !== flow.displayRefs) {
+      this.historyRefsKey = loaded
+      this.historyRefsBase = flow.displayRefs
+      this.historyRefs = computeDisplayRefs([...flow.displayRefs.keys(), ...loaded.map(o => o.code)])
+    }
+    return { ...flow, displayRefs: this.historyRefs! }
   }
 
   private emit(): void {
@@ -488,7 +509,9 @@ export class MerchantApp {
       this.store.handleServerError(error)
       // M7C read-only refusals (fixed server texts). Errors are uncorrelated, so only these exact
       // messages end an outstanding request; anything else leaves it to be retried.
-      if (error.message === 'Unknown order' && this.nav.detail?.audit === 'loading') {
+      // Any refusal while the seller waits on detail provenance ends the wait (the detail
+      // screen issues no other command), so the audit line never stays "loading".
+      if (this.nav.route === 'HISTORY_DETAIL' && this.nav.detail?.audit === 'loading') {
         this.setNav({ detail: { ...this.nav.detail, audit: 'unavailable' } })
       }
       if ((error.message === 'Invalid cursor' || error.message === 'Invalid page request') && this.nav.history.pending) {

@@ -285,7 +285,10 @@ async function bootstrap(): Promise<void> {
     if (state.inputMode === 'hardcoded_m2') {
       badgeVoiceMode.className = 'badge info'
       badgeVoiceMode.textContent = 'M2 Hardcoded Fallback (Default)'
-      detailVoiceMode.textContent = `Glasses: New Charge -> Prepare Draft (parameterless prepare_charge; server terms) -> explicit confirm card. ${backendVoiceText}.`
+      const prepareMode = backendCapabilities(state).prepareParams
+        ? 'server-validated prepare_charge with the chosen customer and amount'
+        : 'parameterless prepare_charge; server terms'
+      detailVoiceMode.textContent = `Glasses: New Charge -> Prepare Draft (${prepareMode}) -> explicit confirm card (Discard default; Down + Click sends). ${backendVoiceText}.`
     } else if (state.inputMode === 'voice_simulation') {
       badgeVoiceMode.className = 'badge warn'
       badgeVoiceMode.textContent = 'M3 Voice Simulation (simulation:true)'
