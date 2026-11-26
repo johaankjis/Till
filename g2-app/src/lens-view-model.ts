@@ -154,7 +154,7 @@ export interface LensLine {
   readonly kind: LensLineKind
 }
 
-const HANDLE_ONLY_LINE_RE = /^(?:> | {2})?@[\x21-\x7e]{1,32}$/
+const HANDLE_ONLY_LINE_RE = /^(?:> ?| {1,2})?@[\x21-\x7e]{1,32}$/
 const PRINTABLE_ASCII_LINE_RE = /^[\x20-\x7e]*$/
 
 export function lensLineBudget(kind: LensLineKind): number {

@@ -96,6 +96,9 @@ class LineBuilder {
     }
     const withPrefix = `${prefix}${handle}`
     if (prefix !== '' && withPrefix.length <= 34) return handleLine(withPrefix)
+    // A 32-char username leaves room for a one-character marker only: keep the focus cue.
+    const shortPrefix = prefix === '> ' ? '>' : prefix === '  ' ? ' ' : ''
+    if (shortPrefix !== '' && `${shortPrefix}${handle}`.length <= 34) return handleLine(`${shortPrefix}${handle}`)
     if (handle.length <= 34) return handleLine(handle)
     this.violations.push(`${role}: handle exceeds 34 chars`)
     return normalLine('Customer: see companion')
@@ -478,9 +481,13 @@ function buildAmountCustom(b: LineBuilder, input: MerchantLensInput): ScreenText
     ],
     primary: [
       b.normal('primary[0]', [`${value} GRAM`]),
-      b.normal('primary[1]', ['Range: 0.1 to 20 GRAM']),
+      // Browse mode keeps the footer's `Down: [...]` hint; the capability note moves here.
+      b.normal('primary[1]', [
+        !nav.stepper.editing && !PARAMETERIZED_PREPARE_SUPPORTED ? capabilityNote() : null,
+        'Range: 0.1 to 20 GRAM',
+      ]),
     ],
-    l2Override: !nav.stepper.editing && !PARAMETERIZED_PREPARE_SUPPORTED ? [capabilityNote()] : null,
+    l2Override: null,
   }
 }
 
@@ -818,7 +825,7 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
     primary: [
       b.normal('primary[0]', [`PAIRED | WATCHER: ${watcherWord}`]),
       b.normal('primary[1]', [
-        watcher === 'healthy' ? 'Re-pair in companion app' : 'Charges paused until ready',
+        watcher === 'healthy' ? 'Session active' : 'Charges paused until ready',
       ]),
     ],
     l2Override: null,

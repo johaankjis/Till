@@ -22,11 +22,11 @@ stateDiagram-v2
     state "3. Customer Selection (CUSTOMER_SELECT)" as CUSTOMER_SELECT
     state "4A. Amount Presets (AMOUNT_PRESET)" as AMOUNT_PRESET
     state "4B. Custom Amount Stepper (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
-    state "5A. Explicit Charge Confirm (CONFIRM_CHARGE) [Bordered]" as CONFIRM_CHARGE
-    state "5B. Stale / Blocked Draft (CONFIRM_BLOCKED)" as CONFIRM_BLOCKED
-    state "6A. Waiting / Active Queue (ACTIVE_ORDER_QUEUE)" as ACTIVE_ORDER_QUEUE
-    state "6B. Cancel Order Confirm (CANCEL_CONFIRM) [Bordered]" as CANCEL_CONFIRM
-    state "6C. Paid Celebration (PAID_CELEBRATION)" as PAID_CELEBRATION
+    state "5A/5B. Explicit Charge Confirm (CONFIRM_CHARGE) [Bordered]" as CONFIRM_CHARGE
+    state "5C. Stale / Blocked Draft (CONFIRM_BLOCKED) [Bordered]" as CONFIRM_BLOCKED
+    state "6A/6B. Waiting / Partial / Active Queue (ACTIVE_ORDER_QUEUE)" as ACTIVE_ORDER_QUEUE
+    state "6C. Cancel Order Confirm (CANCEL_CONFIRM) [Bordered]" as CANCEL_CONFIRM
+    state "6D. Paid Celebration (PAID_CELEBRATION)" as PAID_CELEBRATION
     state "7. Transaction History (HISTORY_LIST)" as HISTORY_LIST
     state "8. Transaction Detail (HISTORY_DETAIL)" as HISTORY_DETAIL
     state "9. Daily Summary (DAILY_SUMMARY)" as DAILY_SUMMARY

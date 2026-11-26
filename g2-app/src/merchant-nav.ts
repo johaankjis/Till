@@ -301,8 +301,9 @@ export class MerchantApp {
 
     if (!this.hydrated) {
       this.hydrated = true
-      // Boot -> Home: apply Home's default focus now that alerts are known.
-      if (this.nav.route === 'HOME_DASHBOARD' && this.nav.focusId === null) {
+      // Boot -> Home: apply Home's default focus now that alerts are known. Earlier
+      // disconnected reconciles may already have anchored focus to row 0 before any snapshot.
+      if (this.nav.route === 'HOME_DASHBOARD') {
         this.go('HOME_DASHBOARD')
       }
     }

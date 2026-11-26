@@ -70,3 +70,17 @@ Design source: [docs48](48-m7a-native-merchant-design.md). Plan: [docs49](49-m7b
 - The companion page (`main.ts`) is type-checked and built but not exercised in a browser.
 - HH:MM in history and detail uses `Intl.DateTimeFormat` with the snapshot timezone. The Even App WebView's ICU support is unverified; it falls back to UTC with a `Z` suffix.
 - Clicks on non-card screens are not delivery-gated; only the three financial cards are.
+
+## 5. Closeout after Mac simulator acceptance (2026-11-26)
+The operator validated `b2f8d50` on the Mac `evenhub-simulator@0.9.5` with mock payments and mock Telegram:
+- **PASS:** navigation, rendering, customer and amount selection, server-terms mismatch blocking, Discard-first confirmation, mock settlement and daily totals, history/detail/audit page, Repeat Charge without submission, cancel with Keep Order default, device gates and native exit, session recovery after reopening, and disconnect blocking with fresh-draft recovery.
+- **Partial payment and top-up:** passed, but the intermediate screenshot was not captured.
+
+Fixes in this closeout:
+1. **Argon LOW-1.** When the first snapshot carries an alert (underpaid order or problem), Home's initial focus is now `[Active Queue (N)]` (`merchant-nav.ts`, first hydration).
+2. **Argon LOW-2.** A 32-character username on customer select keeps a one-character focus marker (`>@user` / ` @user`, 34 characters). `HANDLE_ONLY_LINE_RE` accepts the one-character prefixes.
+3. **Argon LOW-3.** With the custom amount locked, the footer keeps its `Down: [...]` hint and "Server: 0.5 GRAM only" moves to primary line 2.
+4. **Paired status wording.** When paired and healthy, Settings page 1 says `Session active` instead of `Re-pair in companion app`. Re-pair wording remains only on the unpaired/expired guard (0B).
+5. **State diagram numbering** now matches docs48: CONFIRM_CHARGE 5A/5B, CONFIRM_BLOCKED 5C, queue 6A/6B, CANCEL_CONFIRM 6C, PAID_CELEBRATION 6D. docs48, docs50 and the wireframes were updated for item 4.
+
+Tests: `g2-app/tests/m7b-closeout.test.ts`.
