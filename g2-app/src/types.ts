@@ -111,6 +111,16 @@ export interface TodaySummary {
 export type PaymentModeKind = 'unknown' | 'mock' | 'testnet-demo'
 export type BackendVoiceCapability = 'unknown' | 'offline_only' | 'live_configured'
 
+/**
+ * PROPOSED (M7C) backend addition (b): `snapshot.customers` roster entry.
+ * Not sent by the backend today; the M7B client only reads it when present
+ * (capability check) and never synthesises it.
+ */
+export interface CustomerRosterEntry {
+  customer_id: number
+  username: string
+}
+
 export interface SnapshotMessage {
   type: 'snapshot'
   server_time: string
@@ -126,6 +136,8 @@ export interface SnapshotMessage {
   mode?: 'mock' | 'testnet-demo' | (string & {})
   network?: string
   seller_name?: string
+  /** PROPOSED (M7C) addition (b); absent on today's backend. */
+  customers?: CustomerRosterEntry[]
 }
 
 export interface ListeningMessage {
@@ -190,6 +202,10 @@ export interface ListenStartCommand {
   selected_order_code?: string
 }
 
+/**
+ * Client -> server commands. M7B deliberately keeps `prepare_charge` parameterless:
+ * the parameterised form is PROPOSED (M7C) addition (a) and must not be sent yet.
+ */
 export type ClientCommandMessage =
   | { type: 'prepare_charge' }
   | ListenStartCommand

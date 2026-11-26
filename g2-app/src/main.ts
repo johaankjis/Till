@@ -1,5 +1,10 @@
 /**
- * Till Milestone 2 & Milestone 3 G2 entrypoint.
+ * Till G2 entrypoint.
+ *
+ * M7B: glasses gestures drive the native merchant navigator (`MerchantApp`, docs/48 screens).
+ * Only Click on the focused `[Send Request]` row of the confirm card sends `confirm`; only Click
+ * on the cancel row of the cancel-confirm card sends `cancel`. The companion mirror renders the
+ * same shared lens view model as the native containers. Long press / native menu stay gated off.
  *
  * Modes:
  * - Default charge input mode is M2 hardcoded `prepare_charge` for regression/demo safety.
@@ -15,8 +20,11 @@
 
 import { StartUpPageCreateResult, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import { ApiError, fetchDemoMessages, pairWithBackend, submitDemoTransaction } from './api'
+import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
-import { TillFlowStore, type TillFlowState } from './flow-state'
+import type { TillFlowState } from './flow-state'
+import { MerchantApp, type MerchantAppState } from './merchant-nav'
+import { DEFAULT_MERCHANT_GATES } from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
 import {
@@ -179,47 +187,57 @@ async function bootstrap(): Promise<void> {
   const wsClient = new TillWsClient({
     wsUrl: config.wsUrl,
     callbacks: {
-      onConnecting: () => flow.setConnecting(),
-      onAuthenticating: () => flow.setAuthenticating(),
-      onAuthenticatedSnapshot: (snapshot, isFirst) => flow.applySnapshot(snapshot, isFirst),
+      onConnecting: () => app.setConnecting(),
+      onAuthenticating: () => app.setAuthenticating(),
+      onAuthenticatedSnapshot: (snapshot, isFirst) => app.applySnapshot(snapshot, isFirst),
       onVoiceListening: msg => {
-        flow.handleVoiceListening(msg)
+        app.handleVoiceListening(msg)
         if (config.previewMode && msg.simulation && chkAutoSimPcm.checked) {
           const simFrame = createSimulatedPcmFrame()
-          flow.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
+          app.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
         }
       },
-      onVoiceTranscript: msg => flow.handleVoiceTranscript(msg),
-      onVoiceProcessing: msg => flow.handleVoiceProcessing(msg),
-      onVoiceMetrics: msg => flow.handleVoiceMetrics(msg),
-      onConfirmDraft: draft => flow.handleConfirmDraft(draft),
-      onServerError: err => flow.handleServerError(err),
-      onDisconnected: (reason, meta) => flow.handleDisconnected(reason, meta),
+      onVoiceTranscript: msg => app.handleVoiceTranscript(msg),
+      onVoiceProcessing: msg => app.handleVoiceProcessing(msg),
+      onVoiceMetrics: msg => app.handleVoiceMetrics(msg),
+      onConfirmDraft: draft => app.handleConfirmDraft(draft),
+      onServerError: err => app.handleServerError(err),
+      onDisconnected: (reason, meta) => app.handleDisconnected(reason, meta),
       onOriginRejected: reason => {
-        flow.handleOriginRejected(reason)
+        app.handleOriginRejected(reason)
         setPairFeedback('err', reason)
       },
       onAuthRejected: reason => {
         clearSession(config.apiBaseUrl)
         activeSession = null
-        flow.handleAuthRejected(reason)
+        app.handleAuthRejected(reason)
         setPairFeedback('err', `${reason} Enter a fresh 6-digit pairing code to reconnect.`)
         renderSessionMeta(flow.getState())
       },
     },
   })
 
-  const flow = new TillFlowStore({
+  const gates = DEFAULT_MERCHANT_GATES
+  const app = new MerchantApp({
     sendCommand: cmd => wsClient.sendCommand(cmd),
     sendBinaryAudio: pcm => wsClient.sendBinaryAudio(pcm),
     initialInputMode: 'hardcoded_m2',
     animationsEnabled: initialAnimationsEnabled,
     reducedMotion: initialReducedMotion,
+    gates,
+    onRetryConnection: () => {
+      if (!activeSession) return
+      if (!wsClient.reconnectNow()) {
+        wsClient.connect(activeSession)
+      }
+    },
     onChange: state => {
       void g2Controller?.render(state.lensView)
       renderUi(state)
     },
   })
+  // Read-only access to protocol/companion state; all lens gestures go through `app`.
+  const flow = app.store
 
   function renderProvenance(state: TillFlowState): void {
     // 1. SDK / Display Transport (completely independent of backend payment & voice modes)
@@ -265,7 +283,7 @@ async function bootstrap(): Promise<void> {
     if (state.inputMode === 'hardcoded_m2') {
       badgeVoiceMode.className = 'badge info'
       badgeVoiceMode.textContent = 'M2 Hardcoded Fallback (Default)'
-      detailVoiceMode.textContent = `Tap sends 0.5 GRAM @alex prepare_charge. ${backendVoiceText}.`
+      detailVoiceMode.textContent = `Glasses: New Charge -> Prepare Draft (parameterless prepare_charge; server terms) -> explicit confirm card. ${backendVoiceText}.`
     } else if (state.inputMode === 'voice_simulation') {
       badgeVoiceMode.className = 'badge warn'
       badgeVoiceMode.textContent = 'M3 Voice Simulation (simulation:true)'
@@ -408,7 +426,9 @@ async function bootstrap(): Promise<void> {
     return Number.isInteger(value) ? `${value}ms` : `${value.toFixed(1)}ms`
   }
 
-  function renderUi(state: TillFlowState): void {
+  function renderUi(appState: MerchantAppState): void {
+    const state: TillFlowState = appState.flow
+    const lensView = appState.lensView
     renderProvenance(state)
     renderConnectionBanner(state)
     renderSessionMeta(state)
@@ -427,7 +447,7 @@ async function bootstrap(): Promise<void> {
       : 'no snapshot yet'
 
     stateSummary.textContent = [
-      `Screen: ${state.screen}${state.stale ? ' (STALE)' : ''}`,
+      `Screen: ${appState.merchantScreen} (focus: ${lensView.focusedRowId ?? 'none'})${state.stale ? ' (STALE)' : ''}`,
       `Payment mode: ${paymentModeLabel} | Backend voice: ${state.backendVoiceCapability}`,
       `Charge input mode: ${state.inputMode}`,
       `Connection: ${state.connection}${state.connectionMessage ? ` — ${state.connectionMessage}` : ''}`,
@@ -457,12 +477,11 @@ async function bootstrap(): Promise<void> {
       setVisible(voiceMetricsBox, false)
     }
 
-    const blockedSuffix = state.lensView.confirmationBlocked
-      ? ` | CONFIRM BLOCKED: ${state.lensView.confirmationBlockedReason ?? 'identity unreadable'}`
+    const blockedSuffix = lensView.confirmationBlocked
+      ? ` | CONFIRM BLOCKED: ${lensView.confirmationBlockedReason ?? 'identity unreadable'}`
       : ''
     const fallbackActive = g2Controller?.styleFallbackActive === true
     const deliveredStyle = g2Controller?.lastRenderedStyleVariant ?? (fallbackActive ? 'plain' : 'pending')
-    const isConfirmCardStyle = !fallbackActive && state.lensView.styles.variant === 'confirm-card'
     const motionDesc =
       state.motion.transition !== 'none'
         ? `${state.motion.transition} (frame ${state.motion.frameIndex + 1}/${state.motion.totalFrames}, gen ${state.motion.generation}, ${state.motion.active ? 'in-progress' : 'settled'})`
@@ -476,30 +495,23 @@ async function bootstrap(): Promise<void> {
       `Transition phase: ${motionDesc}`
 
     companionLensMeta.textContent =
-      `Companion Lens Mirror (576x288 Shared Model | variant: ${state.lensView.layoutVariant} | ` +
-      `requested style: ${state.lensView.styles.variant} | delivered style: ${deliveredStyle} | ` +
+      `Companion Lens Mirror (576x288 Shared Model | screen: ${appState.merchantScreen} | ` +
+      `requested style: ${lensView.styles.variant} | delivered style: ${deliveredStyle} | ` +
       `fallback: ${fallbackActive ? 'plain-content-only' : 'off'} | phase: ${motionDesc}${blockedSuffix} — ` +
       `Font/Brightness Metrics Uncalibrated Until Mac Native Simulator)`
-    companionLensStatus.textContent = state.lensView.regions.status
-    companionLensPrimary.textContent = state.lensView.regions.primary
-    companionLensFooter.textContent = state.lensView.regions.footer
-    companionLensPrimary.classList.toggle('confirm-card', isConfirmCardStyle)
-    companionLensStatus.classList.toggle('plain-fallback', fallbackActive)
-    companionLensPrimary.classList.toggle('plain-fallback', fallbackActive)
-    companionLensFooter.classList.toggle('plain-fallback', fallbackActive)
+    renderCompanionMirror(
+      { status: companionLensStatus, primary: companionLensPrimary, footer: companionLensFooter },
+      lensView,
+      { fallbackActive },
+    )
     btnRefreshSnapshot.disabled = state.connection !== 'authenticated'
 
     setVisible(
       btnDiscardDraft,
       state.voice !== null || state.draft !== null || state.prepareInFlight,
     )
-    setVisible(
-      btnRetryConfirm,
-      state.screen === 'CONFIRM' &&
-        state.draft !== null &&
-        state.confirmTimedOut &&
-        !state.lensView.confirmationBlocked,
-    )
+    // M7B: no companion path may send `confirm`; retry is `[Retry Send]` on the glasses card.
+    setVisible(btnRetryConfirm, false)
     setVisible(btnRestoreProblems, state.dismissedProblemKeys.size > 0)
 
     if (config.previewMode && mockTransport) {
@@ -508,7 +520,7 @@ async function bootstrap(): Promise<void> {
         ? ` | rebuilds: ${renderStats.rebuildCalls} (ok ${renderStats.successfulRebuilds}, fail ${renderStats.failedRebuilds}, fallback ${renderStats.styleFallbacks}) | upgrades: ${renderStats.upgradeCalls} (ok ${renderStats.successfulUpgrades}, fail ${renderStats.failedUpgrades}, skip ${renderStats.skippedNoOpRenders}, throttled ${renderStats.throttledRenders}, maxPayload ${renderStats.maxUpgradePayloadBytes}B)`
         : ''
       simMeta.textContent =
-        `SDK calls: ${mockTransport.calls.length}${statsNote} | variant: ${state.lensView.layoutVariant} | requested style: ${state.lensView.styles.variant} | last delivered style: ${g2Controller?.lastRenderedStyleVariant ?? 'unknown'} | style fallback: ${g2Controller?.styleFallbackActive ? 'content-only' : 'off'} | motion: ${motionDesc} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
+        `SDK calls: ${mockTransport.calls.length}${statsNote} | screen: ${appState.merchantScreen} | requested style: ${lensView.styles.variant} | last delivered style: ${g2Controller?.lastRenderedStyleVariant ?? 'unknown'} | style fallback: ${g2Controller?.styleFallbackActive ? 'content-only' : 'off'} | motion: ${motionDesc} | selected full code: ${state.selectedOrderCode ?? 'none'} | exited: ${state.exited}`
       simLensStatus.classList.toggle('plain-fallback', fallbackActive)
       simLensPrimary.classList.toggle('plain-fallback', fallbackActive)
       simLensFooter.classList.toggle('plain-fallback', fallbackActive)
@@ -538,7 +550,7 @@ async function bootstrap(): Promise<void> {
           `Ready for simulated voice preview: Tap sends listen_start (simulation:true, simulation_text="${state.simulationText}"), waits for listening ACK, then next Tap sends listen_stop.`
       } else {
         voiceStatusBox.textContent =
-          'M2 hardcoded fallback active (default): Tap sends prepare_charge (0.5 GRAM -> @alex). Switch selector above for M3 simulated voice preview.'
+          'M7B merchant navigation: charges start from New Charge -> Prepare Draft and need an explicit Send on the confirm card.'
       }
     }
 
@@ -651,7 +663,8 @@ async function bootstrap(): Promise<void> {
     modeBanner.className = 'banner warn'
     modeBanner.textContent = MOCK_TRANSPORT_LABEL
     setVisible(previewLensCard, true)
-    setVisible(voicePreviewPanel, true)
+    // M7B: simulated voice is not routed through the merchant screens (Voice Shortcut is a gate).
+    setVisible(voicePreviewPanel, false)
     setVisible(demoPanel, true)
 
     mockTransport = installMockNativeTransport(window as unknown as Record<string, unknown>, {
@@ -672,10 +685,12 @@ async function bootstrap(): Promise<void> {
     })
 
     const bridge = await waitForEvenAppBridge()
-    g2Controller = createTillG2Controller(bridge, flow, {
+    g2Controller = createTillG2Controller(bridge, app, {
       renderDebounceMs: 0,
       transcriptMinIntervalMs: DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
       countdownMinIntervalMs: DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
+      enableLongPress: gates.longPress,
+      enableMenuEvents: gates.menu,
       allowNativeAudioHooks: false,
       onExit: () => {
         wsClient.disconnect()
@@ -710,8 +725,10 @@ async function bootstrap(): Promise<void> {
       linkWrap.appendChild(previewLink)
       modeBanner.appendChild(linkWrap)
     } else {
-      g2Controller = createTillG2Controller(acquisition.bridge, flow, {
+      g2Controller = createTillG2Controller(acquisition.bridge, app, {
         renderDebounceMs: 0,
+        enableLongPress: gates.longPress,
+        enableMenuEvents: gates.menu,
         transcriptMinIntervalMs: DEFAULT_TRANSCRIPT_MIN_INTERVAL_MS,
         countdownMinIntervalMs: DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
         onExit: () => {
@@ -789,21 +806,17 @@ async function bootstrap(): Promise<void> {
     wsClient.disconnect()
     clearSession(config.apiBaseUrl)
     activeSession = null
-    flow.setUnpaired('Unpaired locally')
+    app.setUnpaired('Unpaired locally')
     setPairFeedback('neutral', 'Local session cleared for this API origin.')
     renderSessionMeta(flow.getState())
   })
 
   btnRefreshSnapshot.addEventListener('click', () => {
-    wsClient.sendCommand({ type: 'request_snapshot' })
+    flow.requestSnapshot()
   })
 
   btnDiscardDraft.addEventListener('click', () => {
-    flow.discardDraft()
-  })
-
-  btnRetryConfirm.addEventListener('click', () => {
-    flow.retryConfirm()
+    app.discardDraft()
   })
 
   btnRestoreProblems.addEventListener('click', () => {
@@ -873,7 +886,7 @@ async function bootstrap(): Promise<void> {
           clearSession(config.apiBaseUrl)
           activeSession = null
           wsClient.disconnect()
-          flow.handleAuthRejected(err.message)
+          app.handleAuthRejected(err.message)
         }
         clearElement(demoMessagesList)
         demoMessagesList.appendChild(
@@ -924,7 +937,7 @@ async function bootstrap(): Promise<void> {
           clearSession(config.apiBaseUrl)
           activeSession = null
           wsClient.disconnect()
-          flow.handleAuthRejected(err.message)
+          app.handleAuthRejected(err.message)
         }
         demoTxResult.textContent =
           err instanceof Error ? err.message : 'Simulated transaction request failed'
@@ -940,19 +953,19 @@ async function bootstrap(): Promise<void> {
   if (activeSession) {
     wsClient.connect(activeSession)
   } else {
-    flow.setUnpaired()
+    app.setUnpaired()
   }
 
   // 1-second local countdown display refresh only (never triggers any payment or network mutation).
   const countdownInterval = window.setInterval(() => {
-    flow.refreshCountdown()
+    app.refreshCountdown()
   }, 1000)
 
   window.addEventListener('beforeunload', () => {
     window.clearInterval(countdownInterval)
     wsClient.disconnect()
     g2Controller?.dispose()
-    flow.dispose()
+    app.dispose()
   })
 }
 

@@ -1,0 +1,937 @@
+/**
+ * M7B native merchant navigator (docs/48 §2 state machine, §4 gesture table; docs/49 §3-§4).
+ *
+ * Wraps the protocol/data store (`TillFlowStore`, constructed in merchant mode so its legacy
+ * single-tap paths are inert) and owns screen + focus state. It implements the native
+ * controller's `TillG2FlowTarget`, so the SDK bridge drives it exactly like the legacy store.
+ *
+ * Safety invariants:
+ * - Up/Down only move focus (or adjust the custom stepper value). Click activates the focused row.
+ * - `confirm {draft_id}` is sent ONLY by Click on the focused `[Send Request]` row of a
+ *   CONFIRM_CHARGE card showing a draft solicited by `prepare_charge` on the current connection.
+ *   A freshly shown card always focuses `[Discard Draft (Safe)]`; focus is clamped, so only
+ *   `Down` reaches `[Send Request]`.
+ * - `cancel {code}` is sent ONLY by Click on the cancel row of the CANCEL_CONFIRM card, whose
+ *   default focus is `[Keep Order (Safe)]`.
+ * - Double tap is native OS exit everywhere (the bridge calls `shutDownPageContainer(1)`); here it
+ *   only discards an unconfirmed draft. It never confirms or cancels anything.
+ * - Long press and native menu are accelerators behind off-by-default gates (bridge flags);
+ *   they only navigate or discard a draft.
+ * - Snapshot updates never move focus (focus is anchored to stable ids) or change the screen,
+ *   except the documented safety transitions: disconnect/unhealthy -> 5C block, an order paid
+ *   while watching it -> 6D, and a cancel target that is no longer open -> back to the queue.
+ * - Disconnect blocks the confirm card; after reconnect a snapshot is re-requested and the old
+ *   draft can never be confirmed (a fresh `prepare_charge` -> `confirm` frame is required).
+ */
+
+import {
+  DEFAULT_CELEBRATION_DURATION_MS,
+  TillFlowStore,
+  type NativeAudioHooks,
+  type SendVoiceAudioResult,
+  type TillFlowOptions,
+  type TillFlowState,
+} from './flow-state'
+import { buildMerchantLensView, type MerchantLensViewModel } from './merchant-lens'
+import {
+  CLAMPED_FOCUS_SCREENS,
+  DEFAULT_MERCHANT_GATES,
+  HISTORY_FILTERS,
+  INITIAL_SELECTION,
+  STEPPER_MAX_NANO,
+  STEPPER_MIN_NANO,
+  STEPPER_STEPS_NANO,
+  computeRows,
+  customerRoster,
+  defaultFocusId,
+  evaluateConfirmTerms,
+  initialNavState,
+  findSnapshotOrder,
+  orderRef,
+  resolveFocusIndex,
+  resolveQueueOrder,
+  type BlockReason,
+  type MerchantGateFlags,
+  type MerchantNavState,
+  type MerchantRoute,
+  type MerchantRow,
+  type MerchantScreenId,
+} from './merchant-model'
+import { isValidNanoString } from './money'
+import type {
+  ConfirmDraftMessage,
+  FrontendScreen,
+  ListeningMessage,
+  ProcessingMessage,
+  ServerErrorMessage,
+  SnapshotMessage,
+  TranscriptMessage,
+  VoiceMetricsMessage,
+} from './types'
+import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
+
+export interface MerchantAppState {
+  readonly flow: TillFlowState
+  readonly nav: MerchantNavState
+  readonly merchantScreen: MerchantScreenId
+  /** Legacy screen category (CONFIRM for bordered cards) consumed by the native controller. */
+  readonly screen: FrontendScreen
+  readonly lensView: MerchantLensViewModel
+  readonly exited: boolean
+}
+
+export interface MerchantAppOptions extends Omit<TillFlowOptions, 'onChange' | 'merchantNavigation'> {
+  onChange?: (state: MerchantAppState) => void
+  /** Called by `[Retry Connection]` on guard screens (wired to the WS client in `main.ts`). */
+  onRetryConnection?: () => void
+  /** Display-only mirror of the bridge gates (Settings P2). Defaults to all off. */
+  gates?: Partial<MerchantGateFlags>
+}
+
+/** Native menu item ids (only when the menu gate is enabled; never financial). */
+export const MENU_JUMP_TARGETS: Readonly<Record<number, MerchantRoute>> = Object.freeze({
+  1: 'HOME_DASHBOARD',
+  2: 'NEW_CHARGE_HUB',
+  3: 'ACTIVE_ORDER_QUEUE',
+  4: 'HISTORY_LIST',
+  5: 'DAILY_SUMMARY',
+  6: 'SETTINGS_STATUS',
+})
+
+const MENU_BLOCKED_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScreenId>([
+  'CONFIRM_CHARGE',
+  'CONFIRM_BLOCKED',
+  'CANCEL_CONFIRM',
+  'CUSTOMER_SELECT',
+  'AMOUNT_PRESET',
+  'AMOUNT_CUSTOM',
+  'BOOT_CONNECTING',
+  'GUARD_UNPAIRED',
+  'GUARD_ORIGIN',
+  'GUARD_OFFLINE',
+])
+
+function clampNano(value: bigint): bigint {
+  const min = BigInt(STEPPER_MIN_NANO)
+  const max = BigInt(STEPPER_MAX_NANO)
+  return value < min ? min : value > max ? max : value
+}
+
+export class MerchantApp {
+  readonly store: TillFlowStore
+  private nav: MerchantNavState
+  private readonly onChange?: (state: MerchantAppState) => void
+  private readonly onRetryConnection?: () => void
+  private readonly gates: MerchantGateFlags
+  private readonly scheduler: TimerScheduler
+  private readonly celebrationDurationMs: number
+  private batchDepth = 0
+  private exited = false
+  private hydrated = false
+  private resyncAfterReconnect = false
+  private lastSeenCelebrationCode: string | null = null
+  private celebrationTimer: ReturnType<typeof setTimeout> | null = null
+  private lastTimedText: string | null = null
+
+  constructor(options: MerchantAppOptions) {
+    const { onChange, onRetryConnection, gates, ...storeOptions } = options
+    this.onChange = onChange
+    this.onRetryConnection = onRetryConnection
+    this.gates = { ...DEFAULT_MERCHANT_GATES, ...(gates ?? {}) }
+    this.scheduler = options.scheduler ?? {
+      setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+      clearTimeout: handle => globalThis.clearTimeout(handle),
+    }
+    this.celebrationDurationMs = options.celebrationDurationMs ?? DEFAULT_CELEBRATION_DURATION_MS
+    this.nav = initialNavState()
+    this.store = new TillFlowStore({
+      ...storeOptions,
+      merchantNavigation: true,
+      onChange: () => {
+        if (this.batchDepth === 0) {
+          this.reconcile()
+          this.emit()
+        }
+      },
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // State / view
+  // -------------------------------------------------------------------------
+
+  getState(): MerchantAppState {
+    return this.buildState(this.store.getState())
+  }
+
+  /** The screen the seller currently sees: guard override or the navigation route. */
+  effectiveScreen(flow: TillFlowState = this.store.getState()): MerchantScreenId {
+    if (this.nav.route === 'CONFIRM_BLOCKED') return 'CONFIRM_BLOCKED'
+    if (flow.connection === 'authenticated' && flow.snapshot !== null) return this.nav.route
+    switch (flow.connection) {
+      case 'unpaired':
+      case 'auth_error':
+        return 'GUARD_UNPAIRED'
+      case 'origin_error':
+        return 'GUARD_ORIGIN'
+      case 'offline':
+        return 'GUARD_OFFLINE'
+      default:
+        return flow.snapshot ? 'GUARD_OFFLINE' : 'BOOT_CONNECTING'
+    }
+  }
+
+  private rowsFor(screen: MerchantScreenId, flow: TillFlowState): MerchantRow[] {
+    return computeRows(screen, { nav: this.nav, flow })
+  }
+
+  private focusIndexFor(screen: MerchantScreenId, rows: readonly MerchantRow[]): number {
+    if (screen !== this.nav.route) return 0 // guard screens have one row
+    return resolveFocusIndex(rows, this.nav.focusId, this.nav.focusIndexHint)
+  }
+
+  private buildState(flow: TillFlowState): MerchantAppState {
+    const screen = this.effectiveScreen(flow)
+    const rows = this.rowsFor(screen, flow)
+    const focusIndex = this.focusIndexFor(screen, rows)
+    const lensView = buildMerchantLensView({
+      screen,
+      nav: this.nav,
+      flow,
+      rows,
+      focusIndex,
+      nowMs: this.store.getServerNowMs(),
+      gates: this.gates,
+    })
+    return {
+      flow,
+      nav: this.nav,
+      merchantScreen: screen,
+      screen: lensView.screen,
+      lensView,
+      exited: this.exited,
+    }
+  }
+
+  private emit(): void {
+    const state = this.getState()
+    this.lastTimedText = state.lensView.combinedText
+    this.onChange?.(state)
+  }
+
+  /** Runs a store mutation, then reconciles navigation exactly once and emits once. */
+  private batch<T>(fn: () => T): T {
+    this.batchDepth += 1
+    try {
+      return fn()
+    } finally {
+      this.batchDepth -= 1
+      if (this.batchDepth === 0) {
+        this.reconcile()
+        this.emit()
+      }
+    }
+  }
+
+  private setNav(patch: Partial<MerchantNavState>): void {
+    this.nav = { ...this.nav, ...patch }
+  }
+
+  /** Navigates to `route` and applies its docs48 default focus (or an explicit focus id). */
+  private go(route: MerchantRoute, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
+    const leavingHub = this.nav.route === 'NEW_CHARGE_HUB' && route !== 'NEW_CHARGE_HUB'
+    this.setNav({
+      ...patch,
+      route,
+      notice: patch.notice ?? null,
+      awaitingPrepare: leavingHub ? false : (patch.awaitingPrepare ?? this.nav.awaitingPrepare),
+    })
+    const flow = this.store.getState()
+    if (route === 'ACTIVE_ORDER_QUEUE') {
+      // Anchor the queue to a concrete order code so newer orders never move it.
+      this.setNav({ queueCode: resolveQueueOrder(this.nav, flow)?.code ?? null })
+    }
+    const target = focusId ?? defaultFocusId(route, { nav: this.nav, flow })
+    const rows = this.rowsFor(route, flow)
+    const idx = resolveFocusIndex(rows, target, 0)
+    this.setNav({ focusId: rows[idx]?.id ?? null, focusIndexHint: idx })
+    if (route !== 'PAID_CELEBRATION') this.clearCelebrationTimer()
+  }
+
+  // -------------------------------------------------------------------------
+  // Reconciliation (snapshot / connection driven; never moves focus)
+  // -------------------------------------------------------------------------
+
+  private block(reason: BlockReason, terms: ConfirmDraftMessage | null, draftId: string | null): void {
+    const evaluation = terms ? evaluateConfirmTerms(terms, this.nav.selection) : null
+    this.go('CONFIRM_BLOCKED', undefined, {
+      block: {
+        reason,
+        draftId,
+        terms,
+        mismatch: evaluation?.mismatch ?? null,
+        selection: this.nav.selection,
+      },
+      confirm: null,
+    })
+  }
+
+  private reconcile(): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    const connected = flow.connection === 'authenticated' && flow.snapshot !== null
+    const healthy = connected && flow.snapshot?.watcher.status === 'healthy'
+
+    if (!connected) {
+      if (this.hydrated) this.resyncAfterReconnect = true
+      if (this.nav.awaitingPrepare) this.setNav({ awaitingPrepare: false })
+      if (this.nav.route === 'CONFIRM_CHARGE' && this.nav.confirm) {
+        const c = this.nav.confirm
+        this.block(c.sent ? 'confirm_outcome_unknown' : 'connection_lost', c.terms, c.draftId)
+      } else if (this.nav.route === 'CANCEL_CONFIRM') {
+        this.go('ACTIVE_ORDER_QUEUE', undefined, { cancel: null })
+      } else if (this.nav.route === 'PAID_CELEBRATION') {
+        this.go(flow.openOrders.length > 0 ? 'ACTIVE_ORDER_QUEUE' : 'HOME_DASHBOARD', undefined, {
+          celebration: null,
+        })
+      }
+      this.reanchorFocus(flow)
+      return
+    }
+
+    if (!this.hydrated) {
+      this.hydrated = true
+      // Boot -> Home: apply Home's default focus now that alerts are known.
+      if (this.nav.route === 'HOME_DASHBOARD' && this.nav.focusId === null) {
+        this.go('HOME_DASHBOARD')
+      }
+    }
+
+    // Confirm card: the server draft must still be the one on screen.
+    if (this.nav.route === 'CONFIRM_CHARGE' && this.nav.confirm) {
+      const c = this.nav.confirm
+      const draft = flow.draft
+      if (!draft || draft.draft_id !== c.draftId) {
+        const created = c.sent
+          ? flow.openOrders.find(o => !c.knownCodes.includes(o.code)) ?? null
+          : null
+        if (created) {
+          this.go('ACTIVE_ORDER_QUEUE', undefined, {
+            confirm: null,
+            queueCode: created.code,
+          })
+        } else {
+          this.block(healthy ? 'draft_invalid' : 'watcher_unhealthy', c.terms, c.draftId)
+        }
+      } else if (!healthy) {
+        this.block('watcher_unhealthy', c.terms, c.draftId)
+      }
+    }
+
+    // Paid detection (store detects newly observed live transitions only).
+    const paid = flow.paidView?.isCelebration ? flow.paidView.order : null
+    if (paid && paid.code !== this.lastSeenCelebrationCode) {
+      this.lastSeenCelebrationCode = paid.code
+      const watching =
+        this.nav.route === 'ACTIVE_ORDER_QUEUE' ||
+        (this.nav.route === 'CANCEL_CONFIRM' && this.nav.cancel?.code === paid.code)
+      if (watching) {
+        this.go('PAID_CELEBRATION', undefined, { celebration: paid, cancel: null })
+        this.startCelebrationTimer(paid.code)
+      }
+    }
+
+    // Cancel target must still be open; otherwise return to the queue (no cancel possible).
+    if (this.nav.route === 'CANCEL_CONFIRM') {
+      const code = this.nav.cancel?.code
+      const stillOpen = code ? flow.openOrders.find(o => o.code === code) : undefined
+      if (!stillOpen) {
+        this.go('ACTIVE_ORDER_QUEUE', undefined, { cancel: null, notice: 'Order no longer open' })
+      } else {
+        this.setNav({ cancel: { code: stillOpen.code, order: stillOpen } })
+      }
+    }
+
+    // Queue anchor: only re-pin when the anchored order is no longer open.
+    if (this.nav.route === 'ACTIVE_ORDER_QUEUE') {
+      const anchored = this.nav.queueCode
+        ? flow.openOrders.some(o => o.code === this.nav.queueCode)
+        : false
+      if (!anchored) this.setNav({ queueCode: resolveQueueOrder(this.nav, flow)?.code ?? null })
+    }
+
+    // Keep detail readable with the freshest snapshot copy (same code).
+    if (this.nav.detail) {
+      const fresh = findSnapshotOrder(flow, this.nav.detail.code)
+      if (fresh) this.setNav({ detail: { ...this.nav.detail, order: fresh } })
+    }
+
+    this.reanchorFocus(flow)
+  }
+
+  /** If the anchored row vanished (e.g. order removed), settle on the nearest row by index. */
+  private reanchorFocus(flow: TillFlowState): void {
+    const rows = this.rowsFor(this.nav.route, flow)
+    if (rows.length === 0) return
+    const idx = resolveFocusIndex(rows, this.nav.focusId, this.nav.focusIndexHint)
+    const id = rows[idx].id
+    if (id !== this.nav.focusId || idx !== this.nav.focusIndexHint) {
+      this.setNav({ focusId: id, focusIndexHint: idx })
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // WebSocket inputs (main.ts wires TillWsClient callbacks here)
+  // -------------------------------------------------------------------------
+
+  setUnpaired(message?: string): void {
+    this.batch(() => this.store.setUnpaired(message))
+  }
+
+  setConnecting(): void {
+    this.batch(() => this.store.setConnecting())
+  }
+
+  setAuthenticating(): void {
+    this.batch(() => this.store.setAuthenticating())
+  }
+
+  handleDisconnected(reason: string, meta?: WsDisconnectMeta): void {
+    this.batch(() => this.store.handleDisconnected(reason, meta))
+  }
+
+  handleAuthRejected(reason: string): void {
+    this.batch(() => this.store.handleAuthRejected(reason))
+  }
+
+  handleOriginRejected(reason: string): void {
+    this.batch(() => this.store.handleOriginRejected(reason))
+  }
+
+  applySnapshot(snapshot: SnapshotMessage, isFirstOnConnection: boolean): void {
+    const resync = isFirstOnConnection && this.resyncAfterReconnect
+    this.batch(() => {
+      this.store.applySnapshot(snapshot, isFirstOnConnection)
+      if (resync) {
+        this.resyncAfterReconnect = false
+        // Reconnect recovery: re-request an authoritative snapshot before any further action.
+        this.store.requestSnapshot()
+      }
+    })
+  }
+
+  /**
+   * Server `confirm` frame. Shown only when it answers this connection's `prepare_charge`
+   * while the seller is still on the hub; anything else is discarded server-side and ignored.
+   */
+  handleConfirmDraft(draft: ConfirmDraftMessage): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    const solicited =
+      this.nav.awaitingPrepare &&
+      this.nav.route === 'NEW_CHARGE_HUB' &&
+      flow.connection === 'authenticated' &&
+      draft.voice_id === undefined
+    if (!solicited) {
+      this.batch(() => this.store.discardUnsolicitedDraft())
+      return
+    }
+    this.batch(() => {
+      this.store.handleConfirmDraft(draft)
+      const state = this.store.getState()
+      const terms: ConfirmDraftMessage = { ...draft, alternatives: [...(draft.alternatives ?? [])] }
+      const evaluation = evaluateConfirmTerms(terms, this.nav.selection)
+      if (evaluation.blockReason !== null) {
+        this.setNav({ awaitingPrepare: false })
+        this.block(evaluation.blockReason, terms, draft.draft_id)
+        return
+      }
+      this.go('CONFIRM_CHARGE', 'discard', {
+        awaitingPrepare: false,
+        block: null,
+        confirm: {
+          draftId: draft.draft_id,
+          terms,
+          sent: false,
+          knownCodes: [
+            ...state.openOrders.map(o => o.code),
+            ...state.recentTerminalOrders.map(o => o.code),
+          ],
+        },
+      })
+    })
+  }
+
+  handleServerError(error: ServerErrorMessage): void {
+    this.batch(() => {
+      const wasAwaiting = this.nav.awaitingPrepare
+      this.store.handleServerError(error)
+      if (wasAwaiting) {
+        this.setNav({ awaitingPrepare: false, notice: error.message || 'Prepare refused' })
+      } else if (this.nav.route === 'ACTIVE_ORDER_QUEUE') {
+        this.setNav({ notice: error.message || 'Request refused' })
+      }
+    })
+  }
+
+  // Voice frames: the live mic stays gated; simulated voice is not routed through M7B screens.
+  handleVoiceListening(message: ListeningMessage): void {
+    this.batch(() => this.store.handleVoiceListening(message))
+  }
+
+  handleVoiceTranscript(message: TranscriptMessage): void {
+    this.batch(() => this.store.handleVoiceTranscript(message))
+  }
+
+  handleVoiceProcessing(message: ProcessingMessage): void {
+    this.batch(() => this.store.handleVoiceProcessing(message))
+  }
+
+  handleVoiceMetrics(message: VoiceMetricsMessage): void {
+    this.batch(() => this.store.handleVoiceMetrics(message))
+  }
+
+  // -------------------------------------------------------------------------
+  // TillG2FlowTarget (native gestures)
+  // -------------------------------------------------------------------------
+
+  /** Up (`direction = -1`) / Down (`+1`): focus only (or stepper value while editing). */
+  handleScroll(direction: -1 | 1): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    const screen = this.effectiveScreen(flow)
+    if (screen !== this.nav.route) return // guard screens: single row
+
+    if (screen === 'AMOUNT_CUSTOM' && this.nav.stepper.editing) {
+      const step = BigInt(STEPPER_STEPS_NANO[this.nav.stepper.stepIndex] ?? STEPPER_STEPS_NANO[0])
+      const current = BigInt(this.nav.stepper.valueNano)
+      // Up increments, Down decrements (docs48 4B).
+      const next = clampNano(direction < 0 ? current + step : current - step)
+      this.setNav({ stepper: { ...this.nav.stepper, valueNano: next.toString(10) } })
+      this.emit()
+      return
+    }
+
+    const rows = this.rowsFor(screen, flow)
+    if (rows.length === 0) return
+    const idx = resolveFocusIndex(rows, this.nav.focusId, this.nav.focusIndexHint)
+    const next = CLAMPED_FOCUS_SCREENS.has(screen)
+      ? Math.min(rows.length - 1, Math.max(0, idx + direction))
+      : (idx + direction + rows.length) % rows.length
+    this.setNav({ focusId: rows[next].id, focusIndexHint: next, notice: null })
+    this.emit()
+  }
+
+  /** Click: activates the focused row of the visible screen. */
+  handleTap(): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    const screen = this.effectiveScreen(flow)
+    const rows = this.rowsFor(screen, flow)
+    const idx = this.focusIndexFor(screen, rows)
+    const rowId = rows[idx]?.id
+    if (!rowId) return
+    this.activate(screen, rowId, flow)
+  }
+
+  private activate(screen: MerchantScreenId, rowId: string, flow: TillFlowState): void {
+    switch (screen) {
+      case 'BOOT_CONNECTING':
+      case 'GUARD_UNPAIRED':
+      case 'GUARD_ORIGIN':
+      case 'GUARD_OFFLINE':
+        this.onRetryConnection?.()
+        this.emit()
+        return
+      case 'HOME_DASHBOARD':
+        return this.navigate(
+          ({
+            new: 'NEW_CHARGE_HUB',
+            queue: 'ACTIVE_ORDER_QUEUE',
+            history: 'HISTORY_LIST',
+            summary: 'DAILY_SUMMARY',
+            status: 'SETTINGS_STATUS',
+            voice: 'VOICE_SHORTCUT',
+          } as Record<string, MerchantRoute>)[rowId],
+        )
+      case 'NEW_CHARGE_HUB':
+        if (rowId === 'prepare') return this.prepareDraft(flow)
+        if (rowId === 'customer') return this.navigate('CUSTOMER_SELECT')
+        if (rowId === 'amount') return this.navigate('AMOUNT_PRESET')
+        return this.navigate('HOME_DASHBOARD')
+      case 'CUSTOMER_SELECT':
+        return this.activateCustomer(rowId, flow)
+      case 'AMOUNT_PRESET':
+        if (rowId.startsWith('preset:')) {
+          this.setNav({ selection: { ...this.nav.selection, amountNano: rowId.slice('preset:'.length) } })
+          return this.navigate('NEW_CHARGE_HUB', 'prepare')
+        }
+        if (rowId === 'custom') return this.openStepper()
+        return this.navigate('NEW_CHARGE_HUB', 'amount')
+      case 'AMOUNT_CUSTOM':
+        return this.activateStepper(rowId)
+      case 'CONFIRM_CHARGE':
+        if (rowId === 'send') return this.sendConfirm(flow)
+        return this.discardAndReturnToHub()
+      case 'CONFIRM_BLOCKED':
+        if (rowId === 'reprepare') return this.discardAndReturnToHub()
+        this.batch(() => {
+          this.store.discardDraft()
+          this.go('HOME_DASHBOARD', undefined, { block: null, confirm: null })
+        })
+        return
+      case 'ACTIVE_ORDER_QUEUE':
+        return this.activateQueue(rowId, flow)
+      case 'CANCEL_CONFIRM':
+        if (rowId === 'cancel') return this.sendCancel(flow)
+        return this.navigate('ACTIVE_ORDER_QUEUE', undefined, { cancel: null })
+      case 'PAID_CELEBRATION':
+        if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB', undefined, { celebration: null })
+        return this.navigate(
+          flow.openOrders.length > 0 ? 'ACTIVE_ORDER_QUEUE' : 'HOME_DASHBOARD',
+          undefined,
+          { celebration: null },
+        )
+      case 'HISTORY_LIST':
+        return this.activateHistory(rowId, flow)
+      case 'HISTORY_DETAIL':
+        return this.activateDetail(rowId)
+      case 'DAILY_SUMMARY':
+        if (rowId === 'orders') return this.navigate('HISTORY_LIST', undefined, { historyFilter: 'ALL' })
+        if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
+        return this.navigate('HOME_DASHBOARD')
+      case 'SETTINGS_STATUS':
+        if (rowId === 'page') {
+          this.setNav({ settingsPage: this.nav.settingsPage === 1 ? 2 : 1 })
+          this.emit()
+          return
+        }
+        if (rowId === 'sync') {
+          this.batch(() => this.store.requestSnapshot())
+          return
+        }
+        return this.navigate('HOME_DASHBOARD')
+      case 'VOICE_SHORTCUT':
+        return this.navigate(rowId === 'new' ? 'NEW_CHARGE_HUB' : 'HOME_DASHBOARD')
+    }
+  }
+
+  private navigate(route: MerchantRoute | undefined, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
+    if (!route) return
+    this.go(route, focusId, patch)
+    this.emit()
+  }
+
+  private prepareDraft(flow: TillFlowState): void {
+    if (flow.connection !== 'authenticated' || flow.snapshot?.watcher.status !== 'healthy') {
+      this.setNav({ notice: 'Charges paused: not ready' })
+      this.emit()
+      return
+    }
+    if (this.nav.awaitingPrepare || flow.prepareInFlight) return
+    this.batch(() => {
+      // Never reuse an older server draft: discard first if one is somehow still held.
+      if (flow.draft !== null) this.store.discardDraft()
+      const sent = this.store.requestPrepareCharge()
+      this.setNav({ awaitingPrepare: sent, notice: sent ? null : 'Prepare not sent' })
+    })
+  }
+
+  private discardAndReturnToHub(): void {
+    this.batch(() => {
+      this.store.discardDraft()
+      this.go('NEW_CHARGE_HUB', 'prepare', { confirm: null, block: null })
+    })
+  }
+
+  /** The ONLY path that emits `confirm {draft_id}`. */
+  private sendConfirm(flow: TillFlowState): void {
+    const confirm = this.nav.confirm
+    if (!confirm) return
+    const view = this.buildState(flow).lensView
+    if (view.merchantScreen !== 'CONFIRM_CHARGE' || view.focusedRowId !== 'send' || !view.sendAvailable) return
+    if (!flow.draft || flow.draft.draft_id !== confirm.draftId) return
+    if (flow.confirmInFlight && !flow.confirmTimedOut) return
+    this.batch(() => {
+      const sent = this.store.confirmDraft(confirm.draftId)
+      if (sent) this.setNav({ confirm: { ...confirm, sent: true } })
+    })
+  }
+
+  /** The ONLY path that emits `cancel {code}`. */
+  private sendCancel(flow: TillFlowState): void {
+    const cancel = this.nav.cancel
+    if (!cancel) return
+    const view = this.buildState(flow).lensView
+    if (view.merchantScreen !== 'CANCEL_CONFIRM' || view.focusedRowId !== 'cancel' || view.confirmationBlocked) return
+    this.batch(() => {
+      const sent = this.store.cancelOpenOrder(cancel.code)
+      const ref = orderRef(cancel.order, flow)
+      this.go('ACTIVE_ORDER_QUEUE', undefined, {
+        cancel: null,
+        queueCode: cancel.code,
+        notice: sent ? `Cancel sent: ${ref}` : 'Cancel not sent',
+      })
+    })
+  }
+
+  private activateCustomer(rowId: string, flow: TillFlowState): void {
+    if (rowId === 'back') return this.navigate('NEW_CHARGE_HUB', 'customer')
+    if (rowId === 'refresh') {
+      this.batch(() => this.store.requestSnapshot())
+      return
+    }
+    if (rowId === 'server') {
+      this.setNav({ selection: { ...this.nav.selection, customer: null } })
+      return this.navigate('NEW_CHARGE_HUB', 'prepare')
+    }
+    const id = Number(rowId.slice('customer:'.length))
+    const entry = customerRoster(flow)?.find(c => c.customer_id === id)
+    if (!entry) return
+    this.setNav({
+      selection: { ...this.nav.selection, customer: { customerId: entry.customer_id, username: entry.username } },
+    })
+    this.navigate('NEW_CHARGE_HUB', 'prepare')
+  }
+
+  private openStepper(): void {
+    const amount = this.nav.selection.amountNano
+    const start = isValidNanoString(amount) ? clampNano(BigInt(amount)) : BigInt('1000000000')
+    this.navigate('AMOUNT_CUSTOM', 'adjust', {
+      stepper: { valueNano: start.toString(10), stepIndex: this.nav.stepper.stepIndex, editing: true },
+    })
+  }
+
+  private activateStepper(rowId: string): void {
+    const stepper = this.nav.stepper
+    if (stepper.editing) {
+      // Click while adjusting locks the value and focuses [Use Amount ->].
+      this.setNav({ stepper: { ...stepper, editing: false } })
+      return this.navigate('AMOUNT_CUSTOM', 'use')
+    }
+    if (rowId === 'adjust') {
+      this.setNav({ stepper: { ...stepper, editing: true } })
+      this.emit()
+      return
+    }
+    if (rowId === 'step') {
+      this.setNav({ stepper: { ...stepper, stepIndex: (stepper.stepIndex + 1) % STEPPER_STEPS_NANO.length } })
+      this.emit()
+      return
+    }
+    if (rowId === 'use') {
+      this.setNav({ selection: { ...this.nav.selection, amountNano: stepper.valueNano } })
+      return this.navigate('NEW_CHARGE_HUB', 'prepare')
+    }
+    this.navigate('AMOUNT_PRESET')
+  }
+
+  private activateQueue(rowId: string, flow: TillFlowState): void {
+    const order = resolveQueueOrder(this.nav, flow)
+    switch (rowId) {
+      case 'new':
+        return this.navigate('NEW_CHARGE_HUB')
+      case 'home':
+        return this.navigate('HOME_DASHBOARD')
+      case 'cancel':
+        if (!order) return
+        return this.navigate('CANCEL_CONFIRM', 'keep', { cancel: { code: order.code, order } })
+      case 'inspect':
+        if (!order) return
+        return this.navigate('HISTORY_DETAIL', 'page', {
+          detail: { code: order.code, page: 1, returnTo: 'ACTIVE_ORDER_QUEUE', order },
+        })
+      case 'next': {
+        if (!order || flow.openOrders.length < 2) return
+        const idx = flow.openOrders.findIndex(o => o.code === order.code)
+        const nextOrder = flow.openOrders[(idx + 1) % flow.openOrders.length]
+        this.setNav({ queueCode: nextOrder.code, notice: null })
+        this.reanchorFocus(flow)
+        this.emit()
+        return
+      }
+    }
+  }
+
+  private activateHistory(rowId: string, flow: TillFlowState): void {
+    if (rowId === 'filter') {
+      const i = HISTORY_FILTERS.indexOf(this.nav.historyFilter)
+      this.setNav({ historyFilter: HISTORY_FILTERS[(i + 1) % HISTORY_FILTERS.length] })
+      this.emit()
+      return
+    }
+    if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
+    if (rowId === 'home') return this.navigate('HOME_DASHBOARD')
+    if (rowId.startsWith('order:')) {
+      const code = rowId.slice('order:'.length)
+      const order = findSnapshotOrder(flow, code)
+      if (!order) return
+      this.navigate('HISTORY_DETAIL', 'page', {
+        detail: { code, page: 1, returnTo: 'HISTORY_LIST', order },
+      })
+    }
+  }
+
+  private activateDetail(rowId: string): void {
+    const detail = this.nav.detail
+    if (!detail) return this.navigate('HISTORY_LIST')
+    if (rowId === 'page') {
+      this.setNav({ detail: { ...detail, page: detail.page === 1 ? 2 : 1 } })
+      this.emit()
+      return
+    }
+    if (rowId === 'repeat') {
+      // Pre-fills the hub only; never prepares or confirms anything.
+      const customer = detail.order.customer
+        ? { customerId: detail.order.customer_id ?? null, username: detail.order.customer }
+        : null
+      this.setNav({ selection: { customer, amountNano: detail.order.amount_nano } })
+      return this.navigate('NEW_CHARGE_HUB', 'prepare')
+    }
+    if (rowId === 'list') {
+      return detail.returnTo === 'ACTIVE_ORDER_QUEUE'
+        ? this.navigate('ACTIVE_ORDER_QUEUE', undefined, { queueCode: detail.code })
+        : this.navigate('HISTORY_LIST', `order:${detail.code}`)
+    }
+    this.navigate('HOME_DASHBOARD')
+  }
+
+  /**
+   * Double tap: native OS exit (the bridge calls `shutDownPageContainer(1)` right after this).
+   * Discards an unconfirmed draft only; never confirms, never cancels a persisted order.
+   */
+  handleDoubleTapExit(): void {
+    this.clearCelebrationTimer()
+    this.batch(() => {
+      this.store.handleDoubleTapExit()
+      this.setNav({ awaitingPrepare: false })
+    })
+  }
+
+  markSystemExit(label: string): void {
+    this.clearCelebrationTimer()
+    this.store.markSystemExit(label)
+    this.exited = true
+    this.emit()
+  }
+
+  /** Gated accelerator (off by default): the same non-destructive Back as the `[< Back]` row. */
+  handleLongPress(): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    const screen = this.effectiveScreen(flow)
+    switch (screen) {
+      case 'NEW_CHARGE_HUB':
+        return this.navigate('HOME_DASHBOARD', undefined, { selection: INITIAL_SELECTION })
+      case 'CUSTOMER_SELECT':
+        return this.navigate('NEW_CHARGE_HUB', 'customer')
+      case 'AMOUNT_PRESET':
+        return this.navigate('NEW_CHARGE_HUB', 'amount')
+      case 'AMOUNT_CUSTOM':
+        if (this.nav.stepper.editing) {
+          this.setNav({ stepper: { ...this.nav.stepper, editing: false } })
+          this.emit()
+          return
+        }
+        return this.navigate('AMOUNT_PRESET')
+      case 'CONFIRM_CHARGE':
+      case 'CONFIRM_BLOCKED':
+        return this.discardAndReturnToHub()
+      case 'CANCEL_CONFIRM':
+        return this.navigate('ACTIVE_ORDER_QUEUE', undefined, { cancel: null })
+      case 'HISTORY_DETAIL':
+        return this.activateDetail('list')
+      case 'ACTIVE_ORDER_QUEUE':
+      case 'PAID_CELEBRATION':
+      case 'HISTORY_LIST':
+      case 'DAILY_SUMMARY':
+      case 'SETTINGS_STATUS':
+      case 'VOICE_SHORTCUT':
+        return this.navigate('HOME_DASHBOARD', undefined, { celebration: null })
+      default:
+        return // Home and guard screens: no-op
+    }
+  }
+
+  /** Gated accelerator (off by default): top-level jumps only; never financial. */
+  handleMenuItem(itemId: number): void {
+    if (this.exited) return
+    const screen = this.effectiveScreen()
+    if (MENU_BLOCKED_SCREENS.has(screen)) return
+    const target = MENU_JUMP_TARGETS[itemId]
+    if (!target) return
+    this.navigate(target, undefined, { celebration: null })
+  }
+
+  /** The bridge could not deliver the confirm card after bounded retries: block it. */
+  handleConfirmDeliveryFailure(): void {
+    if (this.nav.route !== 'CONFIRM_CHARGE' || !this.nav.confirm) return
+    const c = this.nav.confirm
+    this.block('delivery_failed', c.terms, c.draftId)
+    this.emit()
+  }
+
+  // Voice/audio passthrough required by the native controller (mic stays gated off).
+  sendVoiceAudioFrame(pcm: Uint8Array, options?: { source?: 'simulated' | 'native' }): SendVoiceAudioResult {
+    return this.store.sendVoiceAudioFrame(pcm, options)
+  }
+
+  attachNativeAudioHooks(hooks: NativeAudioHooks | null): void {
+    this.store.attachNativeAudioHooks(hooks)
+  }
+
+  handleNativeAudioFailure(message: string): void {
+    this.batch(() => this.store.handleNativeAudioFailure(message))
+  }
+
+  // -------------------------------------------------------------------------
+  // Companion helpers
+  // -------------------------------------------------------------------------
+
+  /** Companion "Discard draft" button: the same safe path as `[Discard Draft (Safe)]`. */
+  discardDraft(): void {
+    if (this.nav.route === 'CONFIRM_CHARGE' || this.nav.route === 'CONFIRM_BLOCKED') {
+      this.discardAndReturnToHub()
+      return
+    }
+    this.batch(() => {
+      this.store.discardDraft()
+      this.setNav({ awaitingPrepare: false })
+    })
+  }
+
+  /** 1 s countdown refresh: re-emits only when the rendered text changed. */
+  refreshCountdown(): void {
+    if (this.exited) return
+    const state = this.getState()
+    if (state.lensView.combinedText === this.lastTimedText) return
+    this.lastTimedText = state.lensView.combinedText
+    this.onChange?.(state)
+  }
+
+  dispose(): void {
+    this.clearCelebrationTimer()
+    this.store.dispose()
+  }
+
+  private startCelebrationTimer(code: string): void {
+    this.clearCelebrationTimer()
+    this.celebrationTimer = this.scheduler.setTimeout(() => {
+      this.celebrationTimer = null
+      if (this.nav.route !== 'PAID_CELEBRATION' || this.nav.celebration?.code !== code) return
+      // docs48 6D: auto-advance after 4 s only when the queue is empty.
+      if (this.store.getState().openOrders.length === 0) {
+        this.go('HOME_DASHBOARD', undefined, { celebration: null })
+        this.emit()
+      }
+    }, this.celebrationDurationMs)
+  }
+
+  private clearCelebrationTimer(): void {
+    if (this.celebrationTimer !== null) {
+      this.scheduler.clearTimeout(this.celebrationTimer)
+      this.celebrationTimer = null
+    }
+  }
+}
+

@@ -39,7 +39,7 @@ import {
   type EvenAppBridge,
   type EvenHubEvent,
 } from '@evenrealities/even_hub_sdk'
-import type { TillFlowStore } from './flow-state'
+import type { NativeAudioHooks } from './flow-state'
 import {
   LENS_CAPTURE_REGION,
   LENS_REGIONS,
@@ -91,6 +91,27 @@ export type TillEvenBridge = Pick<
   | 'audioControl'
 > & {
   rebuildPageContainer?: EvenAppBridge['rebuildPageContainer']
+}
+
+/**
+ * What the native controller drives. Implemented by the legacy `TillFlowStore` (M2-M6
+ * single-tap flow) and by the M7B `MerchantApp` navigator (`src/merchant-nav.ts`).
+ */
+export interface TillG2FlowTarget {
+  getState(): { readonly screen: FrontendScreen; readonly lensView: LensViewModel }
+  handleTap(): void
+  handleScroll(direction: -1 | 1): void
+  handleDoubleTapExit(): void
+  markSystemExit(label: string): void
+  sendVoiceAudioFrame(pcm: Uint8Array, options?: { source?: 'simulated' | 'native' }): unknown
+  attachNativeAudioHooks(hooks: NativeAudioHooks | null): void
+  handleNativeAudioFailure(message: string): void
+  /** Optional gated accelerator; only invoked when `enableLongPress` is true. */
+  handleLongPress?(): void
+  /** Optional gated accelerator; only invoked when `enableMenuEvents` is true. */
+  handleMenuItem?(itemId: number): void
+  /** Called when a CONFIRM-card view could not be delivered after bounded retries. */
+  handleConfirmDeliveryFailure?(): void
 }
 
 export interface TillRenderStats {
@@ -153,6 +174,13 @@ export interface TillG2ControllerOptions {
   allowNativeAudioHooks?: boolean
   now?: () => number
   scheduler?: TimerScheduler
+  /**
+   * Off by default. `LONG_PRESS_EVENT` (9) is ignored entirely unless true (pending docs50
+   * PROBE-LP). `LONG_PRESS_RELEASE_EVENT` (10) is ignored unconditionally.
+   */
+  enableLongPress?: boolean
+  /** Off by default. `menuItemClickEvent` is ignored entirely unless true (pending PROBE-MENU). */
+  enableMenuEvents?: boolean
 }
 
 const utf8Encoder = new TextEncoder()
@@ -328,9 +356,11 @@ export function buildTillRebuildContainer(
 
 export function createTillG2Controller(
   bridge: TillEvenBridge,
-  flow: TillFlowStore,
+  flow: TillG2FlowTarget,
   options?: TillG2ControllerOptions,
 ): TillG2Controller {
+  const enableLongPress = options?.enableLongPress === true
+  const enableMenuEvents = options?.enableMenuEvents === true
   const debounceMs = Math.max(0, options?.renderDebounceMs ?? 0)
   const transcriptMinIntervalMs = Math.max(
     0,
@@ -680,6 +710,9 @@ export function createTillG2Controller(
             retryAttempts += 1
             stats.retriesScheduled += 1
             scheduleRetry()
+          } else if (targetView.screen === 'CONFIRM') {
+            // The confirmation card could not be delivered: never leave it confirmable.
+            flow.handleConfirmDeliveryFailure?.()
           }
           break
         }
@@ -806,8 +839,14 @@ export function createTillG2Controller(
   const handleEvent = (event: EvenHubEvent): void => {
     if (disposed) return
 
-    // Ignore menu clicks completely (no menu bindings until hardware gate passes).
+    // Menu clicks are ignored entirely unless the off-by-default gate is enabled.
     if (event.menuItemClickEvent) {
+      if (enableMenuEvents && typeof flow.handleMenuItem === 'function') {
+        const itemId = event.menuItemClickEvent.itemID
+        if (typeof itemId === 'number' && Number.isInteger(itemId) && itemId > 0) {
+          flow.handleMenuItem(itemId)
+        }
+      }
       return
     }
 
@@ -833,13 +872,20 @@ export function createTillG2Controller(
       return
     }
 
-    // Explicitly ignore long-press / release until hardware input validation passes.
+    // Long-press release is always ignored. Long press is ignored unless its gate is enabled.
     if (
-      sysType === OsEventTypeList.LONG_PRESS_EVENT ||
-      textType === OsEventTypeList.LONG_PRESS_EVENT ||
       sysType === OsEventTypeList.LONG_PRESS_RELEASE_EVENT ||
       textType === OsEventTypeList.LONG_PRESS_RELEASE_EVENT
     ) {
+      return
+    }
+    if (
+      sysType === OsEventTypeList.LONG_PRESS_EVENT ||
+      textType === OsEventTypeList.LONG_PRESS_EVENT
+    ) {
+      if (enableLongPress && typeof flow.handleLongPress === 'function') {
+        flow.handleLongPress()
+      }
       return
     }
 

@@ -16,6 +16,7 @@ import { computeDisplayRefs, displayRefForCode, toAsciiSafe } from './codes'
 import {
   STATIC_MOTION_STATE,
   buildLensViewModel,
+  validateConfirmCustomerIdentity,
   type LensMotionState,
   type LensPaidAccentPhase,
   type LensTransitionKind,
@@ -215,6 +216,13 @@ export interface TillFlowOptions {
   initialInputMode?: ChargeInputMode
   initialSimulationText?: string
   nativeVoiceGate?: Partial<NativeVoiceGateConfig>
+  /**
+   * M7B native merchant navigation mode. When true, the legacy single-tap gesture paths
+   * (`handleTap`, `handleScroll`, `retryConfirm`) are inert: every financial command must come
+   * from the explicit, guarded methods (`requestPrepareCharge`, `confirmDraft`, `cancelOpenOrder`)
+   * driven by the merchant navigator (`src/merchant-nav.ts`). Defaults to false (M2-M6 behaviour).
+   */
+  merchantNavigation?: boolean
 }
 
 function compareOpenOrders(a: OrderSnapshot, b: OrderSnapshot): number {
@@ -432,6 +440,7 @@ export class TillFlowStore {
   private readonly confirmRetryTimeoutMs: number
   private readonly maxVoiceDurationMs: number
   private readonly voiceSilenceStopMs: number
+  private readonly merchantNavigation: boolean
 
   private animationsEnabled: boolean
   private reducedMotion: boolean
@@ -508,6 +517,7 @@ export class TillFlowStore {
     this.confirmRetryTimeoutMs = options.confirmRetryTimeoutMs ?? DEFAULT_CONFIRM_RETRY_TIMEOUT_MS
     this.maxVoiceDurationMs = options.maxVoiceDurationMs ?? DEFAULT_MAX_VOICE_DURATION_MS
     this.voiceSilenceStopMs = options.voiceSilenceStopMs ?? DEFAULT_VOICE_SILENCE_STOP_MS
+    this.merchantNavigation = options.merchantNavigation === true
     this.inputMode = options.initialInputMode ?? 'hardcoded_m2'
     this.simulationText = (options.initialSimulationText ?? DEFAULT_SIMULATION_VOICE_TEXT)
       .trim()
@@ -1392,7 +1402,7 @@ export class TillFlowStore {
   }
 
   handleTap(): void {
-    if (this.exited) return
+    if (this.exited || this.merchantNavigation) return
     const state = this.getState()
 
     if (state.screen === 'OFFLINE') {
@@ -1536,7 +1546,7 @@ export class TillFlowStore {
   }
 
   handleScroll(direction: -1 | 1): void {
-    if (this.exited) return
+    if (this.exited || this.merchantNavigation) return
     const state = this.getState()
 
     if (state.screen === 'WAITING' && this.openOrders.length > 1) {
@@ -1612,6 +1622,7 @@ export class TillFlowStore {
    * using the exact same `draft_id`.
    */
   retryConfirm(): boolean {
+    if (this.merchantNavigation) return false
     if (!this.draft || !this.isHealthyForNewCharge()) return false
     if (this.getState().lensView.confirmationBlocked) return false
     this.cancelMotionSequence()
@@ -1625,6 +1636,95 @@ export class TillFlowStore {
       this.emit()
     }
     return sent
+  }
+
+  /**
+   * M7B: sends the parameterless `prepare_charge` (backend addition (a) is not implemented, so
+   * no customer/amount is ever sent). Refused when unhealthy, already in flight, or exited.
+   */
+  requestPrepareCharge(): boolean {
+    if (this.exited || !this.isHealthyForNewCharge() || this.prepareInFlight) return false
+    this.cancelMotionSequence()
+    const sent = this.sendCommand({ type: 'prepare_charge' })
+    if (sent) {
+      this.prepareInFlight = true
+      this.lastEventLabel = 'prepare_charge'
+    } else {
+      this.lastEventLabel = 'prepare_charge:blocked(not_authenticated)'
+    }
+    this.emit()
+    return sent
+  }
+
+  /**
+   * M7B: sends `confirm {draft_id}` for the CURRENT server draft only.
+   * Refused unless `draftId` is exactly the active draft on this connection, the backend is
+   * healthy, the draft's identity renders unambiguously, and no confirm is already in flight
+   * (a timed-out confirm may be retried with the same draft id; the backend is idempotent by id).
+   * The merchant navigator calls this only from a Click on the focused `[Send Request]` row.
+   */
+  confirmDraft(draftId: string): boolean {
+    if (this.exited || !this.draft || this.draft.draft_id !== draftId) return false
+    if (!this.isHealthyForNewCharge()) return false
+    if (this.confirmInFlight && !this.confirmTimedOut) return false
+    const identity = validateConfirmCustomerIdentity(this.draft.customer)
+    if (!identity.valid) return false
+    this.cancelMotionSequence()
+    const sent = this.sendCommand({ type: 'confirm', draft_id: draftId })
+    if (sent) {
+      this.confirmInFlight = true
+      this.confirmTimedOut = false
+      this.confirmAttempts += 1
+      this.scheduleConfirmRetryTimeout(draftId)
+      this.lastEventLabel = `confirm:${draftId}#${this.confirmAttempts}`
+    } else {
+      this.lastEventLabel = 'confirm:blocked(not_authenticated)'
+    }
+    this.emit()
+    return sent
+  }
+
+  /**
+   * M7B: sends `cancel {code}` for an order that is currently open in the authoritative snapshot.
+   * The merchant navigator calls this only from the focused cancel row of the cancel-confirm card.
+   */
+  cancelOpenOrder(code: string): boolean {
+    if (this.exited || this.connection !== 'authenticated') return false
+    if (!this.openOrders.some(o => o.code === code)) return false
+    const sent = this.sendCommand({ type: 'cancel', code })
+    this.lastEventLabel = sent ? `cancel:${code}` : 'cancel:blocked(not_authenticated)'
+    this.emit()
+    return sent
+  }
+
+  /** Sends `request_snapshot` (read-only refresh). */
+  requestSnapshot(): boolean {
+    if (this.exited || this.connection !== 'authenticated') return false
+    const sent = this.sendCommand({ type: 'request_snapshot' })
+    if (sent) {
+      this.lastEventLabel = 'request_snapshot'
+      this.emit()
+    }
+    return sent
+  }
+
+  /**
+   * Discards a server-side draft the client never asked to show (e.g. a late `confirm`
+   * frame after the seller left the hub). Never touches persisted orders.
+   */
+  discardUnsolicitedDraft(): void {
+    if (this.connection === 'authenticated') {
+      this.sendCommand({ type: 'discard_draft' })
+    }
+    // The server holds one draft per connection: any locally shown draft is now void too.
+    this.discardLocalDraftOnly()
+    this.lastEventLabel = 'discard_draft:unsolicited'
+    this.emit()
+  }
+
+  /** Backend-aligned "now" (server clock offset applied), for countdown rendering. */
+  getServerNowMs(): number {
+    return this.now() + this.serverClockOffsetMs
   }
 
   /**

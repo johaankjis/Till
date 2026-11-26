@@ -138,6 +138,93 @@ export const LENS_REGIONS: readonly LensRegionSpec[] = Object.freeze([
 
 export const LENS_CAPTURE_REGION: LensRegionSpec = LENS_REGIONS[1]
 
+/** Per-region UTF-8 byte caps for M7 merchant screens (`docs/48` §1, `docs/50` U-01). */
+export const LENS_REGION_MAX_BYTES: Readonly<Record<'status' | 'primary' | 'footer', number>> =
+  Object.freeze({ status: 120, primary: 220, footer: 220 })
+
+/**
+ * A single lens line. `handle` lines hold only an optional focus prefix (`> ` or two spaces)
+ * plus `@` and a 1..32 character Telegram username, and may use the 34-character budget.
+ * Every other line is `normal` and must fit the 28-character budget.
+ */
+export type LensLineKind = 'normal' | 'handle'
+
+export interface LensLine {
+  readonly text: string
+  readonly kind: LensLineKind
+}
+
+const HANDLE_ONLY_LINE_RE = /^(?:> | {2})?@[\x21-\x7e]{1,32}$/
+const PRINTABLE_ASCII_LINE_RE = /^[\x20-\x7e]*$/
+
+export function lensLineBudget(kind: LensLineKind): number {
+  return kind === 'handle' ? LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS : LENS_SINGLE_LINE_BUDGET
+}
+
+export function normalLine(text: string): LensLine {
+  return { text, kind: 'normal' }
+}
+
+export function handleLine(text: string): LensLine {
+  return { text, kind: 'handle' }
+}
+
+/**
+ * Returns the first candidate that fits the budget without truncation, or `null`.
+ * Never shortens a candidate: callers provide explicit shorter alternatives.
+ */
+export function fitLensLine(
+  candidates: ReadonlyArray<string | null | undefined>,
+  budget: number = LENS_SINGLE_LINE_BUDGET,
+): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || candidate.length === 0) continue
+    if (candidate.includes('\n')) continue
+    if (!PRINTABLE_ASCII_LINE_RE.test(candidate)) continue
+    if (candidate.length <= budget) return candidate
+  }
+  return null
+}
+
+/**
+ * Audits one region against the docs48 region budget: line count (status 1 / primary 2 /
+ * footer 2), 28 characters per normal line, 34 for a dedicated handle-only line (primary only),
+ * printable ASCII, and the per-region UTF-8 byte cap. Returns human-readable violations.
+ */
+export function auditLensRegion(
+  role: 'status' | 'primary' | 'footer',
+  lines: readonly LensLine[],
+): string[] {
+  const violations: string[] = []
+  const spec = LENS_REGIONS.find(r => r.role === role)
+  const maxLines = spec?.maxLines ?? 1
+  if (lines.length > maxLines) {
+    violations.push(`${role}: ${lines.length} lines > ${maxLines}`)
+  }
+  lines.forEach((line, idx) => {
+    if (!PRINTABLE_ASCII_LINE_RE.test(line.text) || line.text.includes('\n')) {
+      violations.push(`${role}[${idx}]: non-printable or multi-line text`)
+    }
+    if (line.kind === 'handle') {
+      if (role !== 'primary') {
+        violations.push(`${role}[${idx}]: handle-only lines are allowed in primary only`)
+      }
+      if (!HANDLE_ONLY_LINE_RE.test(line.text)) {
+        violations.push(`${role}[${idx}]: handle line holds more than prefix + @handle`)
+      }
+    }
+    const budget = lensLineBudget(line.kind)
+    if (line.text.length > budget) {
+      violations.push(`${role}[${idx}]: ${line.text.length} chars > ${budget} (${line.text})`)
+    }
+  })
+  const bytes = new TextEncoder().encode(lines.map(l => l.text).join('\n')).byteLength
+  if (bytes > LENS_REGION_MAX_BYTES[role]) {
+    violations.push(`${role}: ${bytes} bytes > ${LENS_REGION_MAX_BYTES[role]}`)
+  }
+  return violations
+}
+
 export interface LensRegionContent {
   readonly status: string
   readonly primary: string
@@ -215,6 +302,7 @@ export type LensLayoutVariant =
   | 'offline-reconnecting'
   | 'offline-catching-up'
   | 'offline-error'
+  | 'merchant'
 
 export interface LensViewModel {
   readonly screen: FrontendScreen
