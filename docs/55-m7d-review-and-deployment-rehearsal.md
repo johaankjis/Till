@@ -167,3 +167,29 @@ The package is unchanged: `/home/node/artifacts/till-m7d-deploy/` targets `9ba6b
 - Approval to run stages 1–6. The probe revokes seller sessions, so the simulator must pair again afterwards.
 
 The 0.3 GRAM live charge (L-07 to L-09) needs separate approval after stage 6 and the read-only checks L-01 to L-06.
+
+## 8. M7D Mac acceptance complete; deployment approved (2026-11-26)
+
+The operator reports all seven mandatory checks PASS on `9ba6bda`:
+
+| ID | Result |
+|---|---|
+| R-1 | PASS: minimum and maximum limits, no wrapping |
+| R-2 | PASS: Edit Again, and Back to Presets |
+| R-3 | PASS: native double-tap exit |
+| R-4 | PASS: Discard and Repeat Charge safety |
+| R-5 | PASS: offline, unpaired and re-pairing |
+| R-6 | PASS: Session active, watcher healthy |
+| R-7 | PASS: glasses and companion match, no visible clipping, no noticeable lag or flicker |
+
+The optional items in §6 remain unverified by hand. They are covered by automated tests as listed there.
+
+The owner approved the six-stage deployment of `9ba6bdabd4da5c1ee0633b92f6061b544b7fa349` on ZimaOS, followed by the read-only live checks L-01 to L-06. The 0.3 GRAM charge (L-07 to L-09) still needs separate approval.
+
+**Execution path.** This T3 container has no access to the ZimaOS host:
+- no `/DATA/AppData/till-demo`;
+- no Docker socket;
+- no SSH credentials;
+- no linked T3 environment.
+
+So the operator runs each stage in a ZimaOS root shell, as with every earlier live change, and the manager verifies each stage's log before the next one.
