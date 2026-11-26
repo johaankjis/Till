@@ -10,12 +10,12 @@ stateDiagram-v2
         GUARD_OFFLINE: 0D. Offline / Reconnecting
     }
 
-    BOOT_CONNECTING --> HOME_DASHBOARD: snapshot received
-    BOOT_CONNECTING --> GUARD_UNPAIRED: WS 4401 / missing token
+    BOOT_CONNECTING --> HOME_DASHBOARD: authenticate -> snapshot
+    BOOT_CONNECTING --> GUARD_UNPAIRED: WS 4401 / not paired in companion
     BOOT_CONNECTING --> GUARD_ORIGIN: WS 4403
     BOOT_CONNECTING --> GUARD_OFFLINE: WS close / timeout
     GUARD_OFFLINE --> HOME_DASHBOARD: auto-reconnect + snapshot
-    GUARD_UNPAIRED --> BOOT_CONNECTING: Click [Retry Connect]
+    GUARD_UNPAIRED --> BOOT_CONNECTING: Click [Retry Connect] after 6-digit pair
 
     state "1. Home Dashboard (HOME_DASHBOARD)" as HOME_DASHBOARD
     state "2. New Charge Hub (NEW_CHARGE_HUB)" as NEW_CHARGE_HUB
@@ -42,7 +42,7 @@ stateDiagram-v2
 
     NEW_CHARGE_HUB --> CUSTOMER_SELECT: Click [Select Customer]
     NEW_CHARGE_HUB --> AMOUNT_PRESET: Click [Select Amount]
-    NEW_CHARGE_HUB --> CONFIRM_CHARGE: Click [Prepare Draft] -> confirm msg
+    NEW_CHARGE_HUB --> CONFIRM_CHARGE: Click [Prepare Draft] -> prepare_charge -> confirm msg
     NEW_CHARGE_HUB --> HOME_DASHBOARD: Click [< Back Home]
 
     CUSTOMER_SELECT --> NEW_CHARGE_HUB: Click [@customer] (sets draft customer)
@@ -55,27 +55,27 @@ stateDiagram-v2
     AMOUNT_CUSTOM --> NEW_CHARGE_HUB: Click [Use X.XX GRAM]
     AMOUNT_CUSTOM --> AMOUNT_PRESET: Click [< Back to Presets]
 
-    CONFIRM_CHARGE --> ACTIVE_ORDER_QUEUE: Click [Confirm Charge] -> order created
-    CONFIRM_CHARGE --> CONFIRM_BLOCKED: Draft TTL expired / identity unsafe
-    CONFIRM_CHARGE --> NEW_CHARGE_HUB: Click [Edit / Cancel Draft]
+    CONFIRM_CHARGE --> ACTIVE_ORDER_QUEUE: Click [Send Request] -> confirm {draft_id}
+    CONFIRM_CHARGE --> CONFIRM_BLOCKED: WS drop / identity unsafe
+    CONFIRM_CHARGE --> NEW_CHARGE_HUB: Click [Discard Draft] -> discard_draft
     CONFIRM_BLOCKED --> NEW_CHARGE_HUB: Click [Re-Prepare Draft]
 
-    ACTIVE_ORDER_QUEUE --> CANCEL_CONFIRM: Click [Cancel #CODE]
-    ACTIVE_ORDER_QUEUE --> HISTORY_DETAIL: Click [Inspect #CODE]
+    ACTIVE_ORDER_QUEUE --> CANCEL_CONFIRM: Click [Cancel ...XXXXXX]
+    ACTIVE_ORDER_QUEUE --> HISTORY_DETAIL: Click [Inspect ...XXXXXX]
     ACTIVE_ORDER_QUEUE --> NEW_CHARGE_HUB: Click [+ New Charge]
     ACTIVE_ORDER_QUEUE --> HOME_DASHBOARD: Click [< Back Home]
-    ACTIVE_ORDER_QUEUE --> PAID_CELEBRATION: paid event (full / overpaid)
+    ACTIVE_ORDER_QUEUE --> PAID_CELEBRATION: snapshot transition -> paid
 
-    CANCEL_CONFIRM --> ACTIVE_ORDER_QUEUE: Click [Keep Waiting] or [Confirm Cancel]
+    CANCEL_CONFIRM --> ACTIVE_ORDER_QUEUE: Click [Keep Order (Safe)] or [Cancel ...XXXXXX] (cancel {code})
 
     PAID_CELEBRATION --> HOME_DASHBOARD: Click [Done] or 4s auto-advance (if Queue=0)
     PAID_CELEBRATION --> ACTIVE_ORDER_QUEUE: Click [Next Open Order] (if Queue>0)
 
-    HISTORY_LIST --> HISTORY_DETAIL: Click [Order Row #CODE]
+    HISTORY_LIST --> HISTORY_DETAIL: Click [Order Row ...XXXXXX] -> PROPOSED (M7C) get_order {code}
     HISTORY_LIST --> HOME_DASHBOARD: Click [< Back Home]
 
     HISTORY_DETAIL --> HISTORY_LIST: Click [< Back to List]
-    HISTORY_DETAIL --> NEW_CHARGE_HUB: Click [Repeat Customer/Amt]
+    HISTORY_DETAIL --> NEW_CHARGE_HUB: Click [Repeat Charge]
 
     DAILY_SUMMARY --> HISTORY_LIST: Click [View Today Orders]
     DAILY_SUMMARY --> HOME_DASHBOARD: Click [< Back Home]
