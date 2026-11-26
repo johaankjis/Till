@@ -207,3 +207,19 @@ Each would be a separate milestone with its own approval.
 | D3 | Frontend implementer | The same Opus 5.5 worker, as a second task |
 | D4 | Live eval and acceptance spend cap | US$5 Claude; Deepgram from the free credit |
 | D5 | M8 stays Mac-kit only (no ZimaOS voice, no physical G2 mic) | Approve |
+
+## 8. M7D closed; M8 approved (2026-11-27)
+
+**M7D final ledger closeout: PASS**, operator report. Baseline preserved, exactly one 0.3 GRAM sale added, no problems, schema v5 intact. M7D is closed.
+
+**M8 approved:**
+1. Voice only populates the New Charge form.
+2. Benchmark `claude-opus-5-5` and `claude-haiku-5-5` for accuracy, latency and cost.
+3. A separate Opus 5.5 worker builds the backend, then the frontend.
+4. Argon does the voice interaction design and the independent exact-commit review.
+5. The API testing budget is capped at US$5.
+6. Mac simulator only, with mock payments.
+
+**Order of work:** build and test offline first. Deliver the updated Mac kit and the secure API-key setup before any live AI test.
+
+**Still mandatory or forbidden:** explicit payment confirmation stays mandatory. No ZimaOS deployment, no physical G2 microphone, no push or merge, no payments, no Fable.
