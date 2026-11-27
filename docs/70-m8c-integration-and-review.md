@@ -68,3 +68,16 @@
 - endpointer parameters on real speech and noise; the real SDK frame cadence; whether the 250 ms tail and 1.5 s pre-ACK buffer are sufficient;
 - real-model accuracy, latency and cost of the v3 assistant prompts on the preferred stack (Parakeet + Gemini 3.6 Flash);
 - the physical G2 microphone (off) and long press (designed, disabled).
+
+## 7. Argon focused re-check of `2434c20`: APPROVED
+
+**Argon's runs:** backend 1691 passed, frontend 389 passed, and an offline bench identical to the manager's. Its original adversarial cases 1, 2, 3a, 3b and 3c are now all clarifications that keep the stated or pending amount and never bring back @alex. It made 47 further probes of `unrecognized_name_slot`. There are no blocker, medium or low findings.
+
+**Two informational residuals, accepted:**
+- **I-1, possible false negatives:** "Carol, five grams", "five grams Carol", "charge um carol five grams", "charge customer carol five grams", and "charge bill five grams" (Bill is also an action word). Each can still give an amount-only proposal, but only if the model *also* ignores its prompt and leaves `spoken_customer` null, *and* a customer is already shown on Ask Till.
+  - Without a shown customer, the result is a MISSING_CUSTOMER clarification.
+  - Every proposal is still only a form pre-fill: it is visible on the Use screen and on the Discard-first confirm card before Send.
+  - The real-microphone checklist (M-7) watches for it.
+- **I-2, false positives:** "charge five grams for coffee" and "charge up to five grams" become an UNKNOWN_CUSTOMER clarification when the model leaves the name null. This is safe: a clarification, the amount kept, and no payment.
+
+The reviewed and approved application commit is `2434c20`. The kit is built from the commit that adds this section (documentation only).
