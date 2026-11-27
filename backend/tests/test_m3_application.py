@@ -1,4 +1,4 @@
-"""Authenticated voice -> explicit confirmation -> existing simulated payment flow."""
+"""Authenticated voice -> form proposal only; orders only via prepare_charge + explicit confirm (M8)."""
 import asyncio
 import struct
 
@@ -21,23 +21,43 @@ def proposal(ws, text='Twelve gram to at Alex'):
     partial = receive_until(ws, lambda row: row['type'] == 'transcript')
     assert partial['voice_id'] == listening['voice_id'] and partial['simulation']
     ws.send_json({'type': 'listen_stop'})
-    result = receive_until(ws, lambda row: row['type'] in ('confirm', 'error'))
+    result = receive_until(ws, lambda row: row['type'] in ('voice_proposal', 'confirm', 'error'))
+    assert result['type'] != 'confirm'  # M8: voice never yields a confirm card
     return result
 
 
-def test_simulated_voice_confirm_once_and_existing_payment(demo):
+def fields(result):
+    return result['customer'], result['amount_nano'], result['candidates']
+
+
+ALEX = {'customer_id': 1001, 'username': 'alex'}
+UNKNOWN = {'type': 'error', 'message': 'Unknown or discarded draft'}
+
+
+def test_simulated_voice_proposal_then_prepare_confirm_and_existing_payment(demo):
     client, rt, token, _ = demo
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
-        draft = proposal(ws)
-        assert draft['type'] == 'confirm'
-        assert draft['amount_nano'] == '12000000000' and draft['customer'] == 'alex'
+        result = proposal(ws)
+        assert result['type'] == 'voice_proposal'
+        assert fields(result) == (ALEX, '12000000000', []) and result['message'] is None
+        assert result['transcript'] == 'Twelve gram to at Alex' and result['simulation'] is True
+        assert 'draft_id' not in result
+        assert rt.engine.snapshot(1)['open_orders'] == [] and len(rt.transport.events) == 0
+        # The voice id is not a draft: confirm cannot use it.
+        ws.send_json({'type': 'confirm', 'draft_id': result['voice_id']})
+        assert receive_until(ws, lambda row: row['type'] == 'error') == UNKNOWN
         assert rt.engine.snapshot(1)['open_orders'] == []
-        assert len(rt.transport.events) == 0
-        ws.send_json({'type': 'confirm', 'draft_id': draft['draft_id']})
+        # The client fills the form and takes the reviewed M7C path.
+        ws.send_json({'type': 'prepare_charge', 'customer_id': result['customer']['customer_id'],
+                      'amount_nano': result['amount_nano']})
+        card = receive_until(ws, lambda row: row['type'] == 'confirm')
+        assert (card['customer'], card['amount_nano']) == ('alex', '12000000000')
+        assert rt.engine.snapshot(1)['open_orders'] == []
+        ws.send_json({'type': 'confirm', 'draft_id': card['draft_id']})
         state = receive_until(ws, lambda row: row['type'] == 'snapshot' and row['open_orders'])
         code = state['open_orders'][0]['code']
-        ws.send_json({'type': 'confirm', 'draft_id': draft['draft_id']})
+        ws.send_json({'type': 'confirm', 'draft_id': card['draft_id']})
         again = receive_until(ws, lambda row: row['type'] == 'snapshot')
         assert len(again['open_orders']) == 1
         assert len(rt.transport.messages) == 1
@@ -47,44 +67,51 @@ def test_simulated_voice_confirm_once_and_existing_payment(demo):
         assert paid['today']['total_nano'] == '12000000000'
 
 
-@pytest.mark.parametrize('text', ['Twelve, no, fifteen gram to at Alex', '0.000000001 gram to at Alex'])
-def test_correction_and_exact_decimal_proposals(demo, text):
-    client, rt, token, _ = demo
-    with client.websocket_connect('/ws') as ws:
-        authenticate(ws, token)
-        draft = proposal(ws, text)
-        assert draft['type'] == 'confirm'
-        assert draft['amount_nano'] == ('15000000000' if 'fifteen' in text else '1')
-        assert not rt.engine.snapshot(1)['open_orders']
-
-
-@pytest.mark.parametrize('text', ['Twelve, no, fifteen gram', 'Twelve dollars to at Alex',
-                                'pay someone', '0 gram to at Alex', '21 gram to at Alex',
-                                'twelve or fifteen gram to at Alex', '12 gram to at stranger'])
-def test_ambiguous_invalid_or_unregistered_voice_never_creates_order(demo, text):
+@pytest.mark.parametrize('text,expected', [
+    ('Twelve, no, fifteen gram to at Alex', (ALEX, '15000000000', [])),
+    ('0.000000001 gram to at Alex', (ALEX, '1', [])),
+    ('Twelve, no, fifteen gram', (None, '15000000000', [])),
+    ('to @alex', (ALEX, None, [])),
+])
+def test_correction_exact_decimal_and_partial_proposals(demo, text, expected):
     client, rt, token, _ = demo
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
         result = proposal(ws, text)
-        assert result['type'] == 'error'
-        assert not rt.engine.snapshot(1)['open_orders'] and not rt.transport.messages
-        ws.send_json({'type': 'confirm', 'draft_id': 'forged'})
-        assert receive_until(ws, lambda row: row['type'] == 'error')
+        assert result['type'] == 'voice_proposal' and fields(result) == expected
+        assert (result['message'] is None) == (None not in expected[:2])
         assert not rt.engine.snapshot(1)['open_orders']
 
 
-def test_disconnect_and_correction_discard_old_drafts(demo):
+@pytest.mark.parametrize('text', ['Twelve dollars to at Alex', 'pay someone', '0 gram to at Alex',
+                                  '21 gram to at Alex', 'twelve or fifteen gram to at Alex',
+                                  '12 gram to at stranger', 'cancel the last order', 'total today'])
+def test_unusable_voice_is_a_null_proposal_and_never_creates_order(demo, text):
+    client, rt, token, _ = demo
+    with client.websocket_connect('/ws') as ws:
+        authenticate(ws, token)
+        result = proposal(ws, text)
+        assert result['type'] == 'voice_proposal'
+        assert fields(result) == (None, None, []) and result['message']
+        assert not rt.engine.snapshot(1)['open_orders'] and not rt.transport.messages
+        for forged in ('forged', result['voice_id']):
+            ws.send_json({'type': 'confirm', 'draft_id': forged})
+            assert receive_until(ws, lambda row: row['type'] == 'error') == UNKNOWN
+        assert not rt.engine.snapshot(1)['open_orders']
+
+
+def test_reconnect_and_new_listens_leave_nothing_confirmable(demo):
     client, rt, token, _ = demo
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
         old = proposal(ws)
         newer = proposal(ws, 'Fifteen gram to at Alex')
-        assert old['draft_id'] != newer['draft_id']
-        ws.send_json({'type': 'confirm', 'draft_id': old['draft_id']})
+        assert old['voice_id'] != newer['voice_id']
+        ws.send_json({'type': 'confirm', 'draft_id': old['voice_id']})
         receive_until(ws, lambda row: row['type'] == 'error')
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
-        ws.send_json({'type': 'confirm', 'draft_id': newer['draft_id']})
+        ws.send_json({'type': 'confirm', 'draft_id': newer['voice_id']})
         receive_until(ws, lambda row: row['type'] == 'error')
         assert not rt.engine.snapshot(1)['open_orders']
         # The original M2 fallback still works after interrupted voice.
@@ -109,14 +136,18 @@ def test_audio_format_limits_and_native_refusal(demo):
         assert not rt.engine.snapshot(1)['open_orders']
 
 
-def test_confirmation_revalidates_membership_and_username(demo):
+def test_proposal_customer_is_revalidated_by_prepare(demo):
     client, rt, token, _ = demo
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
-        draft = proposal(ws)
+        result = proposal(ws)
         rt.engine.upsert_customer(1, 1001, 1001, 'renamed')
-        ws.send_json({'type': 'confirm', 'draft_id': draft['draft_id']})
-        receive_until(ws, lambda row: row['type'] == 'error')
+        ws.send_json({'type': 'prepare_charge', 'customer_id': result['customer']['customer_id'],
+                      'amount_nano': result['amount_nano']})
+        card = receive_until(ws, lambda row: row['type'] == 'confirm')
+        assert card['customer'] == 'renamed'  # the server roster, not the proposal, names the customer
+        ws.send_json({'type': 'prepare_charge', 'customer_id': 4242, 'amount_nano': result['amount_nano']})
+        assert receive_until(ws, lambda row: row['type'] == 'error')['message'] == 'Invalid customer'
         assert not rt.engine.snapshot(1)['open_orders']
 
 
@@ -127,7 +158,7 @@ def test_pcm_silence_stops_after_speech_and_metrics_are_labelled(demo):
         listen(ws)
         ws.send_bytes(struct.pack('<h', 1200) * 320)
         ws.send_bytes(b'\0' * 48000)
-        result = receive_until(ws, lambda row: row['type'] == 'confirm')
+        result = receive_until(ws, lambda row: row['type'] == 'voice_proposal')
         assert result['amount_nano'] == '12000000000'
         metrics = receive_until(ws, lambda row: row['type'] == 'voice_metrics')
         assert metrics['simulation'] is True
@@ -167,14 +198,14 @@ def test_voice_hard_deadline_stops_capture(demo, monkeypatch):
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
         listen(ws)
-        result = receive_until(ws, lambda row: row['type'] == 'confirm')
+        result = receive_until(ws, lambda row: row['type'] == 'voice_proposal')
         assert result['simulation'] is True
-        # Even automatic stop is only a proposal; it never confirms for the seller.
+        # Even automatic stop is only a form proposal; it never confirms for the seller.
         assert not rt.engine.snapshot(1)['open_orders']
         ws.send_bytes(b'\0\0')
         receive_until(ws, lambda row: row['type'] == 'error')
-        ws.send_json({'type': 'confirm', 'draft_id': result['draft_id']})
-        receive_until(ws, lambda row: row['type'] == 'error')
+        ws.send_json({'type': 'confirm', 'draft_id': result['voice_id']})
+        assert receive_until(ws, lambda row: row['type'] == 'error') == UNKNOWN
 
 
 def test_discard_while_listening_and_total_audio_bound(demo):

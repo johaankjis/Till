@@ -129,6 +129,54 @@ _MSG_TOTAL_TOO_BIG = "audio exceeds the total capture limit"
 _MSG_WHISPER_UNAVAILABLE = "whisper fallback is not available"
 
 
+#: Keyterm prompting bounds (Nova-3 ``keyterm``; Deepgram caps keyterms at 500 tokens per
+#: request). Conservative: plain lowercase ASCII words and spaces only, at most 50 terms of at
+#: most 40 characters and at most 400 characters in total, so even one token per character
+#: stays under the provider limit.
+MAX_KEYTERMS = 50
+MAX_KEYTERM_CHARS = 40
+MAX_KEYTERM_TOTAL_CHARS = 400
+_KEYTERM = re.compile(r"[a-z0-9]+(?: [a-z0-9]+)*")
+ASSET_KEYTERMS = ("gram", "grams")
+
+
+def validate_keyterms(keyterms) -> tuple[str, ...]:
+    """Validate explicit keyterms; raise a fixed VoiceError (never echoing a term)."""
+    if not isinstance(keyterms, (list, tuple)) or len(keyterms) > MAX_KEYTERMS:
+        raise VoiceError("keyterms must be a bounded list")
+    total = 0
+    for term in keyterms:
+        if not isinstance(term, str) or not 0 < len(term) <= MAX_KEYTERM_CHARS \
+                or not _KEYTERM.fullmatch(term):
+            raise VoiceError("keyterms must be plain lowercase words")
+        total += len(term)
+    if total > MAX_KEYTERM_TOTAL_CHARS or len(set(keyterms)) != len(keyterms):
+        raise VoiceError("keyterms exceed the supported bound")
+    return tuple(keyterms)
+
+
+def roster_keyterms(usernames) -> tuple[str, ...]:
+    """Recognition hints from a seller roster: ``gram``/``grams`` plus username parts.
+
+    Usernames are split on ``_``; digit-only and one-character parts are skipped and
+    duplicates removed. Terms beyond the bounds are dropped (never truncated mid-word).
+    """
+    terms: list[str] = list(ASSET_KEYTERMS)
+    total = sum(len(t) for t in terms)
+    for name in usernames if isinstance(usernames, (list, tuple)) else ():
+        if not isinstance(name, str):
+            continue
+        for part in name.lower().split("_"):
+            if len(part) < 2 or part.isdigit() or len(part) > MAX_KEYTERM_CHARS \
+                    or not _KEYTERM.fullmatch(part) or part in terms:
+                continue
+            if len(terms) >= MAX_KEYTERMS or total + len(part) > MAX_KEYTERM_TOTAL_CHARS:
+                return validate_keyterms(terms)
+            terms.append(part)
+            total += len(part)
+    return validate_keyterms(terms)
+
+
 class _MalformedResults(Exception):
     """Internal: a server Results frame deviates from the listen.v1 schema.
 
@@ -350,6 +398,7 @@ class DeepgramSTTAdapter:
     def __init__(self, api_key, *, model: str = "nova-3", language: str = "en-US",
                  endpoint: str = DEEPGRAM_LISTEN_URL, interim_results: bool = True,
                  endpointing_ms: int | None = None, mip_opt_out: bool = True,
+                 keyterms=(), numerals: bool = False,
                  keepalive_interval_s: float = 3.0,
                  connect_timeout_s: float = 10.0, send_timeout_s: float = 5.0,
                  finalize_timeout_s: float = 3.0, close_timeout_s: float = 2.0,
@@ -373,6 +422,9 @@ class DeepgramSTTAdapter:
                 raise VoiceError("endpointing_ms exceeds the supported bound")
         if not isinstance(mip_opt_out, bool):
             raise VoiceError("mip_opt_out must be a boolean")
+        keyterms = validate_keyterms(keyterms)
+        if not isinstance(numerals, bool):
+            raise VoiceError("numerals must be a boolean")
         keepalive_interval_s = _positive_number(keepalive_interval_s, "keepalive interval")
         if not (_MIN_KEEPALIVE_S <= keepalive_interval_s < _MAX_KEEPALIVE_S):
             raise VoiceError("keepalive interval must stay inside the 3-5 second guidance")
@@ -387,6 +439,8 @@ class DeepgramSTTAdapter:
         self._interim_results = interim_results
         self._endpointing_ms = endpointing_ms
         self._mip_opt_out = mip_opt_out
+        self._keyterms = keyterms
+        self._numerals = numerals
         self._keepalive_interval_s = keepalive_interval_s
         self._connect_timeout_s = _positive_number(connect_timeout_s, "connect timeout")
         self._send_timeout_s = _positive_number(send_timeout_s, "send timeout")
@@ -452,7 +506,11 @@ class DeepgramSTTAdapter:
         }
         if self._endpointing_ms is not None:
             query["endpointing"] = str(self._endpointing_ms)
-        return f"{self._endpoint}?{urlencode(query)}"
+        if self._numerals:
+            query["numerals"] = "true"
+        # Repeated ``keyterm`` parameters (validated, bounded, seller-roster derived).
+        pairs = list(query.items()) + [("keyterm", term) for term in self._keyterms]
+        return f"{self._endpoint}?{urlencode(pairs)}"
 
 
 class DeepgramSTTSession:

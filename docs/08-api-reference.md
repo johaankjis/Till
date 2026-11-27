@@ -1,6 +1,6 @@
 # 8. API contract
 
-All nano JSON values are decimal strings. UTC timestamps use RFC 3339; stored engine timestamps have whole-second precision. Milestone 2 implements `/pair`, `/ws`, `/health`, `/seller/today`, `/orders/{code}`, `/pay/{code}` and authenticated mock-only `/demo/messages` / `/demo/transactions`. `/seller/sticker.png` remains planned. M4 adds authenticated `GET /seller/readiness`, mode-labelled health/snapshots and `POST /telegram/webhook` only in the explicitly configured testnet-demo composition. The webhook checks the secret header before parsing and accepts private-chat onboarding only; it is disabled in mock mode. Demo endpoints return 404 in testnet-demo. See [live setup](21-live-demo-setup.md). M3 adds authenticated voice/listen handlers over the existing WebSocket. See [shared thin-flow contract](15-milestone-2-contracts.md) and [results](16-milestone-2-results.md).
+All nano JSON values are decimal strings. UTC timestamps use RFC 3339; stored engine timestamps have whole-second precision. Milestone 2 implements `/pair`, `/ws`, `/health`, `/seller/today`, `/orders/{code}`, `/pay/{code}` and authenticated mock-only `/demo/messages` / `/demo/transactions`. `/seller/sticker.png` remains planned. M4 adds authenticated `GET /seller/readiness`, mode-labelled health/snapshots and `POST /telegram/webhook` only in the explicitly configured testnet-demo composition. The webhook checks the secret header before parsing and accepts private-chat onboarding only; it is disabled in mock mode. Demo endpoints return 404 in testnet-demo. See [live setup](21-live-demo-setup.md). M3 adds authenticated voice/listen handlers over the existing WebSocket; since M8 they produce form proposals only. See [shared thin-flow contract](15-milestone-2-contracts.md) and [results](16-milestone-2-results.md).
 
 For Milestone 2 send `{type:"prepare_charge"}` rather than audio/listen messages. The server issues the documented `confirm` frame with hardcoded `amount_nano:"500000000"` and customer `alex`; only explicit confirmation creates the order. The server reuses this contract's authentication/snapshot/cancel/discard/total messages. All snapshots and mock endpoint results carry `simulation:true`. Live payment application mode is disabled. M3 voice providers can be explicitly constructor-injected behind a verification gate; the default remains offline, with no key discovery.
 
@@ -43,7 +43,7 @@ Client messages:
 {"type":"request_total"}
 ```
 
-M3 requires explicit `simulation:true` for offline voice or `simulation:false` for a separately configured native session. Audio format is `{encoding:"s16le",sample_rate:16000,channels:1,sample_width_bits:16}`; wait for the server `listening` acknowledgement before sending binary PCM. Frames are nonempty/even and at most 64000 bytes, with a 960000-byte/30-second total cap. Server frames include `listening`, `transcript` (`is_final`, `text`), `processing`, `confirm` and `voice_metrics`; voice events carry a `voice_id`, and transcript/confirm/metrics carry simulation provenance. `listen_stop` finishes once. Errors discard unsafe transient state; disconnected drafts cannot be confirmed on a new connection. M3 voice supports charge proposals only; parsed voice cancel/total and `next_match` remain deferred.
+M3 requires explicit `simulation:true` for offline voice or `simulation:false` for a separately configured native session. Audio format is `{encoding:"s16le",sample_rate:16000,channels:1,sample_width_bits:16}`; wait for the server `listening` acknowledgement before sending binary PCM. Frames are nonempty/even and at most 64000 bytes, with a 960000-byte/30-second total cap. Server frames include `listening`, `transcript` (`is_final`, `text`), `processing`, `voice_proposal` (since M8; M3 sent `confirm`) and `voice_metrics`. Voice events carry a `voice_id`, and transcript/proposal/metrics carry simulation provenance. `listen_stop` finishes once. Errors discard unsafe transient state. Voice supports charge proposals only; parsed voice cancel/total and `next_match` remain deferred. See the M8 section below.
 
 Full-MVP selection design: `listen_start` accepts optional `selected_order_code` (full code), capturing the client's current selection as voice-command context; omit it from idle. A parsed cancel intent uses only that captured, authorized selection. Binary audio is accepted only between listen start/stop. Unknown, stale or foreign draft/order IDs are rejected, except an already committed confirmation for this seller returns current state without creating or sending a second order. Confirmation consumes the current validated draft once. Drafts are transient and discarded on disconnect; durable order `draft_id` protects already committed confirmations. Navigation is local and never changes payment allocation. `request_total` returns a snapshot whose `today` field drives the total screen.
 
@@ -76,6 +76,25 @@ All four additions are additive and backward compatible. The server advertises t
   - Display only: no command creates, approves or applies a correction.
 
 `list_orders` and `get_order` work while the watcher is unhealthy. `prepare_charge` and `confirm` keep the watcher-must-be-healthy refusal.
+
+### M8 voice proposal ([docs57](57-m8-backend-voice-notes.md), plan [docs56](56-m7d-closeout-and-m8-plan.md) §3.1)
+
+The snapshot capability list gains `"voice_proposal"`: `["prepare_params","customers","list_orders","get_order","voice_proposal"]`. `snapshot.voice.live_configured` is unchanged.
+
+When a voice interaction finishes, the server sends a form proposal **instead of** a `confirm` frame:
+
+```json
+{"type":"voice_proposal","voice_id":"<id>","transcript":"Charge Johaan zero point three grams",
+ "customer":{"customer_id":1005,"username":"johaan_jis"},"amount_nano":"300000000",
+ "candidates":[],"message":null,"simulation":false}
+```
+
+- `customer` is `{customer_id, username}` or null. `amount_nano` is a decimal string or null. `candidates` holds at most 5 `{customer_id, username}` entries from this seller's roster, offered when a spoken name matches several customers. In that case `customer` is null.
+- **Partial proposals are valid.** For example, only the amount, with `message:"Say which customer to charge"`; or candidates, with `"Several customers match; pick one"`.
+- **A refusal** has every field null and empty, plus a seller-safe `message`. The client must leave the form unchanged. Refusals cover another currency, a cancel/total/unknown intent, an invalid, zero or over-20-GRAM amount, an unknown customer, and nothing usable.
+- **Provider, transport and malformed-output failures** keep the existing `{"type":"error","stage":"voice","voice_id":...,"message":...}` frame. Its message is the seller-safe `VoiceError` text, for example "Charge parser timed out".
+- **A proposal is never a draft.** `confirm {draft_id}` accepts only the draft that `prepare_charge` stored on the same connection. Any other id, including a `voice_id`, a draft from another connection or a draft replaced by `listen_start` / `discard_draft`, returns `{"type":"error","message":"Unknown or discarded draft"}`. To charge, the client puts the proposal into the New Charge form and sends `prepare_charge {customer_id, amount_nano}`. The server re-validates both and replies with the usual `confirm` card. Only an explicit `confirm {draft_id}` then creates the order.
+- **Mixed versions.** An M7 client ignores the unknown `voice_proposal` frame. It can no longer create an order by voice; this is an intended safety tightening. The M3 voice-`confirm` path is removed.
 
 Server transient messages:
 

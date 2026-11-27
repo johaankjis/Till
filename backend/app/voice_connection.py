@@ -1,4 +1,4 @@
-"""Per-WebSocket bounded push-to-talk routing; parser never creates an order."""
+"""Per-WebSocket bounded push-to-talk routing (M8): voice yields a form proposal, never a draft or order."""
 import asyncio
 import contextlib
 import secrets
@@ -6,8 +6,7 @@ import struct
 import time
 
 from .voice_contracts import (AudioFormat, VoiceError, MAX_AUDIO_BYTES,
-                              MAX_AUDIO_FRAME_BYTES, MAX_TRANSCRIPT_CHARS,
-                              MAX_ORDER_NANO, MAX_VOICE_SECONDS)
+                              MAX_AUDIO_FRAME_BYTES, MAX_TRANSCRIPT_CHARS, MAX_VOICE_SECONDS)
 
 
 class VoiceConnection:
@@ -114,7 +113,7 @@ class VoiceConnection:
                 self.metrics['final_transcript_ms'] = elapsed
             await self.send(self.voice.accept(event))
 
-        adapter = self._offline_stt(text) if simulation else self.stt_factory(None)
+        adapter = self._offline_stt(text) if simulation else self._live_adapter()
         self.session = await asyncio.wait_for(adapter.start(fmt, on_event), 5)
         self.recording = True
         await self.send({'type': 'listening', 'voice_id': self.voice_id, 'simulation': simulation})
@@ -122,10 +121,17 @@ class VoiceConnection:
         async def deadline():
             await asyncio.sleep(MAX_VOICE_SECONDS)
             if generation == self.generation and self.recording:
-                # A hard capture limit ends listening; final recognition still requires
-                # an explicit, valid proposal and a separate confirmation tap.
+                # A hard capture limit ends listening; the result is only a form proposal.
                 await self.stop()
         self.timer = asyncio.create_task(deadline())
+
+    def _live_adapter(self):
+        # A factory that opts in (``wants_keyterms``) receives bounded recognition hints derived
+        # from this seller's roster; plain factories keep the M3 ``factory(None)`` contract.
+        if getattr(self.stt_factory, 'wants_keyterms', False) is True:
+            from .stt import roster_keyterms
+            return self.stt_factory(None, keyterms=roster_keyterms([c['username'] for c in self.customers()]))
+        return self.stt_factory(None)
 
     async def feed(self, pcm):
         if not self.recording or self.session is None:
@@ -149,7 +155,7 @@ class VoiceConnection:
 
     async def stop(self):
         if not self.recording:
-            if self.task is not None or self.voice.draft is not None:
+            if self.task is not None or self.voice.state == 'proposed':
                 return  # duplicate stops must not reparse or replace a proposal
             raise VoiceError('No voice session is listening')
         self.recording = False
@@ -178,6 +184,10 @@ class VoiceConnection:
                 await self.send({'type': 'voice_metrics', 'voice_id': vid, 'simulation': self.voice.simulation, 'metrics': dict(self.metrics)})
             except asyncio.CancelledError:
                 raise
+            except VoiceError as exc:
+                # VoiceError text is seller-safe by contract (no provider body, key or path).
+                if generation == self.generation and not self.closed:
+                    await self.error(str(exc) or 'Could not resolve a charge; repeat the charge')
             except Exception:
                 if generation == self.generation and not self.closed:
                     await self.error('Could not resolve a charge; repeat amount, GRAM and registered username')
@@ -187,12 +197,3 @@ class VoiceConnection:
                 if self.session is session:
                     self.session = None
         self.task = asyncio.create_task(finish())
-
-    def proposal(self, draft_id):
-        draft = self.voice.draft
-        if draft is None or draft.get('draft_id') != draft_id:
-            raise VoiceError('Unknown or discarded voice draft')
-        amount = draft.get('amount_nano')
-        if type(amount) is not int or not 0 < amount <= MAX_ORDER_NANO:
-            raise VoiceError('Invalid voice amount')
-        return dict(draft)

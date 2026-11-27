@@ -1,4 +1,4 @@
-"""VoiceSession lifecycle tests: final-only parsing, ephemeral drafts, no order side effects."""
+"""VoiceSession lifecycle tests: final-only parsing, form proposals only, no draft or order side effects."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,8 @@ class RecordingParser:
     simulation = False
 
     def __init__(self, result=..., exc=None, gate=None):
-        self.result = result if result is not ... else {"amount_nano": 500_000_000, "customer_id": 1001, "customer_username": "alex"}
+        self.result = result if result is not ... else {"customer": {"customer_id": 1001, "username": "alex"},
+                                                        "amount_nano": 500_000_000, "candidates": [], "message": None}
         self.exc, self.gate, self.calls = exc, gate, []
 
     async def parse(self, transcript, customers):
@@ -40,7 +41,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
             return list(CUSTOMERS if customers is None else customers)
         return VoiceSession(parser or OfflineChargeParser(), load)
 
-    async def test_offline_end_to_end_confirm_frame(self):
+    async def test_offline_end_to_end_proposal_frame(self):
         s = self.make()
         s.start("v1")
         self.assertEqual(s.accept(ev("Twelve gram", final=False)),
@@ -48,31 +49,37 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
                           "simulation": True})
         self.assertEqual(s.accept(ev("Twelve gram to at Alex"))["text"], "Twelve gram to at Alex")
         frame = await s.finish()
-        self.assertEqual(set(frame), {"type", "draft_id", "amount_nano", "asset", "customer", "alternatives",
-                                      "voice_id", "simulation"})
-        self.assertEqual((frame["type"], frame["amount_nano"], frame["asset"], frame["customer"],
-                          frame["alternatives"], frame["voice_id"], frame["simulation"]),
-                         ("confirm", "12000000000", "GRAM", "alex", [], "v1", True))
-        self.assertEqual(s.draft, {"customer_id": 1001, "customer_username": "alex",
-                                   "amount_nano": 12_000_000_000, "draft_id": frame["draft_id"]})
-        self.assertGreaterEqual(len(frame["draft_id"]), 32)
-        self.assertEqual(s.state, "confirm")
+        self.assertEqual(frame, {"type": "voice_proposal", "voice_id": "v1", "transcript": "Twelve gram to at Alex",
+                                 "customer": {"customer_id": 1001, "username": "alex"},
+                                 "amount_nano": "12000000000", "candidates": [], "message": None,
+                                 "simulation": True})
+        self.assertNotIn("draft_id", frame)
+        self.assertFalse(hasattr(s, "draft"))  # nothing is stored that a confirm could accept
+        self.assertEqual(s.state, "proposed")
         self.assertTrue(all(isinstance(v, (int, float)) for v in s.metrics.values()))
-        d = s.draft
-        d["amount_nano"] = 1
-        self.assertEqual(s.draft["amount_nano"], 12_000_000_000)  # copy, not mutable state
 
-    async def test_draft_ids_random_and_new_listen_replaces_draft(self):
+    async def test_partial_and_refusal_proposals(self):
         s = self.make()
-        ids = set()
-        for i in range(5):
+        s.start("v1")
+        s.accept(ev("Twelve, no, fifteen gram"))
+        frame = await s.finish()
+        self.assertEqual((frame["customer"], frame["amount_nano"], frame["candidates"], frame["message"]),
+                         (None, "15000000000", [], "Say which customer to charge"))
+        s.start("v2")
+        s.accept(ev("twelve dollars to alex"))
+        frame = await s.finish()
+        self.assertEqual((frame["customer"], frame["amount_nano"], frame["candidates"], frame["message"]),
+                         (None, None, [], "Only GRAM charges are supported"))
+        self.assertEqual(frame["transcript"], "twelve dollars to alex")
+
+    async def test_new_listen_resets(self):
+        s = self.make()
+        for i in range(3):
             s.start(f"v{i}")
             s.accept(ev("0.5 gram to @alex"))
-            ids.add((await s.finish())["draft_id"])
-        self.assertEqual(len(ids), 5)
+            self.assertEqual((await s.finish())["voice_id"], f"v{i}")
         s.start("v9")
-        self.assertIsNone(s.draft)
-        self.assertEqual(s.transcript, "")
+        self.assertEqual((s.state, s.transcript), ("listening", ""))
 
     async def test_only_final_text_parsed_and_finals_joined(self):
         parser = RecordingParser()
@@ -97,7 +104,6 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(VoiceError, "No speech"):
             await s.finish()
         self.assertEqual(parser.calls, [])
-        self.assertIsNone(s.draft)
         self.assertEqual(s.state, "idle")
 
     async def test_silent_audio_rejected(self):
@@ -107,13 +113,12 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(VoiceError):
             await s.finish()
 
-    async def test_amount_only_correction_yields_no_draft(self):
-        s = self.make()
+    async def test_failed_listen_cannot_be_reparsed(self):
+        s = self.make(RecordingParser(exc=VoiceError("Charge parser unavailable")))
         s.start("v1")
-        s.accept(ev("Twelve, no, fifteen gram"))
-        with self.assertRaisesRegex(VoiceError, "customer"):
+        s.accept(ev("Twelve, no, fifteen gram", simulation=False))
+        with self.assertRaisesRegex(VoiceError, "unavailable"):
             await s.finish()
-        self.assertIsNone(s.draft)
         self.assertEqual(s.state, "idle")
         with self.assertRaises(VoiceError):
             await s.finish()  # cannot re-parse a failed listen
@@ -131,7 +136,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         s.accept(ev("0.5 gram to @alex"))
         await s.finish()
         with self.assertRaises(VoiceError):
-            s.accept(ev("more"))  # confirm state is not listening
+            s.accept(ev("more"))  # proposed state is not listening
         with self.assertRaises(VoiceError):
             await s.finish()
         with self.assertRaises(VoiceError):
@@ -164,7 +169,6 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         gate.set()
         with self.assertRaisesRegex(VoiceError, "replaced or discarded"):
             await task
-        self.assertIsNone(s.draft)
         self.assertEqual((s.state, s.voice_id, s.transcript), ("idle", None, ""))
 
     async def test_new_start_during_parse_ignores_late_result(self):
@@ -178,27 +182,37 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         gate.set()
         with self.assertRaises(VoiceError):
             await task
-        self.assertIsNone(s.draft)
         self.assertEqual((s.state, s.voice_id), ("listening", "v2"))
 
-    async def test_discard_after_confirm(self):
+    async def test_discard_after_proposal(self):
         s = self.make()
         s.start("v1")
         s.accept(ev("0.5 gram to @alex"))
         await s.finish()
         s.discard()
-        self.assertIsNone(s.draft)
-        self.assertEqual(s.state, "idle")
+        self.assertEqual((s.state, s.voice_id), ("idle", None))
 
     async def test_parser_output_revalidated_against_seller_customers(self):
+        alex = {"customer_id": 1001, "username": "alex"}
+
+        def result(**kw):
+            base = {"customer": alex, "amount_nano": 5, "candidates": [], "message": None}
+            base.update(kw)
+            return base
         bad_results = [
-            {"amount_nano": 5, "customer_id": 9999, "customer_username": "alex"},
-            {"amount_nano": 5, "customer_id": 1001, "customer_username": "bob_2"},
-            {"amount_nano": 20_000_000_001, "customer_id": 1001, "customer_username": "alex"},
-            {"amount_nano": 0, "customer_id": 1001, "customer_username": "alex"},
-            {"amount_nano": "5", "customer_id": 1001, "customer_username": "alex"},
-            {"amount_nano": True, "customer_id": 1001, "customer_username": "alex"},
-            {"amount_nano": 5, "customer_id": 1001, "customer_username": "alex", "order": "x"},
+            result(customer={"customer_id": 9999, "username": "alex"}),
+            result(customer={"customer_id": 1001, "username": "bob_2"}),
+            result(customer={"customer_id": 1001, "username": "alex", "chat_id": 1}),
+            result(customer=None, candidates=[{"customer_id": 1001, "username": "alex"},
+                                              {"customer_id": 4242, "username": "attacker"}]),
+            result(customer=None, candidates=[alex, alex]),
+            result(candidates=[{"customer_id": 1002, "username": "bob_2"}]),  # both customer and candidates
+            result(customer=None, candidates=[alex] * 6),
+            result(amount_nano=20_000_000_001), result(amount_nano=0), result(amount_nano="5"),
+            result(amount_nano=True), result(message=5), result(message=""), result(message="x" * 161),
+            result(customer=None, amount_nano=None),  # nothing and no message
+            {"amount_nano": 5, "customer_id": 1001, "customer_username": "alex"},  # v1 shape
+            dict(result(), order="x"),
             None,
         ]
         for result in bad_results:
@@ -207,7 +221,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
             s.accept(ev("0.5 gram to @alex", simulation=False))
             with self.assertRaises(VoiceError, msg=repr(result)):
                 await s.finish()
-            self.assertIsNone(s.draft)
+            self.assertEqual(s.state, "idle")
 
     async def test_parser_errors_are_safe(self):
         s = self.make(RecordingParser(exc=RuntimeError("sk-secret provider body")))
@@ -234,7 +248,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_has_no_order_side_effects(self):
         # VoiceSession only sees the parser and a customer loader; it has no engine, DB or payment
-        # handle, so a draft can only become an order through the manager's explicit confirmation.
+        # handle, and issues no draft id: an order exists only via prepare_charge + explicit confirm.
         import app.voice as voice_module
         for forbidden in ("orders", "db", "payments", "telegram", "watcher", "sqlite3"):
             self.assertNotIn(forbidden, vars(voice_module))

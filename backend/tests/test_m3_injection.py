@@ -13,7 +13,8 @@ class LiveParserDouble:
     async def parse(self, transcript, customers):
         self.calls += 1
         assert transcript == 'Twelve gram to at Alex'
-        return {'amount_nano': 12000000000, 'customer_id': 1001, 'customer_username': 'alex'}
+        return {'customer': {'customer_id': 1001, 'username': 'alex'}, 'amount_nano': 12000000000,
+                'candidates': [], 'message': None}
 
 class LiveSTTDouble:
     async def start(self, fmt, callback):
@@ -41,7 +42,8 @@ def test_explicit_live_wiring_and_isolated_offline_mode(tmp_path, simulation):
             await connection.start({'simulation': simulation})
             await connection.stop()
             await connection.task
-            result = next(frame for frame in frames if frame['type'] == 'confirm')
+            assert not any(frame['type'] == 'confirm' for frame in frames)
+            result = next(frame for frame in frames if frame['type'] == 'voice_proposal')
             assert result['simulation'] is simulation
             assert result['amount_nano'] == '12000000000'
             assert len(starts) == parser.calls == (0 if simulation else 1)

@@ -1,15 +1,15 @@
-"""Per-connection voice draft lifecycle (docs/17). Ephemeral; never creates orders.
+"""Per-connection voice lifecycle (docs/17, M8 docs/57). Ephemeral; never creates drafts or orders.
 
-``VoiceSession`` holds one listen at a time: ``start`` -> ``accept``* -> ``finish`` -> draft, or
-``discard`` at any point. Only final transcript text is parsed. A new ``start`` or ``discard``
-invalidates in-flight parsing and any existing draft. The manager confirms ``.draft`` through the
-existing engine, which re-validates membership, current username and amount limits.
+``VoiceSession`` holds one listen at a time: ``start`` -> ``accept``* -> ``finish`` -> a
+``voice_proposal`` frame, or ``discard`` at any point. Only final transcript text is parsed. A new
+``start`` or ``discard`` invalidates in-flight parsing. A proposal only pre-fills the New Charge
+form: no draft id is issued and nothing is stored that ``confirm`` could accept. Orders are created
+only through the reviewed M7C path (``prepare_charge`` -> confirm card -> explicit ``confirm``).
 """
 from __future__ import annotations
 
 import inspect
 import re
-import secrets
 import time
 from typing import Any, Awaitable, Callable
 
@@ -19,7 +19,9 @@ from .voice_contracts import MAX_ORDER_NANO, MAX_TRANSCRIPT_CHARS, TranscriptEve
 VOICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 INT64_MAX = 2**63 - 1
 
-IDLE, LISTENING, PROCESSING, CONFIRM = "idle", "listening", "processing", "confirm"
+IDLE, LISTENING, PROCESSING, PROPOSED = "idle", "listening", "processing", "proposed"
+MAX_CANDIDATES = 5
+MAX_MESSAGE_CHARS = 160
 
 
 class VoiceSession:
@@ -40,11 +42,6 @@ class VoiceSession:
         self._finals: list[str] = []
         self._partial = ""
         self._simulation: bool | None = None
-        self._draft: dict[str, Any] | None = None
-
-    @property
-    def draft(self) -> dict[str, Any] | None:
-        return dict(self._draft) if self._draft is not None else None
 
     @property
     def transcript(self) -> str:
@@ -60,7 +57,7 @@ class VoiceSession:
     def start(self, voice_id: str) -> None:
         if type(voice_id) is not str or not VOICE_ID_RE.fullmatch(voice_id):
             raise VoiceError("Invalid voice session")
-        self._generation += 1  # invalidates any in-flight parse and replaces any draft
+        self._generation += 1  # invalidates any in-flight parse
         self._reset()
         self.metrics = {}
         self.voice_id = voice_id
@@ -109,7 +106,7 @@ class VoiceSession:
             self._check_current(generation)
             result = await self._parser.parse(text, customers)
             self._check_current(generation)
-            draft = self._validated(result, customers)
+            proposal = self._validated(result, customers)
         except VoiceError as exc:
             if generation == self._generation:
                 self._fail()
@@ -123,12 +120,12 @@ class VoiceSession:
                 self._fail()
             raise VoiceError("Could not understand the charge") from None
         self.metrics = {"parse_ms": round((time.perf_counter() - started) * 1000, 3)}
-        draft["draft_id"] = secrets.token_urlsafe(24)
-        self._draft = draft
-        self.state = CONFIRM
-        return {"type": "confirm", "draft_id": draft["draft_id"], "amount_nano": str(draft["amount_nano"]),
-                "asset": "GRAM", "customer": draft["customer_username"], "alternatives": [],
-                "voice_id": voice_id, "simulation": self.simulation}
+        self.state = PROPOSED
+        amount = proposal["amount_nano"]
+        return {"type": "voice_proposal", "voice_id": voice_id, "transcript": text,
+                "customer": proposal["customer"], "amount_nano": None if amount is None else str(amount),
+                "candidates": proposal["candidates"], "message": proposal["message"],
+                "simulation": self.simulation}
 
     def discard(self) -> None:
         self._generation += 1
@@ -148,19 +145,39 @@ class VoiceSession:
 
     @staticmethod
     def _validated(result: Any, customers: Any) -> dict[str, Any]:
-        """Defence in depth: parser output must name a customer from this seller's list."""
-        if type(result) is not dict or set(result) != {"amount_nano", "customer_id", "customer_username"}:
+        """Defence in depth: every named customer must be exactly one of this seller's customers."""
+        if type(result) is not dict or set(result) != {"customer", "amount_nano", "candidates", "message"}:
             raise VoiceError("Could not understand the charge")
-        amount, cid, name = result["amount_nano"], result["customer_id"], result["customer_username"]
-        if type(amount) is not int or not 0 < amount <= min(MAX_ORDER_NANO, INT64_MAX):
+        if type(customers) is not list:
+            raise VoiceError("Could not understand the charge")
+
+        def known(item: Any) -> dict[str, Any]:
+            if type(item) is not dict or set(item) != {"customer_id", "username"} \
+                    or type(item["customer_id"]) is not int or type(item["username"]) is not str:
+                raise VoiceError("Could not understand the charge")
+            matches = [c for c in customers if type(c) is dict and type(c.get("customer_id")) is int
+                       and c.get("customer_id") == item["customer_id"] and c.get("username") == item["username"]]
+            if len(matches) != 1:
+                raise VoiceError("Customer is not one of this seller's customers")
+            return {"customer_id": item["customer_id"], "username": item["username"]}
+
+        amount, customer, candidates, message = (result["amount_nano"], result["customer"],
+                                                 result["candidates"], result["message"])
+        if amount is not None and (type(amount) is not int
+                                   or not 0 < amount <= min(MAX_ORDER_NANO, INT64_MAX)):
             raise VoiceError("Amount exceeds the voice charge limit")
-        if type(cid) is not int or type(name) is not str or type(customers) is not list:
+        if type(candidates) is not list or len(candidates) > MAX_CANDIDATES:
             raise VoiceError("Could not understand the charge")
-        matches = [c for c in customers if type(c) is dict and c.get("customer_id") == cid
-                   and type(c.get("customer_id")) is int and c.get("username") == name]
-        if len(matches) != 1:
-            raise VoiceError("Customer is not one of this seller's customers")
-        return {"customer_id": cid, "customer_username": name, "amount_nano": amount}
+        if message is not None and (type(message) is not str or not message.strip()
+                                    or len(message) > MAX_MESSAGE_CHARS):
+            raise VoiceError("Could not understand the charge")
+        customer = None if customer is None else known(customer)
+        candidates = [known(item) for item in candidates]
+        if len({c["customer_id"] for c in candidates}) != len(candidates) or (customer is not None and candidates):
+            raise VoiceError("Could not understand the charge")
+        if customer is None and amount is None and not candidates and message is None:
+            raise VoiceError("Could not understand the charge")
+        return {"customer": customer, "amount_nano": amount, "candidates": candidates, "message": message}
 
 
 class _Stale(VoiceError):

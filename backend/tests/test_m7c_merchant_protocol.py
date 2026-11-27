@@ -36,7 +36,7 @@ START = datetime(2026, 11, 23, 8, tzinfo=timezone.utc)  # 12:00 Asia/Dubai
 SELLER2_WALLET = "0:" + "3" * 64
 VIP = "merchant_vip_customer_dubai_2026"
 CHAT_KEYS = ("telegram_chat_id", "telegram_message_id", "chat_id")
-UNKNOWN_DRAFT = {"type": "error", "message": "Unknown or discarded voice draft"}  # pre-M7C wording
+UNKNOWN_DRAFT = {"type": "error", "message": "Unknown or discarded draft"}  # M8 wording (docs/57)
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +122,8 @@ class TestSnapshotRoster:
             assert initial["customers"] == expected
             assert [c["username"] for c in initial["customers"]] == \
                 ["alex", "bob", "maria_coffee_roasters", VIP]
-            assert initial["capabilities"] == ["prepare_params", "customers", "list_orders", "get_order"]
+            assert initial["capabilities"] == ["prepare_params", "customers", "list_orders", "get_order",
+                                             "voice_proposal"]
             for customer in initial["customers"]:
                 assert set(customer) == {"customer_id", "username"}
             text = json.dumps(initial["customers"])
@@ -369,17 +370,22 @@ class TestParameterizedPrepare:
         finally:
             ws.__exit__(None, None, None)
 
-    def test_voice_proposal_path_is_unchanged(self, demo):
+    def test_voice_proposal_only_prefills_and_confirm_takes_only_the_prepared_draft(self, demo):
         client, rt, token, _ = demo
         ws, sock, _ = connect(client, token)
         try:
             from test_m3_application import proposal as voice_proposal
             parameterized = prepare(sock, customer_id=1002, amount_nano="3000000000")
-            draft = voice_proposal(sock)  # listen_start also discards the parameterized draft
-            assert (draft["type"], draft["customer"], draft["amount_nano"]) == ("confirm", "alex", "12000000000")
+            result = voice_proposal(sock)  # listen_start also discards the parameterized draft
+            assert (result["type"], result["customer"], result["amount_nano"]) == \
+                ("voice_proposal", {"customer_id": 1001, "username": "alex"}, "12000000000")
+            receive(sock, "voice_metrics")
+            assert confirm_frame(sock, result["voice_id"]) == UNKNOWN_DRAFT
+            assert confirm_frame(sock, parameterized["draft_id"]) == UNKNOWN_DRAFT
+            assert orders_of(rt) == []
+            draft = prepare(sock, customer_id=result["customer"]["customer_id"], amount_nano=result["amount_nano"])
             sock.send_json({"type": "confirm", "draft_id": draft["draft_id"]})
             receive(sock, "snapshot")
-            assert confirm_frame(sock, parameterized["draft_id"]) == UNKNOWN_DRAFT
             [order] = orders_of(rt)
             assert (order["customer_username"], order["amount_nano"]) == ("alex", 12_000_000_000)
         finally:

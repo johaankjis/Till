@@ -35,7 +35,9 @@ DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 # M7C (docs/49 §2, docs/52): additive, backward-compatible merchant protocol.
 #: Advertised in every snapshot so a client can detect support; an older server
 #: sends no ``capabilities`` and the client keeps the M7B parameterless behaviour.
-CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order")
+#: M8 (docs/57): ``voice_proposal`` -- a voice result only pre-fills the New Charge form and
+#: ``confirm`` accepts nothing but the draft stored by ``prepare_charge`` on this connection.
+CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal")
 DEFAULT_AMOUNT_NANO = "500000000"
 SIMULATION_CUSTOMER = {"customer_id": 1001, "username": "alex"}
 _AMOUNT_RE = re.compile(r"[1-9][0-9]{0,18}")
@@ -691,14 +693,13 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                             if row is None:
                                 if rt.watcher_status != "healthy":
                                     raise DomainError("Watcher unavailable; charge disabled")
-                                if draft is not None and did == draft:
-                                    # Exactly the terms stored by prepare_charge; the client sends only the id.
-                                    rt.engine.create_order(seller, draft_customer["customer_id"],
-                                                           draft_customer["username"], int(draft_amount), did)
-                                else:
-                                    proposal = voice.proposal(did)
-                                    rt.engine.create_order(seller, proposal["customer_id"],
-                                                           proposal["customer_username"], proposal["amount_nano"], did)
+                                if draft is None or did != draft:
+                                    # M8: the only order path. Voice never stores a draft, so no
+                                    # voice id, proposal or forged id can reach create_order.
+                                    raise DomainError("Unknown or discarded draft")
+                                # Exactly the terms stored by prepare_charge; the client sends only the id.
+                                rt.engine.create_order(seller, draft_customer["customer_id"],
+                                                       draft_customer["username"], int(draft_amount), did)
                         draft, draft_customer, draft_amount, draft_default = None, None, None, False
                         await voice.discard()
                         # No chain poll from commands: the supervised poller owns it.
