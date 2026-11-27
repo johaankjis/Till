@@ -929,7 +929,11 @@ export class MerchantApp {
         : message.candidates.filter(
             c => roster.some(r => r.customer_id === c.customer_id && r.username === c.username),
           )
-      const keptAmount = v.base !== null && isValidNanoString(v.base.amountNano) ? v.base.amountNano : null
+      // docs/70: the amount stated with this clarification wins; otherwise the shown amount is kept.
+      // The customer is never kept (docs/67 §3.4 rule 2).
+      const keptAmount = message.amount_nano !== null && isValidNanoString(message.amount_nano)
+        ? message.amount_nano
+        : v.base !== null && isValidNanoString(v.base.amountNano) ? v.base.amountNano : null
       const clarify: AssistantClarifyView = {
         voiceId: message.voice_id,
         reason: message.reason,

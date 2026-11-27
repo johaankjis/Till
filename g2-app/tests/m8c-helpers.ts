@@ -64,6 +64,7 @@ export function clarifyFrame(
     question: 'Who did you mean?',
     heard: 'sam',
     candidates: [],
+    amount_nano: null,
     simulation: false,
     ...fields,
   }

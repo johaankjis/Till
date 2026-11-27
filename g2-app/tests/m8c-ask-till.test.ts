@@ -762,7 +762,8 @@ describe('M8C long press (designed, disabled) and double-tap (docs/67 §5)', () 
     askAndListen(h, 'v1')
     const micStopCount = h.mic.calls.filter(c => c.kind === 'stop').length
     h.app.handleDoubleTapExit()
-    expect(h.mic.calls[0]).toEqual({ kind: 'start', arg: 'v1' })
+    // docs/68 C-1: the mic opens at Start (before the ACK) so early words can be buffered.
+    expect(h.mic.calls[0]).toEqual({ kind: 'start', arg: 'pending-ack' })
     expect(h.mic.calls.filter(c => c.kind === 'stop').length).toBe(micStopCount + 1)
     expect(h.app.getState().flow.voice).toBeNull()
     expect(h.app.getState().nav.voice.phase).toBe('IDLE')

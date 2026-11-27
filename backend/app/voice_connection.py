@@ -404,6 +404,7 @@ class VoiceConnection:
             'stop_ms': ep.audio_ms,
             'uploaded': int(uploaded), 'transcript_chars': self.transcript_chars,
             'legacy_peak_speech_frames': log.legacy,
+            'late_frames': self.metrics.get('late_frames', 0),
         }
         return {name: stats[name] for name in CAPTURE_STAT_NAMES}
 

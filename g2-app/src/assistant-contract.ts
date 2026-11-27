@@ -85,6 +85,8 @@ export interface AssistantClarifyMessage {
   question: string
   heard: string | null
   candidates: AssistantCandidate[]
+  /** docs/70 amendment: the exact amount already stated with this clarification ("<digits>"), or null. */
+  amount_nano: string | null
   simulation: boolean
 }
 
@@ -100,6 +102,14 @@ export interface AssistantResetCommand {
 }
 
 export const STOP_REASONS = ['tap', 'silence', 'no_speech', 'max_duration', 'max_bytes'] as const
+
+/** Server `capture_stats.stats` names (mirrors CAPTURE_STAT_NAMES; docs/70 adds `late_frames`). */
+export const CAPTURE_STAT_NAMES = [
+  'frames', 'bytes', 'audio_ms', 'frame_bytes_min', 'frame_bytes_max', 'gap_ms_p50', 'gap_ms_max',
+  'rms_dbfs_p10', 'rms_dbfs_p50', 'rms_dbfs_p90', 'peak_dbfs_max', 'noise_floor_dbfs', 'speech_ms',
+  'first_speech_ms', 'last_speech_ms', 'stop_reason', 'stop_ms', 'uploaded', 'transcript_chars',
+  'legacy_peak_speech_frames', 'late_frames',
+] as const
 
 export const CLIENT_CAPTURE_STAT_NAMES = [
   'pre_ack_frames_buffered',

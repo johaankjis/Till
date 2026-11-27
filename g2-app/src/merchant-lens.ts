@@ -1169,9 +1169,8 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const hasText = cleanTranscript(text).length > 0
       // M8C (docs/67 §3.5/§3.7): the backend is the ONLY automatic stop; with the assistant
       // capability the lens states the configured silence instead of the M8 frontend value.
-      const stopHint = backendCapabilities(flow).assistant
-        ? [silenceLine(endpointSilenceMs(flow, nav.voiceEndpoint))]
-        : ['1.5s silence auto-stops']
+      // The client silence detector was removed (docs/68): every backend stops on its own endpoint.
+      const stopHint = [silenceLine(endpointSilenceMs(flow, nav.voiceEndpoint))]
       return {
         status: [
           b.normal('status', [

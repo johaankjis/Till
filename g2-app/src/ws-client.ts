@@ -322,6 +322,11 @@ export function parseAssistantClarify(record: Record<string, unknown>): Assistan
   if (record.heard !== null && !isPrintableAscii(record.heard, MAX_HEARD_CHARS)) {
     return null
   }
+  // docs/70: optional for older M8C backends; when present it must be exact positive nano digits.
+  const amountNano = record.amount_nano === undefined || record.amount_nano === null ? null : record.amount_nano
+  if (amountNano !== null && (typeof amountNano !== 'string' || !/^[1-9][0-9]{0,19}$/.test(amountNano))) {
+    return null
+  }
   const candidates: AssistantCandidate[] = []
   const seen = new Set<number>()
   for (const raw of record.candidates) {
@@ -337,6 +342,7 @@ export function parseAssistantClarify(record: Record<string, unknown>): Assistan
     reason: record.reason as ClarifyReason,
     question: record.question,
     heard: record.heard as string | null,
+    amount_nano: amountNano,
     candidates,
     simulation: record.simulation,
   }

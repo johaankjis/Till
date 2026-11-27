@@ -235,7 +235,9 @@ class VoiceSession:
                     candidates = self._roster_members(decision.candidates, customers)
                     frame = {"type": FRAME_CLARIFY, "voice_id": voice_id, "transcript": text,
                              "reason": decision.reason, "question": decision.question, "heard": decision.heard,
-                             "candidates": candidates, "simulation": self.simulation}
+                             "candidates": candidates,
+                             "amount_nano": None if decision.amount is None else str(decision.amount),
+                             "simulation": self.simulation}
             self._check_current(generation)
             assistant.context.touch()
         except VoiceError as exc:

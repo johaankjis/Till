@@ -19,7 +19,8 @@ FORMAT = {'encoding': 's16le', 'sample_rate': 16000, 'channels': 1, 'sample_widt
 KEY = 'sk-or-test-not-a-real-key-assistant-0123456789'
 RESULTS = ('voice_proposal', 'voice_navigate', 'assistant_answer', 'assistant_clarify', 'error')
 ANSWER_KEYS = {'type', 'voice_id', 'transcript', 'query', 'title', 'lines', 'items', 'simulation'}
-CLARIFY_KEYS = {'type', 'voice_id', 'transcript', 'reason', 'question', 'heard', 'candidates', 'simulation'}
+CLARIFY_KEYS = {'type', 'voice_id', 'transcript', 'reason', 'question', 'heard', 'candidates', 'amount_nano',
+                'simulation'}  # amount_nano: docs/70 contract amendment
 UNKNOWN = {'type': 'error', 'message': 'Unknown or discarded draft'}
 
 
@@ -166,6 +167,8 @@ def test_checklist_over_the_socket(offline):
     unknown, _ = c.run('charge Carol two grams', context={'customer_id': 1001, 'amount_nano': '3000000000'})
     assert set(unknown) == CLARIFY_KEYS and unknown['reason'] == 'UNKNOWN_CUSTOMER'
     assert unknown['heard'] == 'Carol' and unknown['candidates'] == []
+    # docs/70: the spoken amount travels with the clarification (never the old customer 1001).
+    assert unknown['amount_nano'] == '2000000000'
     name, _ = c.run('Alex')  # answers "who?" with the pending amount from the clarification
     assert (name['type'], name['customer']['username'], name['amount_nano']) == ('voice_proposal', 'alex', '2000000000')
 

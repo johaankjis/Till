@@ -156,6 +156,9 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
         onVoiceMetrics: msg => app!.handleVoiceMetrics(msg),
         onVoiceProposal: msg => app!.handleVoiceProposal(msg),
         onVoiceNavigate: msg => app!.handleVoiceNavigate(msg),
+        onAssistantAnswer: msg => app!.handleAssistantAnswer(msg),
+        onAssistantClarify: msg => app!.handleAssistantClarify(msg),
+        onCaptureStats: msg => app!.handleCaptureStats(msg),
         onConfirmDraft: draft => app!.handleConfirmDraft(draft),
         onServerError: error => app!.handleServerError(error),
         onDisconnected: reason => app!.handleDisconnected(reason),
@@ -244,14 +247,16 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
     expect(state().flow.openOrders).toHaveLength(0)
     expect(state().flow.recentTerminalOrders.filter(o => o.status === 'paid')).toHaveLength(1)
 
-    // 3) M8B: navigation phrases are matched by the real backend (no model) and only change the
-    //    screen; a navigation-like command that names a forbidden action is refused, never navigated.
+    // 3) M8B/M8C: navigation phrases are matched by the real backend (no model) and only change the
+    //    screen; Ask Till (from Home) is the only voice entry, so each run starts from Home.
     expect(state().flow.snapshot?.capabilities).toContain('voice_navigate')
+    expect(state().flow.snapshot?.capabilities).toContain('assistant')
     for (const [said, target, ack] of [
       ["show today's sales", 'DAILY_SUMMARY', 'SIM VOICE -> TODAY'],
       ['show pending payments', 'ACTIVE_ORDER_QUEUE', 'SIM VOICE -> PENDING'],
       ['go home', 'HOME_DASHBOARD', 'SIM VOICE -> HOME'],
     ] as const) {
+      if (screen() !== 'HOME_DASHBOARD') open(h, 'home')
       expect(app.startSimulatedVoice(said).started, said).toBe(true)
       await until(() => state().flow.voice?.phase === 'listening', `listening ACK for ${said}`)
       click(h)
@@ -259,14 +264,34 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
       expect(state().lensView.regions.footer).toContain(ack)
       expect(state().nav.selection).toEqual(hubBefore)
     }
-    expect(app.startSimulatedVoice('cancel pending payments').started).toBe(true)
-    await until(() => state().flow.voice?.phase === 'listening', 'listening ACK for cancel')
-    click(h)
-    await until(
-      () => state().nav.voice.phase === 'REFUSED' || state().nav.voice.phase === 'ERROR',
-      'refusal for cancel pending payments',
-    )
+    async function ask(said: string): Promise<void> {
+      if (screen() !== 'HOME_DASHBOARD' && screen() !== 'VOICE_CHARGE') open(h, 'home')
+      expect(app!.startSimulatedVoice(said).started, said).toBe(true)
+      await until(() => state().flow.voice?.phase === 'listening', `listening ACK for ${said}`)
+      click(h)
+      await until(() => state().flow.voice === null && state().nav.voice.phase !== 'ACTIVE', `result for ${said}`)
+    }
+    await ask('cancel pending payments')
+    expect(['REFUSED', 'ERROR']).toContain(state().nav.voice.phase)
     expect(screen()).toBe('VOICE_CHARGE')
+
+    // 4) M8C Ask Till over the real backend (offline grammar, read-only ledger answers).
+    await ask('How much did I make today?')
+    expect(state().nav.voice.phase).toBe('ANSWER')
+    const today = state().nav.voice.answer!
+    expect(today.query).toBe('TODAY_SALES')
+    expect(today.lines.join(' ')).toContain('12 GRAM') // the one PAID 12 GRAM order above, from the ledger
+    await ask('Has Alex paid?')
+    expect(state().nav.voice.answer?.query).toBe('CUSTOMER_STATUS')
+    const alex = state().nav.voice.answer!
+    expect(alex.title).toMatch(/alex/i)
+    expect(alex.lines.join(' ')).toContain('12 GRAM PAID') // the ledger's status, not model text
+    await ask('charge Carol two grams')
+    expect(state().nav.voice.phase).toBe('CLARIFY')
+    expect(state().nav.voice.clarify?.reason).toBe('UNKNOWN_CUSTOMER')
+    expect(state().nav.voice.clarify?.amountNano).toBe('2000000000')
+    expect(state().nav.voice.proposal).toBeNull() // never a proposal carrying an old customer
+    expect(state().flow.lastCaptureStats?.stats).toHaveProperty('stop_reason')
     await delay(100)
     expect(financial().length).toBe(before)
     expect(sent.some(c => c.type === 'cancel')).toBe(false)

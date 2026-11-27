@@ -9,7 +9,7 @@ CAPABILITY = "assistant"
 
 #: Server frames added by M8C (assistant runs only; ``listen_start`` with ``assistant: true``).
 FRAME_ANSWER = "assistant_answer"
-FRAME_CLARIFY = "assistant_clarify"
+FRAME_CLARIFY = "assistant_clarify"  # docs/70: carries amount_nano ("<digits>" or null)
 FRAME_CAPTURE_STATS = "capture_stats"
 #: Client command that clears the server-side assistant context.
 COMMAND_RESET = "assistant_reset"
@@ -49,7 +49,7 @@ CAPTURE_STAT_NAMES = (
     "frames", "bytes", "audio_ms", "frame_bytes_min", "frame_bytes_max", "gap_ms_p50", "gap_ms_max",
     "rms_dbfs_p10", "rms_dbfs_p50", "rms_dbfs_p90", "peak_dbfs_max", "noise_floor_dbfs", "speech_ms",
     "first_speech_ms", "last_speech_ms", "stop_reason", "stop_ms", "uploaded", "transcript_chars",
-    "legacy_peak_speech_frames",
+    "legacy_peak_speech_frames", "late_frames",
 )
 #: Client-side capture counters shown on the companion (never sent to the server).
 CLIENT_CAPTURE_STAT_NAMES = (

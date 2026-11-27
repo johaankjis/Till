@@ -126,7 +126,8 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     expect(lines(h)).toEqual({
       status: '* LISTENING | 30s MAX',
       primary: ['Speak customer and amount', 'Example: Johaan 0.3 grams'],
-      footer: ['1/2 > [Stop Listening]', '1.5s silence auto-stops'],
+      // M8C (docs/68, docs/70): no client silence detector; the backend endpoint is stated.
+      footer: ['1/2 > [Stop Listening]', 'Stops after 0.7s quiet'],
     })
     expect(h.app.getState().lensView.screen).toBe('LISTENING')
     expect(h.app.getState().lensView.cadenceHint).toBe('transcript')

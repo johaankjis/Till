@@ -17,6 +17,8 @@ Safety (docs/67 §3.4, binding):
 """
 from __future__ import annotations
 
+import dataclasses
+
 import re
 import time
 from dataclasses import dataclass, field
@@ -323,6 +325,8 @@ class Decision:
     question: str | None = None
     heard: str | None = None
     candidates: tuple = ()
+    #: docs/67 §3.2 (amended, docs/70): the exact amount already stated for a clarification, or None.
+    amount: int | None = None
 
     def __post_init__(self):
         if self.kind == "clarify":
@@ -362,7 +366,8 @@ def clarify(reason: str, *, heard: str | None = None, candidates=(), amount: int
     else:
         question = "Sorry, I did not catch that. Say again"
     return Decision("clarify", reason=reason, question=question, heard=sanitize_heard(heard),
-                    candidates=tuple(dict(c) for c in candidates[:MAX_CANDIDATES]))
+                    candidates=tuple(dict(c) for c in candidates[:MAX_CANDIDATES]),
+                    amount=amount if reason in ("MISSING_CUSTOMER", "UNKNOWN_CUSTOMER", "AMBIGUOUS_CUSTOMER") else None)
 
 
 def _proposal(customer: dict | None, amount: int | None, candidates=(), message: str | None = None) -> Decision:
@@ -456,6 +461,8 @@ def decide(output: dict, transcript: str, customers: list[dict], context: Assist
                 context.pending_amount = decimal_to_nano(output["amount_decimal"])
             except VoiceError:
                 context.pending_amount = None
+            if context.pending_amount is not None and decision.kind == "clarify":
+                decision = dataclasses.replace(decision, amount=context.pending_amount)
         context.pending_customer = None
         return decision
     # unclear: a bare name answers a pending "Who should pay 3 GRAM?" clarification
