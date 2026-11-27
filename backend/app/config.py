@@ -31,6 +31,7 @@ ALLOWED_ORIGINS         comma-separated browser origins for CORS/WebSocket
 TILL_RECEIVER_ADDRESS   test-only friendly receiver address (testnet-demo)
 TILL_RECEIVER_OWNED     ``true``/``false``: operator acknowledges owning the receiver
 TILL_POLL_INTERVAL      watcher polling interval in seconds (decimal)
+TILL_TELEGRAM_BOT_USERNAME  optional public bot username for merchant onboarding links (M9)
 ======================  ===========================================================
 
 Blank values are treated as unset.
@@ -90,6 +91,7 @@ ENV_KEYS = (
     "TILL_RECEIVER_ADDRESS",
     "TILL_RECEIVER_OWNED",
     "TILL_POLL_INTERVAL",
+    "TILL_TELEGRAM_BOT_USERNAME",
 )
 
 _TEST_ONLY_TAGS = (0x91, 0xD1)
@@ -272,6 +274,9 @@ class AppConfig:
     receiver_address: str | None = None
     receiver_owned: bool = False
     poll_interval: float = DEFAULT_POLL_INTERVAL
+    #: M9 (docs/72 §6): public bot username for ``https://t.me/<bot>?start=m_<slug>``; ``None`` shows
+    #: only the payload. Not a credential.
+    telegram_bot_username: str | None = None
     _canonical_receiver: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -287,6 +292,13 @@ class AppConfig:
         setter(self, "_canonical_receiver",
                _validate_receiver(self.receiver_address, self.receiver_owned, mode))
         setter(self, "poll_interval", _validate_poll(self.poll_interval, mode))
+        if self.telegram_bot_username is not None:
+            from .merchants import BOT_USERNAME_RE
+            name = self.telegram_bot_username
+            if not isinstance(name, str) or not BOT_USERNAME_RE.fullmatch(name.lstrip("@")):
+                raise _fail("Telegram bot username must be 4-32 letters, digits or underscores "
+                            "(TILL_TELEGRAM_BOT_USERNAME)")
+            setter(self, "telegram_bot_username", name.lstrip("@"))
 
     # -- derived views ----------------------------------------------------
 
@@ -359,4 +371,6 @@ class AppConfig:
             if not _POLL.fullmatch(poll):
                 raise _fail("Polling interval must be a plain decimal number of seconds (TILL_POLL_INTERVAL)")
             kwargs["poll_interval"] = float(poll)
+        if (bot := get("TILL_TELEGRAM_BOT_USERNAME")) is not None:
+            kwargs["telegram_bot_username"] = bot
         return cls(**kwargs)

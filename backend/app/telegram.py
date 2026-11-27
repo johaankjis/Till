@@ -14,10 +14,11 @@ Contract: docs/15-milestone-2-contracts.md (adapter contract) and docs/08-api-re
 * Engine serialization provides ``telegram_chat_id`` at order creation for
   the first send as well as later edits. ``chat_id`` is accepted only as a
   compatibility fallback for standalone adapter test doubles.
-* ``handle_update`` performs the idempotent ``/start s_<seller_id>`` membership
-  upsert from the update's numeric IDs only, and only when the payload seller
-  id matches the adapter's ``seller_id`` (single-seller MVP; a foreign sticker
-  grants no membership). Plain ``/start`` and ``/help`` instruction replies
+* ``handle_update`` performs the idempotent membership upsert from the update's
+  numeric IDs only. M9 (docs/72 §6): the payload ``m_<slug>`` resolves to an
+  ACTIVE merchant through the engine (12 random characters; not enumerable);
+  the legacy ``s_1`` keeps working for seller 1 only; any other ``s_<n>`` and
+  any unknown or suspended slug is ignored and grants no membership. Plain ``/start`` and ``/help`` instruction replies
   (docs/08) are composition-level concerns and are intentionally not sent
   here. The manager validates the webhook secret before calling.
 * :class:`TelegramHTTPTransport` is for future authorized use only. The token
@@ -54,7 +55,6 @@ import urllib.request
 from app import payments
 from app.contracts import DomainError
 
-_START = re.compile(r"s_([0-9]{1,10})")
 _CANONICAL_TS = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z")
 _SAFE_TEXT = re.compile(r"https?://\S+")
 ACTIVE_STATUSES = ("pending", "underpaid")
@@ -351,11 +351,13 @@ class BotAdapter:
         return text, markup
 
     async def handle_update(self, engine, update: dict, seller_id: int = 1) -> dict:
-        """Idempotently upsert customer membership for ``/start s_<seller_id>``.
+        """Idempotently upsert customer membership for ``/start m_<slug>`` (or legacy ``s_1``).
 
-        Only verified Telegram numeric IDs are used. The payload seller id must
-        equal the adapter's ``seller_id``; anything else is ignored. Returns a
-        small result dict (compatible extension, reported).
+        Only verified Telegram numeric IDs are used. ``m_<slug>`` must resolve to an active
+        merchant (``engine.merchant_by_slug``); ``s_1`` is accepted for seller 1 only, and only
+        while seller 1 is active when the engine can tell; every other payload is ignored.
+        ``seller_id`` is kept for call compatibility and no longer selects the merchant: the
+        payload does. Returns a small result dict (compatible extension, reported).
         """
         result = {"action": "ignored", "seller_id": None,
                   "telegram_id": None, "chat_id": None, "username": None}
@@ -375,9 +377,25 @@ class BotAdapter:
         chat_id = chat.get("id")
         if not _numeric_id(telegram_id) or not _numeric_id(chat_id):
             return result
-        match = _START.fullmatch(text[len("/start"):].strip())
-        if match is None or int(match.group(1)) != seller_id:
+        from app.merchants import parse_onboarding_payload
+        parsed = parse_onboarding_payload(text[len("/start"):].strip())
+        if parsed is None:
             return result
+        kind, value = parsed
+        if kind == "legacy":
+            target = 1
+            is_active = getattr(engine, "merchant_is_active", None)
+            try:
+                if callable(is_active) and not is_active(target):
+                    return result
+            except DomainError:
+                return result
+        else:
+            resolve = getattr(engine, "merchant_by_slug", None)
+            target = resolve(value) if callable(resolve) else None
+            if target is None:
+                return result
+        seller_id = target
         username = sender.get("username")
         if isinstance(username, str):
             username = username.lstrip("@").lower() or None

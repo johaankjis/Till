@@ -123,7 +123,7 @@ class TestSnapshotRoster:
             assert [c["username"] for c in initial["customers"]] == \
                 ["alex", "bob", "maria_coffee_roasters", VIP]
             assert initial["capabilities"] == ["prepare_params", "customers", "list_orders", "get_order",
-                                             "voice_proposal", "voice_navigate", "assistant"]
+                                             "voice_proposal", "voice_navigate", "assistant", "merchants"]  # M9
             for customer in initial["customers"]:
                 assert set(customer) == {"customer_id", "username"}
             text = json.dumps(initial["customers"])
@@ -688,7 +688,7 @@ def run_cli(*args):
 class TestFixturesCommand:
     def test_operator_cli_command_list_is_unchanged(self):
         cli = (BACKEND / "app" / "cli.py").read_text()
-        assert 'choices=["provision", "pair", "revoke", "migrate"]' in cli
+        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"]' in cli
 
     def test_registers_demo_customers_idempotently(self, tmp_path):
         database = tmp_path / "mock.db"

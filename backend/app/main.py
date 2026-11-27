@@ -3,6 +3,7 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
+from collections import deque
 import json
 import logging
 import os
@@ -14,6 +15,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from . import merchant_contracts as mc
+from . import merchants
 from .auth import Auth, PairingRateLimit
 from .contracts import DomainError
 from .orders import CODE_RE, HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, OrderEngine
@@ -42,8 +45,10 @@ DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 #: ``endpoint_ms``.
 #: M8C (docs/67 §3.1): ``assistant`` -- ``listen_start`` may opt in with ``assistant: true`` (Ask Till);
 #: the snapshot ``voice`` object adds ``endpoint`` (the backend endpointer's configuration).
+#: M9 (docs/72 §5): ``merchants`` -- the snapshot carries ``merchant`` (MerchantSummary) and the
+#: session belongs to one of several merchants.
 CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal", "voice_navigate",
-                "assistant")
+                "assistant", mc.CAPABILITY)
 #: Snapshot ``voice.stack`` values. ``offline`` whenever live voice is not configured.
 VOICE_STACKS = ("direct", "or-nova3", "or-parakeet", "or-gemini-audio")
 DEFAULT_AMOUNT_NANO = "500000000"
@@ -95,6 +100,18 @@ def public_order(engine, code, *, simulation=True):
     return result
 
 
+class MerchantWatch:
+    """One merchant's watcher and its derived health (M9: health is per merchant)."""
+
+    def __init__(self, watcher):
+        self.watcher = watcher
+        self.last_poll_ok = None  # None until the first poll completes
+        self.last_poll_status = None  # watcher summary status of the last completed poll
+        self.last_success_at = None
+        self.last_poll_error = None
+        self.reported_error = None
+
+
 class Runtime:
     """Runtime composition with supervised, single-flight external work (docs/32).
 
@@ -118,13 +135,13 @@ class Runtime:
                 require_mock_seller(self.engine)
             check_database_alignment(config, self.engine)
             self.auth = Auth(self.engine)
+            # M9 (docs/72 §7): one persisted mock history per receiving account; seller 1's file
+            # format is unchanged (it loads as that account's history).
             self.chain = (PersistentMockChain(str(database) + ".mock-chain.json", self.engine.get_seller(1)["wallet_address"])
                           if config.simulation else chain_client)
-            # M6D-R2 (docs/42 §3): a live watcher always verifies the account head; the mock
-            # chain offers it too, so both modes compare listing and account heads.
-            self.watcher = Watcher(self.engine, self.chain, clock=self.engine.now,
-                                   max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic,
-                                   verify_account_head=True if not config.simulation else None)
+            self._watcher_class = Watcher
+            self.watches = {}  # seller_id -> MerchantWatch (one Watcher per active merchant)
+            self._sync_watchers()
             self.transport = (PersistentMockTelegram(str(database) + ".mock-telegram.json")
                               if config.simulation else telegram_transport)
             self.bot = BotAdapter(self.transport, public_base_url)
@@ -140,10 +157,7 @@ class Runtime:
         self.verified_live_voice = False
         self.voice_stack = "offline"
         self.voice_endpoint_ms = 1500
-        self._last_poll_ok = None  # None until the first poll completes
-        self._last_poll_status = None  # watcher summary status of the last completed poll
-        self._last_success_at = None
-        self.last_poll_error = None
+        self._last_cycle_any_ok = False
         self.fault = None  # latched: storage/integrity/unknown runtime failure
         self.last_iteration_error = None
         self.last_notification_error = None
@@ -153,8 +167,71 @@ class Runtime:
         self.shutdown_incomplete = False
         self._poll_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="till-watcher")
         self._poll_future = None
-        self._reported_error = None
         self.notifier = SingleFlight(self._sync_notifications, on_error=self._record_notification_error)
+
+    # -- merchants and their watchers (M9, docs/72 §7) -------------------------
+
+    def _new_watcher(self, seller_id):
+        # M6D-R2 (docs/42 §3): a live watcher always verifies the account head; the mock
+        # chain offers it too, so both modes compare listing and account heads.
+        return self._watcher_class(self.engine, self.chain, seller_id=seller_id, clock=self.engine.now,
+                                   max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic,
+                                   verify_account_head=True if not self.config.simulation else None)
+
+    def _sync_watchers(self):
+        """One watcher per ACTIVE merchant; a suspended merchant is no longer polled (its sessions are
+        refused anyway). Its checkpoint and boundary are untouched."""
+        active = self.engine.active_merchant_ids()
+        for sid in active:
+            if sid not in self.watches:
+                if self.config.simulation:
+                    self.chain.add_account(self.engine.get_seller(sid)["wallet_address"])
+                elif sid != 1:
+                    continue  # testnet-demo stays single-seller (the audited boundary is single-seller)
+                watcher = self._new_watcher(sid)
+                if getattr(self, "stopping", False):
+                    watcher.request_stop()
+                self.watches[sid] = MerchantWatch(watcher)
+        for sid in [sid for sid in self.watches if sid not in active]:
+            if self.watches[sid].watcher is not getattr(self, "_polling_watcher", None):
+                del self.watches[sid]
+
+    @property
+    def primary_seller(self):
+        """Seller 1 (the pre-M9 single merchant) when watched, else the lowest watched id."""
+        if 1 in self.watches or not self.watches:
+            return 1
+        return min(self.watches)
+
+    def _primary_watch(self):
+        return self.watches.get(self.primary_seller)
+
+    def _ordered_watches(self):
+        primary = self.primary_seller
+        return sorted(self.watches.items(), key=lambda item: (item[0] != primary, item[0]))
+
+    # Single-merchant compatibility views: the primary merchant's watcher and health.
+    @property
+    def watcher(self):
+        watch = self._primary_watch()
+        return None if watch is None else watch.watcher
+
+    def _primary_attr(name):  # noqa: N805 - class-body helper
+        def getter(self):
+            watch = self._primary_watch()
+            return None if watch is None else getattr(watch, name)
+
+        def setter(self, value):
+            watch = self._primary_watch()
+            if watch is not None:
+                setattr(watch, name, value)
+        return property(getter, setter)
+
+    _last_poll_ok = _primary_attr("last_poll_ok")
+    _last_poll_status = _primary_attr("last_poll_status")
+    _last_success_at = _primary_attr("last_success_at")
+    last_poll_error = _primary_attr("last_poll_error")
+    del _primary_attr
 
     # -- derived health -----------------------------------------------------
 
@@ -162,75 +239,98 @@ class Runtime:
     def poll_error(self):
         return self._last_poll_ok is False
 
-    @property
-    def watcher_status(self):
+    def watcher_status_for(self, seller):
+        """This merchant's health. A storage/integrity ``fault`` latches globally (fail-safe)."""
         if self.fault is not None or self.stopping:
             return "error"
         if self.supervisor is not None and self.supervisor.done():
             return "error"  # supervisor died: never keep reporting the last value
-        if self._last_poll_ok is None:
+        watch = self.watches.get(seller)
+        if watch is None or watch.last_poll_ok is None:
             return "catching_up"
-        if not self._last_poll_ok:
+        if not watch.last_poll_ok:
             return "error"  # known failed/invalid poll: no grace period
-        if self.monotonic() - self._last_success_at > self.policy.stale_after:
+        if self.monotonic() - watch.last_success_at > self.policy.stale_after:
             return "error"  # no verified success recently enough
         return "healthy"
 
     @property
-    def watcher_detail_status(self):
+    def watcher_status(self):
+        return self.watcher_status_for(self.primary_seller)
+
+    def watcher_detail_status_for(self, seller):
         """Operator-facing status (readiness): ``watcher_status`` plus the transient
         ``provider_lagging`` (docs/42 §3). The WebSocket snapshot keeps the three wire
         statuses, so a lagging provider appears there as ``error`` (non-healthy)."""
-        status = self.watcher_status
-        if status == "error" and self.fault is None and not self.stopping and self._last_poll_ok is False \
-                and self._last_poll_status == "provider_lagging" \
+        status = self.watcher_status_for(seller)
+        watch = self.watches.get(seller)
+        if status == "error" and watch is not None and self.fault is None and not self.stopping \
+                and watch.last_poll_ok is False and watch.last_poll_status == "provider_lagging" \
                 and not (self.supervisor is not None and self.supervisor.done()):
             return "provider_lagging"
         return status
 
-    def watcher_diagnostics(self):
-        """Sanitized operator diagnostics; never includes credentials or customers."""
-        error = self.fault or self.last_poll_error
+    @property
+    def watcher_detail_status(self):
+        return self.watcher_detail_status_for(self.primary_seller)
+
+    def watcher_diagnostics(self, seller=None):
+        """Sanitized operator diagnostics for one merchant (default: the primary); never includes
+        credentials or customers."""
+        seller = self.primary_seller if seller is None else seller
+        watch = self.watches.get(seller)
+        poll_error = None if watch is None else watch.last_poll_error
+        poll_status = None if watch is None else watch.last_poll_status
+        error = self.fault or poll_error
         blocked = None
         action = None
         if self.fault is not None:
             blocked, action = "runtime_fault", "Charges blocked; inspect server logs and restart after storage is verified."
-        elif self.last_poll_error is not None:
-            if self._last_poll_status == "provider_lagging":
+        elif poll_error is not None:
+            if poll_status == "provider_lagging":
                 blocked = "provider_lagging"
                 action = ("Charges blocked; checkpoint preserved. The testnet provider's transaction listing is "
                           "behind the verified account head; retrying from the same checkpoint. Nothing is "
                           "skipped or reset.")
-            elif self.last_poll_error.startswith(("unexpected watcher failure", "engine rejected", "runtime iteration")):
+            elif poll_error.startswith(("unexpected watcher failure", "engine rejected", "runtime iteration")):
                 blocked = "watcher_internal"
                 action = "Charges blocked; checkpoint preserved. Inspect server logs; retrying with bounded backoff."
-            elif "unsupported transaction" in self.last_poll_error:
+            elif "unsupported transaction" in poll_error:
                 blocked = "unsupported_record"
                 action = ("Charges blocked; checkpoint preserved; blocked evidence retained in the audit "
                           "journal. Till retries from the same checkpoint; a record that stays unsupported "
                           "needs operator review and, if ever eligible, a separately approved profile "
                           "release (no skip or reset exists).")
-            elif "history evidence limit" in self.last_poll_error:
+            elif "history evidence limit" in poll_error:
                 blocked = "history_unverified"
                 action = ("Charges blocked; checkpoint preserved. Captured history exceeds the audit "
                           "evidence bounds; investigate. Evidence is never truncated or split.")
-            elif any(word in self.last_poll_error for word in ("gap", "checkpoint", "continuity", "link mismatch",
-                                                               "duplicate", "account", "malformed", "page bound")):
+            elif any(word in poll_error for word in ("gap", "checkpoint", "continuity", "link mismatch",
+                                                     "duplicate", "account", "malformed", "page bound")):
                 blocked = "history_unverified"
                 action = "Charges blocked; checkpoint preserved. Retrying; never reset the database or checkpoint."
             else:
                 blocked = "provider_unavailable"
                 action = "Charges blocked; checkpoint preserved. Retrying with bounded backoff."
-        return {"status": self.watcher_status, "detail_status": self.watcher_detail_status,
-                "reason_code": None if self.fault is not None else self.watcher.last_reason,
+        return {"status": self.watcher_status_for(seller), "detail_status": self.watcher_detail_status_for(seller),
+                "reason_code": None if (self.fault is not None or watch is None) else watch.watcher.last_reason,
                 "blocked": blocked, "error": error,
                 "consecutive_failures": self.policy.failures, "next_poll_seconds": self.next_delay,
                 "stale_after_seconds": self.policy.stale_after, "checkpoint_preserved": True,
                 "action": action}
 
+    def merchant_profile(self, seller):
+        return merchants.profile_dict(self.engine.merchant(seller), self.config.telegram_bot_username)
+
+    def merchant_summary(self, seller):
+        return merchants.summary_dict(self.merchant_profile(seller))
+
     def snapshot(self, seller=1):
         data = self.engine.snapshot(seller)
-        data["watcher"] = {"status": self.watcher_status, "last_checked_at": self.watcher.last_checked_at}
+        watch = self.watches.get(seller)
+        data["watcher"] = {"status": self.watcher_status_for(seller),
+                           "last_checked_at": None if watch is None else watch.watcher.last_checked_at}
+        data["merchant"] = self.merchant_summary(seller)
         data["simulation"] = self.config.simulation
         data["mode"] = self.config.mode
         from .endpointer import endpoint_config
@@ -276,13 +376,21 @@ class Runtime:
     # -- notifications ------------------------------------------------------
 
     async def _sync_notifications(self):
+        """Deliver every merchant's pending requests (M9, docs/72 §7). A failure marks only that
+        merchant's orders; the first failure is re-raised after every merchant was attempted."""
         started = asyncio.get_running_loop().time()
         try:
-            await self.bot.sync_pending(self.engine)
-        except Exception:
-            for order in self.engine.pending_notifications(1):
-                self.engine.fail_notification(order["code"], "Payment request synchronization failed; retrying")
-            raise
+            first = None
+            for merchant in self.engine.merchants():
+                sid = merchant["id"]
+                try:
+                    await self.bot.sync_pending(self.engine, sid)
+                except Exception as exc:
+                    for order in self.engine.pending_notifications(sid):
+                        self.engine.fail_notification(order["code"], "Payment request synchronization failed; retrying")
+                    first = first or exc
+            if first is not None:
+                raise first
         finally:
             if asyncio.get_running_loop().time() - started >= NOTIFY_WAIT and not self.stopping:
                 # Waiters gave up before delivery finished: publish its outcome.
@@ -301,35 +409,53 @@ class Runtime:
     # -- polling ------------------------------------------------------------
 
     async def poll(self):
-        """Run one serialized chain poll in the dedicated watcher thread."""
+        """Poll every active merchant once, serialized in the dedicated watcher thread.
+
+        Returns True only when every merchant's poll was healthy. Health is recorded per merchant;
+        a non-transient (storage/integrity) failure of any merchant latches the global fault."""
         async with self.poll_lock:
             if self.stopping:
                 return False
-            future = self._poll_executor.submit(self.watcher.poll_once)
-            self._poll_future = future
-            # Shield: cancelling this await never pretends the thread stopped.
-            summary = await asyncio.shield(asyncio.wrap_future(future))
-            ok = isinstance(summary, dict) and summary.get("status") == "healthy"
-            self._last_poll_ok = ok
-            self._last_poll_status = summary.get("status") if isinstance(summary, dict) else None
-            if ok:
-                self._last_success_at = self.monotonic()
-                self.last_poll_error = None
-            else:
-                self.last_poll_error = self.watcher.last_error or "watcher poll failed"
-                failure = self.watcher.last_failure
-                if failure is not None and not is_transient(failure):
-                    self._latch(failure)
-            self._report()
-            return ok
+            self._sync_watchers()
+            oks = []
+            for sid, watch in self._ordered_watches():
+                if self.stopping:
+                    oks.append(False)
+                    break
+                self._polling_watcher = watch.watcher
+                try:
+                    future = self._poll_executor.submit(watch.watcher.poll_once)
+                    self._poll_future = future
+                    # Shield: cancelling this await never pretends the thread stopped.
+                    summary = await asyncio.shield(asyncio.wrap_future(future))
+                finally:
+                    self._polling_watcher = None
+                ok = isinstance(summary, dict) and summary.get("status") == "healthy"
+                watch.last_poll_ok = ok
+                watch.last_poll_status = summary.get("status") if isinstance(summary, dict) else None
+                if ok:
+                    watch.last_success_at = self.monotonic()
+                    watch.last_poll_error = None
+                else:
+                    watch.last_poll_error = watch.watcher.last_error or "watcher poll failed"
+                    failure = watch.watcher.last_failure
+                    if failure is not None and not is_transient(failure):
+                        self._latch(failure)
+                self._report(sid)
+                oks.append(ok)
+            self._last_cycle_any_ok = any(oks)
+            return bool(oks) and all(oks)
 
     async def cycle(self):
-        """Poll, expire, deliver notifications (bounded wait) and broadcast."""
+        """Poll, expire, deliver notifications (bounded wait) and broadcast.
+
+        The returned value drives the shared backoff: with several merchants it is True while ANY
+        merchant polled healthily, so one failing merchant never slows (or stales) the others."""
         ok = await self.poll()
         self.engine.expire_orders()
         await self.notify()
         await self.broadcast()
-        return ok
+        return ok if len(self.watches) <= 1 else self._last_cycle_any_ok
 
     def _latch(self, exc):
         if self.fault is None:
@@ -339,21 +465,27 @@ class Runtime:
     def record_iteration_error(self, exc):
         self.last_iteration_error = type(exc).__name__
         if is_transient(exc):
-            self._last_poll_ok = False
-            self.last_poll_error = self.last_poll_error or f"runtime iteration failed: {type(exc).__name__}"
-            self._report()
+            for sid, watch in self.watches.items():
+                watch.last_poll_ok = False
+                watch.last_poll_error = watch.last_poll_error or f"runtime iteration failed: {type(exc).__name__}"
+                self._report(sid)
         else:
             self._latch(exc)
 
-    def _report(self):
-        current = self.last_poll_error
-        if current != self._reported_error:
-            self._reported_error = current
+    def _report(self, seller=None):
+        seller = self.primary_seller if seller is None else seller
+        watch = self.watches.get(seller)
+        if watch is None:
+            return
+        current = watch.last_poll_error
+        if current != watch.reported_error:
+            watch.reported_error = current
             if current is None:
-                logger.info("Till watcher recovered from the preserved checkpoint")
+                logger.info("Till watcher of merchant %s recovered from the preserved checkpoint", seller)
             else:
-                diag = self.watcher_diagnostics()
-                logger.warning("Till watcher blocked (%s): %s; %s", diag["blocked"], current, diag["action"])
+                diag = self.watcher_diagnostics(seller)
+                logger.warning("Till watcher of merchant %s blocked (%s): %s; %s", seller, diag["blocked"], current,
+                               diag["action"])
 
     async def supervise(self):
         """Supervised background loop: errors are observed, cancellation propagates."""
@@ -373,7 +505,8 @@ class Runtime:
     async def shutdown(self):
         """Stop background work, join the poll thread, then (only then) close storage."""
         self.stopping = True
-        self.watcher.request_stop()
+        for watch in list(self.watches.values()):
+            watch.watcher.request_stop()
         task = self.supervisor
         if task is not None and not task.done():
             task.cancel()
@@ -492,17 +625,133 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             raise HTTPException(400, "Expected JSON object")
         return data
 
-    def seller_for(request):
+    def bearer(request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        return token if scheme.lower() == "bearer" else None
+
+    def seller_for(request):
+        """The merchant of a valid glasses session (deny by default; never a merchant key)."""
+        token = bearer(request)
         try:
-            if scheme.lower() != "bearer":
+            if token is None:
                 raise DomainError("Session invalid or expired")
-            seller = request.app.state.runtime.auth.authenticate(token)
-            if seller != 1:
-                raise DomainError("Session invalid for this demo")
-            return seller
+            return request.app.state.runtime.auth.authenticate(token)
         except DomainError as exc:
             raise HTTPException(401, str(exc))
+
+    def coded(error):
+        """``{"detail": {"code", "message"}}`` (docs/72 §5)."""
+        return HTTPException(error.status, error.detail())
+
+    def merchant_for(request):
+        """The merchant of a valid console key (deny by default; never a glasses session)."""
+        try:
+            return request.app.state.runtime.auth.authenticate_merchant(bearer(request))
+        except merchants.MerchantError as exc:
+            raise coded(exc)
+
+    async def merchant_body(request, allowed):
+        """JSON object for a merchant route; unknown fields (including any ``seller_id``,
+        ``merchant_id`` or ``customer_id``) are refused with ``unsupported_field``."""
+        try:
+            data = await body(request)
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, {"code": "unsupported_field", "message": str(exc.detail)})
+        if any(key not in allowed for key in data):
+            raise coded(merchants.MerchantError("unsupported_field", merchants.MSG_UNSUPPORTED))
+        return data
+
+    register_attempts = deque()
+
+    def register_allowed():
+        now = time.monotonic()
+        while register_attempts and register_attempts[0] <= now - mc.REGISTER_WINDOW_S:
+            register_attempts.popleft()
+        if len(register_attempts) >= mc.REGISTER_LIMIT:
+            return False
+        register_attempts.append(now)
+        return True
+
+    async def close_sessions(rt, predicate):
+        """Close live sockets whose session was just revoked (they would close on their next message)."""
+        for socket, channel in list(rt.clients.items()):
+            if predicate(channel):
+                rt.clients.pop(socket, None)
+                with suppress(Exception):
+                    await socket.close(code=CLOSE_AUTH)
+
+    # -- M9 merchant console (docs/72 §5) -------------------------------------
+
+    @app.post(mc.ROUTE_REGISTER, status_code=201)
+    async def register_merchant(request: Request):
+        if not config.simulation:
+            raise HTTPException(404, "Not available in testnet-demo")
+        if not register_allowed():
+            raise coded(merchants.MerchantError("rate_limited", merchants.MSG_RATE_LIMITED, 429))
+        data = await merchant_body(request, ("display_name", "wallet_address", "timezone"))
+        rt = app.state.runtime
+        key = merchants.new_key()
+        try:
+            merchant = rt.engine.register_merchant(data.get("display_name"), data.get("wallet_address"),
+                                                   data.get("timezone"), key_hash=merchants.key_hash(key))
+        except merchants.MerchantError as exc:
+            raise coded(exc)
+        profile = merchants.profile_dict(merchant, config.telegram_bot_username)
+        with suppress(Exception):
+            await rt.cycle()  # first poll of the new merchant's (mock) watcher; failures are recorded
+        return {"merchant": profile, "merchant_key": key}
+
+    @app.get(mc.ROUTE_ME)
+    async def merchant_me(request: Request):
+        return {"merchant": app.state.runtime.merchant_profile(merchant_for(request))}
+
+    @app.post(mc.ROUTE_PROFILE)
+    async def merchant_profile(request: Request):
+        seller = merchant_for(request)
+        data = await merchant_body(request, ("display_name", "timezone", "wallet_address"))
+        if "wallet_address" in data:
+            raise coded(merchants.MerchantError("wallet_immutable", merchants.MSG_WALLET_IMMUTABLE))
+        rt = app.state.runtime
+        try:
+            name = merchants.validate_display_name(data["display_name"]) if "display_name" in data else None
+            zone = merchants.validate_timezone(data["timezone"]) if "timezone" in data else None
+            rt.engine.update_merchant(seller, display_name=name, timezone_name=zone)
+        except merchants.MerchantError as exc:
+            raise coded(exc)
+        await rt.broadcast()  # paired glasses see the new name or business day
+        return {"merchant": rt.merchant_profile(seller)}
+
+    @app.post(mc.ROUTE_PAIRING_CODE)
+    async def merchant_pairing_code(request: Request):
+        seller = merchant_for(request)
+        await merchant_body(request, ())
+        try:
+            return app.state.runtime.auth.issue_pairing_code_with_expiry(seller)
+        except DomainError:
+            raise coded(merchants.MerchantError("merchant_inactive", merchants.MSG_INACTIVE, 401))
+
+    @app.post(mc.ROUTE_REVOKE_SESSIONS)
+    async def merchant_revoke_sessions(request: Request):
+        seller = merchant_for(request)
+        await merchant_body(request, ())
+        rt = app.state.runtime
+        revoked = rt.auth.revoke_all(seller)
+        await close_sessions(rt, lambda channel: channel.seller == seller)
+        return {"revoked": revoked}
+
+    @app.post(mc.ROUTE_LOGOUT)
+    async def session_logout(request: Request):
+        token = bearer(request)
+        rt = app.state.runtime
+        try:
+            if token is None:
+                raise DomainError("Session invalid or expired")
+            rt.auth.logout(token)
+        except DomainError:
+            raise coded(merchants.MerchantError("unauthorized", "Session invalid or expired", 401))
+        await merchant_body(request, ())
+        await close_sessions(rt, lambda channel: channel.token == token)
+        return {"ok": True}
 
     @app.get("/health")
     async def health():
@@ -510,13 +759,14 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
 
     @app.get("/seller/readiness")
     async def readiness(request: Request):
-        seller_for(request)
         rt = app.state.runtime
+        seller = seller_for(request)
         report = readiness_report(config, telegram_configured=not config.simulation,
                                   deepgram_configured=verified_live_voice, parser_configured=verified_live_voice,
-                                  verified_audio=verified_live_voice, watcher_status=rt.watcher_detail_status)
+                                  verified_audio=verified_live_voice,
+                                  watcher_status=rt.watcher_detail_status_for(seller))
         # Authenticated only: redacted boundary summary (kind, head LT, counts, digests; no raw evidence).
-        report["provisioning_boundary"] = rt.engine.boundary_summary(1)
+        report["provisioning_boundary"] = rt.engine.boundary_summary(seller)
         return report
 
     @app.post("/telegram/webhook")
@@ -542,12 +792,16 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     @app.post("/pair")
     async def pair(request: Request):
         data = await body(request)
+        rt = app.state.runtime
         try:
-            return app.state.runtime.auth.pair(data.get("pairing_code"))
+            result = rt.auth.pair(data.get("pairing_code"))
         except PairingRateLimit as exc:
             raise HTTPException(429, str(exc))
         except DomainError as exc:
             raise HTTPException(401, str(exc))
+        seller = result.pop("seller_id")
+        result["merchant"] = rt.merchant_summary(seller)
+        return result
 
     @app.get("/seller/today")
     async def today(request: Request):
@@ -571,11 +825,14 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     async def messages(request: Request):
         if not config.simulation:
             raise HTTPException(404, "Demo endpoints are disabled in testnet-demo")
-        seller_for(request)
-        rows = app.state.runtime.transport.messages
-        messages = [dict(row, chat_id=row.get("chat", {}).get("id")) for row in rows.values()]
-        return {"simulation": True, "messages": messages,
-                "events": app.state.runtime.transport.events}
+        seller = seller_for(request)
+        rt = app.state.runtime
+        # M9: only this merchant's order requests (and their send/edit events) are visible.
+        own = rt.engine.order_message_ids(seller)
+        rows = rt.transport.messages
+        messages = [dict(row, chat_id=row.get("chat", {}).get("id")) for key, row in rows.items() if key in own]
+        events = [event for event in rt.transport.events if event.get("message_id") in own]
+        return {"simulation": True, "messages": messages, "events": events}
 
     @app.post("/demo/transactions")
     async def simulate(request: Request):
@@ -590,6 +847,9 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         order = rt.engine.get_order(data.get("code"), seller)
         if order is None:
             raise HTTPException(404, "Unknown order")
+        if seller not in rt.watches:
+            rt._sync_watchers()  # a merchant registered since the last poll
+        # Only ever the SESSION merchant's own receiving account (docs/72 §7).
         rt.chain.append_payment(rt.engine.get_seller(seller)["wallet_address"], int(amount), order["code"],
                                 chain_time=int(rt.engine.now().timestamp()))
         await rt.cycle()  # mock chain only; serialized with the background poller
@@ -620,9 +880,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             if not isinstance(first, dict) or first.get("type") != "authenticate":
                 raise DomainError("Authenticate first")
             token = first.get("token")
-            seller = rt.auth.authenticate(token)
-            if seller != 1:
-                raise DomainError("Session invalid for this demo")
+            seller = rt.auth.authenticate(token)  # a merchant key or inactive merchant is refused (4401)
             from .voice_connection import VoiceConnection
             channel = ClientChannel(socket, seller, token)
 
@@ -635,7 +893,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
 
             def assistant_status():
                 # SYSTEM_STATUS facts: runtime state only (no database access, no secret).
-                return {"watcher": rt.watcher_status, "simulation": config.simulation, "mode": config.mode,
+                return {"watcher": rt.watcher_status_for(seller), "simulation": config.simulation, "mode": config.mode,
                         "voice_stack": rt.voice_stack}
             assistant = AssistantRuntime(AssistantQueries(rt.engine, seller, status=assistant_status),
                                          alias_store=voice_aliases, seller_id=seller)
@@ -676,7 +934,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                     if kind == "listen_start":
                         draft, draft_customer, draft_amount, draft_default = None, None, None, False
                         await voice.discard()
-                        if rt.watcher_status != "healthy":
+                        if rt.watcher_status_for(seller) != "healthy":
                             raise DomainError("Watcher unavailable; charge disabled")
                         try:
                             await voice.start(data)
@@ -689,11 +947,13 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                         voice.reset_assistant()
                     elif kind == "prepare_charge":
                         await voice.discard()
-                        if rt.watcher_status != "healthy":
+                        if rt.watcher_status_for(seller) != "healthy":
                             raise DomainError("Watcher unavailable; charge disabled")
 
                         def default_customer():
-                            if config.simulation:
+                            # M9: the simulation default customer only where it is a member.
+                            if config.simulation and rt.engine.roster_customer(
+                                    seller, SIMULATION_CUSTOMER["customer_id"]) == SIMULATION_CUSTOMER:
                                 return dict(SIMULATION_CUSTOMER)
                             with rt.engine.transaction() as conn:
                                 customers = conn.execute("SELECT c.telegram_id AS customer_id, c.username FROM customers c JOIN seller_customers sc ON sc.customer_id=c.telegram_id WHERE sc.seller_id=? AND c.username IS NOT NULL", (seller,)).fetchall()
@@ -736,7 +996,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                             with rt.engine.transaction() as conn:
                                 row = conn.execute("SELECT code FROM orders WHERE draft_id=? AND seller_id=?", (did, seller)).fetchone()
                             if row is None:
-                                if rt.watcher_status != "healthy":
+                                if rt.watcher_status_for(seller) != "healthy":
                                     raise DomainError("Watcher unavailable; charge disabled")
                                 if draft is None or did != draft:
                                     # M8: the only order path. Voice never stores a draft, so no

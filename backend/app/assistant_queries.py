@@ -13,7 +13,8 @@ but past ``expires_at`` is *shown* as ``expired``, which is what those views wou
 expiry write; nothing is stored.
 
 Numbers are exact integer nano formatted with :func:`app.payments.format_gram`. The business day
-and time zone are the snapshot's (:func:`app.orders._business_bounds`, Asia/Dubai). Lines are ASCII,
+and time zone are the snapshot's (:func:`app.orders._business_bounds` in the merchant's time zone,
+M9 docs/72 §4; Asia/Dubai for a migrated merchant). Lines are ASCII,
 templated here, within the docs/67 budgets; no model text is ever used.
 """
 from __future__ import annotations
@@ -25,7 +26,7 @@ from typing import Any, Callable, Iterator
 
 from . import db
 from .assistant_contracts import MAX_ITEMS, MAX_LINE_CHARS, MAX_LINES, MAX_TITLE_CHARS, QUERY_KINDS
-from .orders import ACTIVE, TIMEZONE_NAME, _business_bounds
+from .orders import ACTIVE, _business_bounds, merchant_zone
 from .payments import format_gram
 from .voice_contracts import VoiceError
 
@@ -150,14 +151,15 @@ class AssistantQueries:
                             (self.seller_id, *params)).fetchall()
 
     def _today_sales(self, conn, now, customer) -> dict:
-        business_date, start, end = _business_bounds(now)
+        tz_name, tz = merchant_zone(conn, self.seller_id)
+        business_date, start, end = _business_bounds(now, tz)
         rows = conn.execute("SELECT * FROM orders WHERE seller_id = ? AND status = 'paid' AND paid_at >= ? "
                             "AND paid_at < ? ORDER BY paid_at DESC, code DESC", (self.seller_id, start, end)).fetchall()
         total = sum(r["amount_nano"] for r in rows)
         now_ts = db.format_ts(now)
         lines = [f"Paid today: {plural(len(rows), 'order')}", f"Total: {gram(total)}"] if rows else \
             ["No paid orders yet today", f"Total: {gram(0)}"]
-        lines.append(f"Business day {business_date.isoformat()} ({TIMEZONE_NAME.split('/')[-1]})")
+        lines.append(fit(f"Business day {business_date.isoformat()} ({tz_name.split('/')[-1].replace('_', ' ')})"))
         return {"title": "Today's sales", "lines": lines, "items": [_item(r, now_ts) for r in rows[:MAX_ITEMS]]}
 
     def _pending(self, conn, now, customer) -> dict:
@@ -193,7 +195,7 @@ class AssistantQueries:
             lines.append(fit(f"Open: {len(open_rows)}, due {gram(due)}"))
         else:
             lines.append("Nothing pending")
-        _, start, end = _business_bounds(now)
+        _, start, end = _business_bounds(now, merchant_zone(conn, self.seller_id)[1])
         paid_today = [r for r in rows if r["status"] == "paid" and start <= (r["paid_at"] or "") < end]
         lines.append(fit(f"Paid today: {len(paid_today)} ({gram(sum(r['amount_nano'] for r in paid_today))})"))
         return {"title": title, "lines": lines, "items": [_item(r, now_ts) for r in rows[:MAX_ITEMS]]}

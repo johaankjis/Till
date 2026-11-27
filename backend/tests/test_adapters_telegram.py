@@ -397,12 +397,13 @@ class TestBotAdapterUpdates:
         assert result["action"] == "ignored"
         assert engine.upserts == []
 
-    def test_matching_seller_payload_for_scoped_adapter(self):
+    def test_legacy_payload_for_another_seller_is_ignored_even_for_a_scoped_adapter(self):
+        # M9 (docs/72 §6): only s_1 is a legacy payload; seller ids are never enumerable.
         engine = FakeEngine()
         adapter = telegram.BotAdapter(telegram.MockTelegramTransport(), BASE)
         result = run(adapter.handle_update(engine, start_update("/start s_2"), seller_id=2))
-        assert result["action"] == "upserted"
-        assert engine.upserts == [(2, 90001, CUSTOMER_CHAT_ID, "alex")]
+        assert result["action"] == "ignored"
+        assert engine.upserts == []
 
     @pytest.mark.parametrize("text", [
         "/start", "/start s_", "/start s_abc", "/start s_1 extra",
