@@ -99,6 +99,40 @@ Each finding was checked against the code before acting:
 | Frontend, all real-backend suites | 28 files, **433 passed**; typecheck clean; build OK |
 | Offline bench | Identical to §4 and docs/70 |
 
-## 7. Argon focused re-check
+## 7. Argon focused re-check of `26ff4a8`: APPROVED
 
-Pending.
+**Verdict:** 0 findings of any severity.
+- F-1, F-2 and F-3 are **resolved**. F-4 is **closed with no change**.
+- The diff `59e28bd..26ff4a8` touches only the 7 stated files.
+
+**Argon's probes:**
+- every original probe reproduced against `26ff4a8`;
+- an exhaustive sweep of all 36 correction words and unit words in `charge <w> five grams`, `charge um <w> five grams`, `charge to <w> five grams` and `G, five grams`;
+- all 12 listed corrections still merge;
+- a bare-name answer to "Who should pay 3 GRAM?" still keeps the amount;
+- the 12 error codes are identical, in the same order, in both contract files.
+
+**Argon's runs** matched the manager's:
+- backend 1857 passed, 87 subtests;
+- frontend 433 passed;
+- typecheck and build clean;
+- the offline bench identical.
+
+**The reviewed and approved application commit is `26ff4a8`.** The kit is built from the commit that adds this section (documentation only).
+
+## 8. Kit rehearsal (scratch HOME, fake simulator, loopback-only network block)
+
+The rehearsal HOME was the M8C rehearsal home, holding a real v5 kit database and aliases. Every step below passed:
+- `s setup` upgraded the M8C clone and kept the locked dependencies.
+- `s voice`, `s backend` and `s merchants` on v5 **refused**, pointing to `s migrate`.
+- `s migrate` made a verified backup (integrity, version, ledger digest), migrated with the merchant ledger digest `(identical)`, and the re-run printed "already v6".
+- `s migrate-rollback` restored v5 and moved the v6 state aside, and `s migrate` worked again.
+- `s fixtures` gave merchant 2 with the rosters `alex, lina_k, maria_santos`, and wrote the key file `merchant2.key` with mode 0600.
+- These commands worked: `s merchants`, `s pair 2`, `s join 2|1 2001 sam_k` (a shared customer), `s suspend 2` / `s activate 2`, `s merchant-key 1` (0600), and their usage errors.
+- **Live `TILL_CAPTURE=stats s voice`:**
+  - both merchants paired, each with its own `merchant` summary;
+  - merchant 2's key was refused on `/seller/today` (401), and a session was refused on `/merchant/me` (401);
+  - `/merchant/me` worked with the key;
+  - registration gave 201 with a one-time key, and a seed phrase was refused (`seed_phrase_refused`, not echoed);
+  - Ask Till "Who are my customers?" answered with 7 customers for merchant 1 and 4 for merchant 2, each its own roster;
+  - the server log had no tracebacks.

@@ -107,7 +107,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 72 | [M9 multi-merchant plan and contract](72-m9-multi-merchant-plan-and-contract.md) | Existing seller-scoped schema inspected; merchant key vs glasses session; schema v6 merchant layer and migration; wallet/timezone rules; merchant API; per-merchant Telegram links; per-merchant watchers and mock chain; switch-merchant reset; S-1 pure-correction rule; work split; acceptance |
 | 73 | [M9 backend notes](73-m9-backend-notes.md) | Schema v6 merchant layer, credentials, API, Telegram links, per-merchant watchers and mock chain, S-1, migration and rollback procedure, deviations D-1..D-16 |
 | 74 | [M9 frontend notes](74-m9-frontend-notes.md) | Companion merchant console, in-memory key, pairing identity, lens identity lines, full session-reset inventory, defensive merchant-id reset, deviations U-1..U-11 |
-| 75 | [M9 integration and review](75-m9-integration-and-review.md) | Workers, merges, real-backend three-merchant test, manager decisions (D-1, D-2 kept; D-8 suspend/activate added), regressions, Argon review |
+| 75 | [M9 integration and review](75-m9-integration-and-review.md) | Workers, merges, real-backend three-merchant test, manager decisions (D-1, D-2 kept; D-8 suspend/activate added), regressions, Argon review of 59e28bd (approved with findings; F-1..F-3 fixed), re-check of 26ff4a8 APPROVED, kit rehearsal |
 
 ## References
 
