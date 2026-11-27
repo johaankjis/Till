@@ -661,7 +661,7 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
             raise coded(merchants.MerchantError("unsupported_field", merchants.MSG_UNSUPPORTED))
         return data
 
-    register_attempts = deque()
+    app.state.register_attempts = register_attempts = deque()  # per process (docs/72 §5)
 
     def register_allowed():
         now = time.monotonic()
@@ -746,10 +746,11 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         try:
             if token is None:
                 raise DomainError("Session invalid or expired")
-            rt.auth.logout(token)
+            rt.auth.authenticate(token)
+            await merchant_body(request, ())
+            rt.auth.logout(token)  # only this session; other glasses of the merchant stay paired
         except DomainError:
             raise coded(merchants.MerchantError("unauthorized", "Session invalid or expired", 401))
-        await merchant_body(request, ())
         await close_sessions(rt, lambda channel: channel.token == token)
         return {"ok": True}
 
