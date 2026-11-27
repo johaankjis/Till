@@ -150,6 +150,10 @@ def test_full_voice_cycle_yields_only_a_proposal(kit):
         assert set(proposal) == {'type', 'voice_id', 'transcript', 'customer', 'amount_nano', 'candidates',
                                  'message', 'simulation'}
         assert not any(f['type'] == 'confirm' for f in session.frames)
+        # voice_metrics is sent after the proposal by the same finish task; drain it so it cannot
+        # interleave with the confirm replies below (review finding: test-only race).
+        while not any(f['type'] == 'voice_metrics' for f in session.frames):
+            session.sync()
         for frame_id in session.ids() | {proposal['voice_id']}:
             ws.send_json({'type': 'confirm', 'draft_id': frame_id})
             assert ws.receive_json() == UNKNOWN
