@@ -57,6 +57,48 @@ It checks:
 | Frontend, all three real-backend suites enabled (`TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1`) | 28 files, **433 passed**; typecheck clean; build OK |
 | Offline bench (`voice_bench_stacks --offline`, eval set v4, 183 cases) | **Identical to docs/70:** A/B/C 100%; D 92.3% (same 14 mismatches); query 14/14; clarify 10/10; old-customer leaks 0; false proposals and false navigations 0.0%; 0 violations. Mocked transports, so latency and cost are not evidence. |
 
-## 5. Independent review
+## 5. Argon review of `59e28bd`: APPROVED WITH FINDINGS
 
-Pending: Argon (`antigravity` / `gemini-4-argon`) reviews the exact commit that adds this record.
+**Verdict:** 0 blocker, 0 high, 0 medium, 3 low and 1 info.
+
+**Argon's runs** matched the manager's exactly:
+- backend 1827 passed, 87 subtests;
+- frontend 28 files, 433 passed, including the real-backend three-merchant test;
+- typecheck and build clean;
+- the offline bench identical.
+
+**Areas it confirmed clean:**
+- credential-only identity, with body identity fields refused (HTTP) or ignored (`/ws`);
+- the merchant key and session never interchangeable;
+- re-authentication before every command and every pushed snapshot (suspend and logout close live sockets with 4401);
+- every engine query seller-filtered;
+- foreign codes classified `unknown_code` and never allocated;
+- the v6 migration digest guard and old-binary refusal;
+- wallet key-material refusal on both sides;
+- the full frontend reset.
+
+Each finding was checked against the code before acting:
+
+| Finding | Severity | Verified | Fix |
+|---|---|---|---|
+| F-1: `is_pure_correction` accepted a vocabulary word standing where a name is spoken: "charge G five grams" and "G, five grams" (`g` is a unit word), and "charge just five grams" (`just` is both a correction word and a non-name). The result was an amount-only proposal merged onto the shown @alex. | low (Prepare, Discard-first and Send still apply) | yes | Positional rules in `is_pure_correction`: `g` counts as a unit only directly after a number, and the word after `charge` (past `um`/`uh`/`oh`) must be a number or `it`/`that`/`the`/`a`/`to`. |
+| F-2: a pending amount from an earlier charge clarification was attached to an UNKNOWN_CUSTOMER clarification on a **read-only question** ("five grams" then "Has Sammy paid?" → picking @sam_lee pre-filled 5 GRAM). This predates M9 (docs/70). | low | yes | The `except _Unresolved` path no longer attaches `pending_amount` when `intent == "query"`. Bare-name answers to "Who should pay?" still keep it. |
+| F-3: malformed, non-object or oversized bodies on merchant routes were reported as `unsupported_field` | low | yes | New stable code `invalid_request` (manager contract amendment in both contract files, plus frontend copy). Unknown fields are still `unsupported_field`. |
+| F-4: the `merchant_schema_origin` DDL has no explicit `migrated_v5` ↔ 5 check | info | yes | No change: the other five checks over the two six-value domains already force it by elimination, and `db.py` verifies the record. Changing the DDL would alter the reviewed v6 object definitions for no gain. |
+
+**New tests:** `backend/tests/test_m9_review_fixes.py` adds 30 tests:
+- F-1: seven name-position phrases in two contexts never inherit @alex, and ten corrections still merge, including `5 g` and `charge it five grams`;
+- F-2: Argon's exact two-turn sequence, and the bare-name amount kept;
+- F-3: invalid JSON, a JSON array and an oversized body on both routes give `invalid_request`; an identity field is still `unsupported_field`.
+
+## 6. Regressions after the fixes
+
+| Check | Result |
+|---|---|
+| Backend | **1857 passed**, 87 subtests |
+| Frontend, all real-backend suites | 28 files, **433 passed**; typecheck clean; build OK |
+| Offline bench | Identical to §4 and docs/70 |
+
+## 7. Argon focused re-check
+
+Pending.

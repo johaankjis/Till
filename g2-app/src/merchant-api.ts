@@ -155,6 +155,8 @@ export function merchantErrorCopy(code: MerchantErrorCode, fallback: string): st
       return 'Too many attempts. Wait a few minutes and try again.'
     case 'unsupported_field':
       return 'The request contained a field the backend does not accept (a wallet cannot be edited here).'
+    case 'invalid_request':
+      return 'The backend could not read the request (malformed or too large). Reload and try again.'
     default:
       return fallback
   }

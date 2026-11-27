@@ -37,7 +37,7 @@ KEY_MATERIAL_MESSAGE = ("Till never needs a seed phrase or private key. "
 MERCHANT_ERROR_CODES = (
     "invalid_display_name", "invalid_timezone", "invalid_wallet", "seed_phrase_refused",
     "private_key_refused", "wallet_in_use", "wallet_immutable", "unauthorized", "merchant_inactive",
-    "rate_limited", "unsupported_field",
+    "rate_limited", "unsupported_field", "invalid_request",  # docs/75 F-3: malformed/oversized body
 )
 
 #: MerchantProfile / MerchantSummary field names (docs/72 §5).

@@ -656,7 +656,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         try:
             data = await body(request)
         except HTTPException as exc:
-            raise HTTPException(exc.status_code, {"code": "unsupported_field", "message": str(exc.detail)})
+            # docs/75 F-3: malformed, non-object or oversized bodies are not an "unsupported field".
+            raise HTTPException(exc.status_code, {"code": "invalid_request", "message": str(exc.detail)})
         if any(key not in allowed for key in data):
             raise coded(merchants.MerchantError("unsupported_field", merchants.MSG_UNSUPPORTED))
         return data

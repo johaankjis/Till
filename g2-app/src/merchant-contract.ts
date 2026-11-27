@@ -17,7 +17,7 @@ export const KEY_MATERIAL_MESSAGE =
 export const MERCHANT_ERROR_CODES = [
   'invalid_display_name', 'invalid_timezone', 'invalid_wallet', 'seed_phrase_refused',
   'private_key_refused', 'wallet_in_use', 'wallet_immutable', 'unauthorized', 'merchant_inactive',
-  'rate_limited', 'unsupported_field',
+  'rate_limited', 'unsupported_field', 'invalid_request',
 ] as const
 export type MerchantErrorCode = (typeof MERCHANT_ERROR_CODES)[number]
 

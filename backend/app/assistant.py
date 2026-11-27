@@ -302,7 +302,27 @@ def is_pure_correction(transcript: str) -> bool:
     Only such an utterance may become an amount-only proposal that the client merges onto the
     customer it shows. ``bill`` and ``invoice`` are deliberately not vocabulary (they double as names)."""
     words = normalize(transcript).split()
-    return bool(words) and all(_correction_token(w) for w in words)
+    if not (words and all(_correction_token(w) for w in words)):
+        return False
+    # docs/75 F-1: positional rules, so a vocabulary word cannot stand where a name is spoken.
+    # "g" is a unit only right after a number ("G, five grams" / "charge G five grams" name G), and the
+    # word after "charge" (past fillers) must be an amount or a pronoun ("charge just five grams" names Just).
+    for i, word in enumerate(words):
+        if word == "g" and not (i > 0 and _number_token(words[i - 1])):
+            return False
+        if word == "charge":
+            rest = [w for w in words[i + 1:] if w not in _FILLERS]
+            if rest and not (_number_token(rest[0]) or rest[0] in _CHARGE_SLOT_OK):
+                return False
+    return True
+
+
+_FILLERS = frozenset({"um", "uh", "oh"})
+_CHARGE_SLOT_OK = frozenset({"it", "that", "the", "a", "to"})
+
+
+def _number_token(word: str) -> bool:
+    return word.isdigit() or word in NUMBER_WORDS
 
 
 def name_like_token(transcript: str) -> str | None:
@@ -531,8 +551,9 @@ def decide(output: dict, transcript: str, customers: list[dict], context: Assist
                 context.pending_amount = None
             if context.pending_amount is not None and decision.kind == "clarify":
                 decision = dataclasses.replace(decision, amount=context.pending_amount)
-        elif context.pending_amount is not None and decision.kind == "clarify":
+        elif context.pending_amount is not None and decision.kind == "clarify" and intent != "query":
             # docs/70: an unresolved name answering "Who should pay 3 GRAM?" keeps the asked amount.
+            # docs/75 F-2: never on a read-only question ("Has Sammy paid?" is not a charge).
             decision = dataclasses.replace(decision, amount=context.pending_amount)
         context.pending_customer = None
         return decision
