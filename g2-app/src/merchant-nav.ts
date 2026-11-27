@@ -994,9 +994,6 @@ export class MerchantApp {
     const screen = this.effectiveScreen(flow)
     const allowedFromScreen = screen === 'HOME_DASHBOARD' || screen === 'VOICE_CHARGE'
     if (!allowedFromScreen) return { started: false, reason: 'Open Home or Ask Till first' }
-    if (this.nav.route === 'NEW_CHARGE_HUB' && (this.nav.awaitingPrepare || flow.prepareInFlight)) {
-      return { started: false, reason: 'Preparing draft: wait' }
-    }
     if (flow.voice !== null) return { started: false, reason: 'Voice already active' }
     let result = { started: false, reason: 'Voice start not sent' }
     this.batch(() => {
@@ -1074,10 +1071,6 @@ export class MerchantApp {
         if (rowId === 'prepare') return this.prepareDraft(flow)
         if (rowId === 'customer') return this.navigate('CUSTOMER_SELECT')
         if (rowId === 'amount') return this.navigate('AMOUNT_PRESET')
-        if (rowId === 'voice') {
-          if (this.nav.awaitingPrepare || flow.prepareInFlight) return
-          return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
-        }
         return this.navigate('HOME_DASHBOARD')
       case 'CUSTOMER_SELECT':
         return this.activateCustomer(rowId, flow)
@@ -1122,7 +1115,6 @@ export class MerchantApp {
       case 'DAILY_SUMMARY':
         if (rowId === 'orders') return this.navigate('HISTORY_LIST', undefined, { historyFilter: 'ALL' })
         if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
-        if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
         return this.navigate('HOME_DASHBOARD')
       case 'SETTINGS_STATUS':
         if (rowId === 'page') {
@@ -1134,7 +1126,6 @@ export class MerchantApp {
           this.batch(() => this.store.requestSnapshot())
           return
         }
-        if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
         return this.navigate('HOME_DASHBOARD')
       case 'VOICE_CHARGE':
         return this.activateVoice(rowId, flow)
@@ -1411,8 +1402,6 @@ export class MerchantApp {
     switch (rowId) {
       case 'new':
         return this.navigate('NEW_CHARGE_HUB')
-      case 'voice':
-        return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
       case 'home':
         return this.navigate('HOME_DASHBOARD')
       case 'cancel':
@@ -1441,7 +1430,6 @@ export class MerchantApp {
       return
     }
     if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
-    if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
     if (rowId === 'home') return this.navigate('HOME_DASHBOARD')
     if (rowId === 'older') return this.loadOlder(flow)
     if (rowId.startsWith('order:')) {

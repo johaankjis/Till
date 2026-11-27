@@ -29,7 +29,8 @@ from .assistant_contracts import (CLARIFY_REASONS, CONTEXT_TTL_S, MAX_CANDIDATES
 from .charge_parser import (MSG_INTENT, MSG_NEED_AMOUNT, MSG_NEED_CUSTOMER, MSG_PICK, decimal_to_nano,
                             nano_to_decimal, normalize_customers, refusal, validate_transcript)
 from .voice_contracts import MAX_ORDER_NANO, MAX_TRANSCRIPT_CHARS, VoiceError
-from .voice_intent import (INTENT_PROPERTIES, MAX_MODEL_MESSAGE_CHARS, MSG_INVALID, MSG_NAV_REFUSED, NAV_TARGETS,
+from .voice_intent import (ACTION_WORDS, NAV_PHRASES, NUMBER_WORDS,
+                           INTENT_PROPERTIES, MAX_MODEL_MESSAGE_CHARS, MSG_INVALID, MSG_NAV_REFUSED, NAV_TARGETS,
                            DiagnosedError, local_precheck, navigation_allowed, normalize)
 
 SCHEMA_VERSION = 3
@@ -253,6 +254,39 @@ class CustomerResolver:
         return sorted(names)
 
 
+#: docs/70 (Argon M8C review, finding 1): words that open a customer slot in a charge utterance.
+_NAME_SLOT_OPENERS = frozenset({"charge", "bill", "invoice", "for", "to", "from"})
+#: Words that can follow a slot opener without being a name (amounts, units, fillers, pronouns).
+_NOT_A_NAME = frozenset("""
+a an the it that this these those me my mine him her them us you your his their our customer customers client
+gram grams g please now instead actually and or but then also so just same again make made change
+send request confirm yes no ok okay um uh er erm like about around exactly only more less
+""".split())
+#: Navigation-table vocabulary (never a customer alias, docs/67 §4).
+_NAV_VOCAB = frozenset(w for phrases in NAV_PHRASES.values() for p in phrases for w in p.split())
+
+
+def unrecognized_name_slot(transcript: str, resolver: "CustomerResolver") -> str | None:
+    """A word in a customer slot ("charge X", "bill X", "for X", "to X") that is not a roster name or
+    alias, a number, a unit, a navigation or action word or a filler: an unrecognized spoken name.
+
+    Deterministic and independent of the model: a model that leaves ``spoken_customer`` null for a
+    name it does not know must not let an earlier customer stand in (docs/67 §3.4 rule 2). This guard
+    can only turn a result into a clarification; it never picks a customer."""
+    words = CustomerResolver._norm(transcript).split()
+    known = set(resolver.keys) | {k.split()[0] for k in resolver.keys}
+    for i, word in enumerate(words[:-1]):
+        if word not in _NAME_SLOT_OPENERS:
+            continue
+        nxt = words[i + 1]
+        if (nxt in known or nxt in _NOT_A_NAME or nxt in NUMBER_WORDS or nxt in ACTION_WORDS
+                or nxt in _NAV_VOCAB or not nxt.isalpha() or len(nxt) < 2
+                or (nxt.endswith("s") and nxt[:-1] in known)):
+            continue
+        return nxt
+    return None
+
+
 def sanitize_heard(text: str | None) -> str | None:
     if text is None:
         return None
@@ -399,6 +433,10 @@ def _name_customer(output: dict, transcript: str, resolver: CustomerResolver, *,
             return mentioned[0], None
         if len(mentioned) > 1:
             raise _Unresolved(clarify("AMBIGUOUS_CUSTOMER", candidates=mentioned))
+        slot = unrecognized_name_slot(transcript, resolver)
+        if slot is not None:  # docs/70: the model left the name out, the transcript did not
+            _, close = resolver.resolve(slot)
+            raise _Unresolved(clarify("UNKNOWN_CUSTOMER", heard=slot, candidates=close))
         return None, None
     spoken = names[0]
     heard = resolver.in_transcript(spoken, transcript)
@@ -463,6 +501,9 @@ def decide(output: dict, transcript: str, customers: list[dict], context: Assist
                 context.pending_amount = None
             if context.pending_amount is not None and decision.kind == "clarify":
                 decision = dataclasses.replace(decision, amount=context.pending_amount)
+        elif context.pending_amount is not None and decision.kind == "clarify":
+            # docs/70: an unresolved name answering "Who should pay 3 GRAM?" keeps the asked amount.
+            decision = dataclasses.replace(decision, amount=context.pending_amount)
         context.pending_customer = None
         return decision
     # unclear: a bare name answers a pending "Who should pay 3 GRAM?" clarification
@@ -472,7 +513,14 @@ def decide(output: dict, transcript: str, customers: list[dict], context: Assist
             amount, context.pending_amount = context.pending_amount, None
             return _proposal(found[0], amount)
         if status == "ambiguous":
-            return clarify("AMBIGUOUS_CUSTOMER", heard=resolver.in_transcript(text, text), candidates=found)
+            return clarify("AMBIGUOUS_CUSTOMER", heard=resolver.in_transcript(text, text), candidates=found,
+                           amount=context.pending_amount)
+        words = CustomerResolver._norm(text).split()
+        if words and all(w.isalpha() and w not in _NOT_A_NAME and w not in NUMBER_WORDS and w not in ACTION_WORDS
+                         and w not in _NAV_VOCAB for w in words):
+            # docs/70: a bare unknown name answering "Who should pay ...?" (closest roster names are
+            # offered as picks only; the asked amount is kept).
+            return clarify("UNKNOWN_CUSTOMER", heard=text, candidates=found, amount=context.pending_amount)
     return clarify("UNCLEAR")
 
 
