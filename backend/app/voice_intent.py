@@ -272,28 +272,42 @@ AUDIO_INTENT_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties":
 MAX_MODEL_MESSAGE_CHARS = 160
 
 
+class DiagnosedError(VoiceError):
+    """A seller-safe VoiceError (its text is one of the fixed messages) plus an operator-only reason
+    used only in benchmark diagnostics."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 def check_intent_shape(output: Any, *, fields=INTENT_FIELDS) -> dict:
     """Strict structural check of a model output (exact keys and types). Raises VoiceError."""
-    if type(output) is not dict or set(output) != set(fields):
-        raise VoiceError(MSG_INVALID)
+    def bad(reason: str):
+        raise DiagnosedError(MSG_INVALID, reason)
+    if type(output) is not dict:
+        bad("output_not_object")
+    if set(output) != set(fields):
+        missing, extra = sorted(set(fields) - set(output)), sorted(set(output) - set(fields))
+        bad(f"keys missing={','.join(missing)[:60]} extra={len(extra)}")
     intent, target = output["intent"], output["target"]
     if type(intent) is not str or intent not in INTENTS:
-        raise VoiceError(MSG_INVALID)
+        bad("intent_not_enum")
     if target is not None and (type(target) is not str or target not in NAV_TARGETS):
-        raise VoiceError(MSG_INVALID)
+        bad("target_not_enum")
     for key in ("amount_decimal", "customer_username", "message"):
         if output[key] is not None and type(output[key]) is not str:
-            raise VoiceError(MSG_INVALID)
+            bad(f"type_{key}")
     if output["message"] is not None and len(output["message"]) > MAX_MODEL_MESSAGE_CHARS:
-        raise VoiceError(MSG_INVALID)
+        bad("message_too_long")
     candidates = output["customer_candidates"]
     if type(candidates) is not list or any(type(c) is not str for c in candidates):
-        raise VoiceError(MSG_INVALID)
+        bad("type_customer_candidates")
     if type(output["asset"]) is not str:
-        raise VoiceError(MSG_INVALID)
+        bad("type_asset")
     if "transcript" in fields and (type(output["transcript"]) is not str
                                    or len(output["transcript"]) > MAX_TRANSCRIPT_CHARS):
-        raise VoiceError(MSG_INVALID)
+        bad("transcript_type_or_length")
     return output
 
 
@@ -312,12 +326,12 @@ def validate_intent_output(output: Any, transcript: str, customers: list, **meta
         or bool(output["customer_candidates"])
     if intent == "navigate":
         if output["target"] is None or has_fields:
-            raise VoiceError(MSG_INVALID)
+            raise DiagnosedError(MSG_INVALID, "navigate_without_target_or_with_fields")
         if not navigation_allowed(text, sorted(by_name)):
             return IntentResult("refusal", proposal=refusal(MSG_NAV_REFUSED), **meta)
         return IntentResult("navigate", target=output["target"], **meta)
     if output["target"] is not None:
-        raise VoiceError(MSG_INVALID)
+        raise DiagnosedError(MSG_INVALID, f"target_with_intent_{intent}")
     if intent == "refuse":
         return IntentResult("refusal", proposal=refusal(MSG_INTENT), **meta)
     if intent == "unclear":

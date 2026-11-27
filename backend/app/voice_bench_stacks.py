@@ -129,10 +129,25 @@ class MockOpenRouter:
             self._check(json.loads(content)["transcript"] == case["transcript"].strip(), "transcript data")
         prompt_tokens = len(body) // 4 + 300
         price_in, price_out = orr.CHAT_NANO_PER_TOKEN[request["model"]]
+        if self._reasons_by_default(request):
+            # docs/65: OpenRouter's catalog lists Claude Haiku 5.5 with reasoning ON by default
+            # (default_effort "medium"). Unless a request turns it off, the mock behaves like the paid
+            # run did: reasoning fills max_tokens, finish_reason "length", empty content, still billed.
+            spent = request.get("max_tokens") or 0
+            cost = (float(price_in) * prompt_tokens + float(price_out) * spent) / NANO_USD
+            return 200, json.dumps({"choices": [{"finish_reason": "length", "message": {
+                "role": "assistant", "content": ""}}],
+                "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": spent,
+                          "completion_tokens_details": {"reasoning_tokens": spent}, "cost": round(cost, 9)}}).encode()
         cost = (float(price_in) * prompt_tokens + float(price_out) * 60) / NANO_USD
         return 200, json.dumps({"choices": [{"finish_reason": "stop", "message": {
             "role": "assistant", "content": json.dumps(output)}}],
             "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 60, "cost": round(cost, 9)}}).encode()
+
+    @staticmethod
+    def _reasons_by_default(request: dict) -> bool:
+        reasoning = request.get("reasoning")
+        return request.get("model") == orr.HAIKU and not (type(reasoning) is dict and reasoning.get("effort") == "none")
 
     def _audio(self, part) -> float:
         try:
@@ -236,6 +251,11 @@ class Outcome:
     path: int | None = None
     local_match: bool = False
     cost_nano: int = 0
+    #: docs/65 operator diagnostics: where it failed, the operator-only reason, and the sanitized
+    #: facts of each paid request (status, finish reasons, tokens, provider error). No key, body or audio.
+    stage: str | None = None
+    reason: str | None = None
+    requests: list = field(default_factory=list)
 
 
 @dataclass
@@ -266,7 +286,10 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
     else:
         adapter = stack.factory(None)
     session = None
+    client = stack.client
+    first_diag = len(client.diagnostics) if client is not None else 0
     try:
+        outcome.stage = "stt" if stack.letter in "ABD" else "audio_intent"
         session = await adapter.start(AudioFormat(), on_event)
         for offset in range(0, len(pcm), CHUNK_BYTES):
             await session.feed(pcm[offset:offset + CHUNK_BYTES])
@@ -277,6 +300,7 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
         outcome.stt_ms = (time.perf_counter() - clip_end) * 1000
         outcome.transcript = voice.transcript
         preparsed = getattr(session, "intent_output", None)
+        outcome.stage = "intent" if preparsed is None else "validate"
         frame = await asyncio.wait_for(voice.finish(preparsed) if preparsed is not None else voice.finish(), 8)
         outcome.total_ms = (time.perf_counter() - clip_end) * 1000
         outcome.intent_ms = voice.metrics.get("intent_ms")
@@ -290,14 +314,20 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
             outcome.amount = frame["amount_nano"]
             outcome.candidates = sorted(c["username"] for c in frame["candidates"])
             outcome.kind = "charge" if (outcome.customer or outcome.amount or outcome.candidates) else "refusal"
+        outcome.stage = None
     except VoiceError as exc:
         outcome.kind, outcome.error = "error", str(exc)
+        outcome.reason = orr.safe_text(getattr(exc, "reason", None), 80)
         outcome.cost_nano = getattr(exc, "cost_nano", 0)
         if str(exc) in (MSG_SPEND_REACHED, MSG_SPEND_UNAVAILABLE):
             raise
     except asyncio.TimeoutError:
-        outcome.kind, outcome.error = "error", "Stage timed out"
+        outcome.kind, outcome.error, outcome.reason = "error", "Stage timed out", "stage_timeout_8s"
     finally:
+        if client is not None:
+            outcome.requests = [dict(d) for d in client.diagnostics[first_diag:]]
+            if outcome.reason is None and outcome.kind == "error":
+                outcome.reason = next((d.get("reason") for d in reversed(outcome.requests) if d.get("reason")), None)
         if session is not None:
             outcome.cost_nano += getattr(session, "charged_nano", 0) or 0
             try:
@@ -421,16 +451,51 @@ def _deepgram_factory(key, transport):
     return Factory()
 
 
-async def run_stacks(stacks, cases, roster, clips: dict | None) -> tuple[dict, str | None]:
+def progress_line(stack: Stack, index: int, total: int, o: Outcome, run_charged: str | None) -> str:
+    """One operator line per case: outcome, stage and reason on error, request facts, latency, cost."""
+    if o.kind == "error":
+        what = f"ERROR at {o.stage}: {o.error}" + (f" [{o.reason}]" if o.reason else "")
+    elif o.kind == "navigate":
+        what = f"navigate {o.target}"
+    elif o.kind == "charge":
+        what = f"charge {o.customer or '-'} {o.amount or '-'}" + (f" pick {','.join(o.candidates)}" if o.candidates else "")
+    else:
+        what = "refusal"
+    facts = []
+    for d in o.requests:
+        bits = [str(d.get("kind")), f"http {d.get('status')}"]
+        for key in ("finish_reason", "native_finish_reason", "provider", "or_code"):
+            if d.get(key) is not None:
+                bits.append(f"{key}={d[key]}")
+        for key in ("completion_tokens", "reasoning_tokens", "content_chars"):
+            if d.get(key) is not None:
+                bits.append(f"{key}={d[key]}")
+        if d.get("or_message"):
+            bits.append(f"msg='{d['or_message']}'")
+        facts.append(" ".join(bits))
+    total_ms = f"{o.total_ms:.0f} ms" if o.total_ms is not None else "-"
+    line = f"[{stack.letter} {index}/{total}] {o.case_id}: {what}; {total_ms}; ${o.cost_nano / NANO_USD:.6f}"
+    if run_charged:
+        line += f" (run {run_charged})"
+    if facts:
+        line += " | " + " | ".join(facts)
+    return line
+
+
+async def run_stacks(stacks, cases, roster, clips: dict | None, *, progress=None,
+                     guard=None) -> tuple[dict, str | None]:
     results = {s.letter: [] for s in stacks}
     stop = None
-    for case in cases:  # interleaved by case so every stack keeps coverage if the budget runs out
+    runnable = [c for c in cases if clips is None or c["id"] in clips]
+    for index, case in enumerate(runnable, 1):  # interleaved so every stack keeps coverage
         pcm = SYNTHETIC_TONE if clips is None else clips.get(case["id"])
-        if pcm is None:
-            continue
         for stack in stacks:
             try:
-                results[stack.letter].append(await run_case(stack, case, pcm, roster))
+                outcome = await run_case(stack, case, pcm, roster)
+                results[stack.letter].append(outcome)
+                if progress is not None:
+                    charged = usd(guard.run_charged_nano) if guard is not None else None
+                    print(progress_line(stack, index, len(runnable), outcome, charged), file=progress, flush=True)
             except VoiceError as exc:
                 stop = f"{exc}: stopped before stack {stack.letter} case {case['id']}"
                 break
@@ -515,6 +580,9 @@ def parse_args(argv=None):
     parser.add_argument("--audio-dir", help="Directory of <case_id>.wav clips (16 kHz mono s16le)")
     parser.add_argument("--eval-set", default=str(EVAL_SET))
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--allow-missing-clips", action="store_true",
+                        help="Paid run: continue when some selected cases have no clip (default: refuse)")
+    parser.add_argument("--quiet", action="store_true", help="No per-case progress lines on stderr")
     parser.add_argument("--intent-model", default=orr.DEFAULT_INTENT_MODEL, choices=orr.INTENT_MODELS)
     parser.add_argument("--stt-keyterms", choices=("on", "off"), default="off")
     parser.add_argument("--endpoint-ms", type=int, default=700, help="Reported silence window (400-1500)")
@@ -580,6 +648,14 @@ def main(argv=None, *, out=None) -> int:
         clips, missing = (None, [])
         if args.audio_dir:
             clips, missing = load_clips(args.audio_dir, cases)
+            if missing:
+                print(f"MISSING CLIPS ({len(missing)} of {len(cases)} selected): {', '.join(missing[:20])}"
+                      + (" ..." if len(missing) > 20 else ""), file=out)
+                if not args.offline and not args.allow_missing_clips:
+                    raise BenchRefused(f"{len(missing)} selected case(s) have no clip; nothing was sent. Re-run "
+                                       "`s bench-audio` (or pass --allow-missing-clips)")
+            if not clips:
+                raise BenchRefused("no clip for any selected case; nothing was sent")
         keys, guard = {}, None
         if not args.offline:
             from .voice_kit import KitRefused, read_private_key_file
@@ -601,7 +677,8 @@ def main(argv=None, *, out=None) -> int:
         stacks = build_stacks(letters, offline=args.offline, intent_model=args.intent_model,
                               stt_keyterms=args.stt_keyterms == "on", keys=keys, guard=guard, cases=cases)
         keys.clear()
-        results, stop = asyncio.run(run_stacks(stacks, cases, roster, clips))
+        results, stop = asyncio.run(run_stacks(stacks, cases, roster, clips,
+                                               progress=None if args.quiet else sys.stderr, guard=guard))
     except BenchRefused as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
@@ -629,6 +706,7 @@ def main(argv=None, *, out=None) -> int:
             "meta": {"mocked": mocked, "stacks": letters, "intent_model": args.intent_model,
                      "endpoint_ms": args.endpoint_ms, "nav_table": NAV_TABLE_VERSION, "prices_as_of": orr.PRICES_AS_OF,
                      "clips": None if clips is None else len(clips), "skipped_no_clip": len(missing),
+                     "missing_clip_ids": missing,
                      "violations": violations, "stopped": stop},
             "stacks": {f"{letter} {name}": {"metrics": m, "cases": [asdict(o) for o in results[letter]]}
                        for letter, name, m in rows}}, indent=1), encoding="utf-8")

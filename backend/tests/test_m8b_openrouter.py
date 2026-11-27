@@ -201,7 +201,9 @@ def test_intent_request_body(model, tmp_path):
     schema = body["response_format"]["json_schema"]
     assert schema["strict"] is True and schema["schema"]["additionalProperties"] is False
     assert body["max_tokens"] == orr.MAX_TOKENS[model] <= 512
-    assert ("reasoning" in body) == (model != orr.HAIKU)
+    # docs/65: Haiku 5.5 reasons by default (catalog default_effort "medium"); it must be turned off
+    # explicitly or its thinking consumes the small output budget. Gemini's lowest level is "minimal".
+    assert body["reasoning"] == ({"effort": "none"} if model == orr.HAIKU else {"effort": "minimal"})
     assert "temperature" not in body
     data = json.loads(body["messages"][1]["content"])
     assert data == {"transcript": "charge alex two grams",

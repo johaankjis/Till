@@ -33,6 +33,7 @@ import asyncio
 import base64
 import json
 import math
+import re
 import struct
 import time
 from decimal import Decimal
@@ -42,7 +43,7 @@ from .charge_parser import MSG_INTENT, USERNAME_RE, normalize_customers, refusal
 from .stt import (_MSG_CLOSED, _MSG_NOT_LISTENING, _validate_audio_format, _validate_on_event,
                   _validate_pcm_frame, validate_keyterms)
 from .voice_contracts import MAX_AUDIO_BYTES, MAX_AUDIO_FRAME_BYTES, MAX_TRANSCRIPT_CHARS, TranscriptEvent, VoiceError
-from .voice_intent import (AUDIO_INTENT_PROPERTIES, AUDIO_INTENT_SCHEMA, AUDIO_SYSTEM_PROMPT, INTENT_FIELDS,
+from .voice_intent import (DiagnosedError, AUDIO_INTENT_PROPERTIES, AUDIO_INTENT_SCHEMA, AUDIO_SYSTEM_PROMPT, INTENT_FIELDS,
                            INTENT_SCHEMA, INTENT_SYSTEM_PROMPT, MSG_INVALID, PATH_AUDIO_LLM, PATH_LLM, IntentResult,
                            check_intent_shape, local_precheck, proposal_result, validate_intent_output)
 from .voice_spend import usd_to_nano
@@ -71,9 +72,11 @@ CHAT_NANO_PER_TOKEN = {HAIKU: (Decimal(100), Decimal(500)), FLASH_LITE: (Decimal
 AUDIO_TOKENS_PER_SECOND_WORST = 64
 #: Server-side additions (schema, chat template) on top of the request bytes (bytes >= tokens).
 INPUT_OVERHEAD_TOKENS = 512
-#: Lowest documented reasoning setting per model (docs/62): Gemini 3 maps ``reasoning.effort`` to
-#: ``thinkingLevel`` and has no "off"; ``minimal`` is its lowest level. Haiku gets no reasoning field.
-REASONING = {HAIKU: None, FLASH_LITE: {"effort": "minimal"}, GEMINI_AUDIO: {"effort": "minimal"}}
+#: Lowest reasoning setting per model, from OpenRouter's catalog (``GET /api/v1/models``, 2026-11-27):
+#: Gemini 3 reasoning is mandatory with ``minimal`` its lowest effort. Claude Haiku 5.5 reasons by
+#: DEFAULT (``default_effort: medium``) and accepts ``none``: without an explicit ``none`` its
+#: thinking consumed the small output budget and every M8B intent request failed (docs/65).
+REASONING = {HAIKU: {"effort": "none"}, FLASH_LITE: {"effort": "minimal"}, GEMINI_AUDIO: {"effort": "minimal"}}
 MAX_TOKENS = {HAIKU: 256, FLASH_LITE: 512, GEMINI_AUDIO: 1024}
 #: Reasoning tokens are billed as output; most providers count them against max_tokens. Margin for
 #: providers that do not.
@@ -158,6 +161,91 @@ def _usage_summary(data: Any) -> dict | None:
     return keep
 
 
+_SAFE_CHARS = re.compile(r"[^A-Za-z0-9 .,:;_()/'\"=+-]")
+#: Key-like runs: 24+ letters/digits/hyphens (OpenRouter keys are sk-or-v1-<64 hex>), or 40+ with
+#: underscores. Our own fixed reasons such as ``target_with_intent_charge`` stay readable.
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9\-]{24,}|[A-Za-z0-9_\-]{40,}")
+_SECRETISH = re.compile(r"(?i)(sk-|bearer|authorization|api[_ -]?key)\S*")
+MAX_DIAGNOSTICS = 2000
+
+
+def safe_text(value: Any, limit: int = 160) -> str | None:
+    """Operator-only diagnostics text: whitelisted characters, long tokens and key-like words
+    redacted, bounded. Never used for anything shown on the glasses."""
+    if type(value) is not str or not value.strip():
+        return None
+    text = _SAFE_CHARS.sub(" ", value)
+    text = _SECRETISH.sub("<redacted>", text)
+    text = _LONG_TOKEN.sub("<redacted>", text)
+    return " ".join(text.split())[:limit] or None
+
+
+def _num(value: Any) -> int | float | None:
+    if type(value) in (int, float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def response_diag(data: Any) -> dict:
+    """Shape facts of a 200 response (no content, no transcript): provider, finish reasons, tokens."""
+    out: dict[str, Any] = {}
+    if type(data) is not dict:
+        return out
+    provider = safe_text(data.get("provider"), 40)
+    if provider:
+        out["provider"] = provider
+    choices = data.get("choices")
+    if type(choices) is list and choices and type(choices[0]) is dict:
+        choice = choices[0]
+        for key in ("finish_reason", "native_finish_reason"):
+            value = safe_text(choice.get(key), 40)
+            if value:
+                out[key] = value
+        message = choice.get("message")
+        if type(message) is dict:
+            content = message.get("content")
+            out["content_chars"] = len(content) if type(content) is str else None
+            out["refusal"] = bool(message.get("refusal"))
+    usage = data.get("usage")
+    if type(usage) is dict:
+        for key in ("prompt_tokens", "completion_tokens", "seconds", "cost"):
+            value = _num(usage.get(key))
+            if value is not None:
+                out[key] = value
+        details = usage.get("completion_tokens_details")
+        if type(details) is dict and _num(details.get("reasoning_tokens")) is not None:
+            out["reasoning_tokens"] = details["reasoning_tokens"]
+    if "text" in data:
+        out["text_chars"] = len(data["text"]) if type(data["text"]) is str else None
+    return out
+
+
+def error_diag(raw: bytes) -> dict:
+    """Facts of a non-200 body: OpenRouter error code, provider name, sanitized message."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return {"body": "not json"}
+    err = data.get("error") if type(data) is dict else None
+    if type(err) is not dict:
+        return {"body": "no error object"}
+    out: dict[str, Any] = {}
+    if type(err.get("code")) in (int, str):
+        out["or_code"] = safe_text(str(err["code"]), 20)
+    message = safe_text(err.get("message"))
+    if message:
+        out["or_message"] = message
+    meta = err.get("metadata")
+    if type(meta) is dict:
+        name = safe_text(meta.get("provider_name"), 40)
+        if name:
+            out["provider"] = name
+        raw_meta = meta.get("raw")
+        if type(raw_meta) is str:
+            out["provider_message"] = safe_text(raw_meta)
+    return out
+
+
 class _CostedError(VoiceError):
     """A VoiceError raised after a paid request; carries the charged nano-USD for metrics."""
 
@@ -185,6 +273,19 @@ class OpenRouterClient:
         self.send_title = bool(send_title)
         self.max_response_bytes = max_response_bytes
         self.missing_cost_responses = 0  # successful responses without ``usage.cost`` (kept at worst case)
+        #: Operator-only per-request facts (kind, model, HTTP status, finish reasons, tokens, sanitized
+        #: provider error). Never contains the key, a request body, audio or model content.
+        self.diagnostics: list[dict] = []
+
+    def _diag(self, entry: dict) -> dict:
+        self.diagnostics.append(entry)
+        del self.diagnostics[:-MAX_DIAGNOSTICS]
+        return entry
+
+    def note(self, reason: str) -> None:
+        """Attach a validation reason to the latest request's diagnostics."""
+        if self.diagnostics:
+            self.diagnostics[-1]["reason"] = safe_text(reason, 80)
 
     def __repr__(self) -> str:  # never expose the key
         return f"OpenRouterClient(timeout={self.timeout})"
@@ -203,14 +304,17 @@ class OpenRouterClient:
         if self.spend is not None:
             token = self.spend.reserve(model, worst_nano, provider="openrouter", kind=kind, audio_ms=audio_ms)
         started = time.perf_counter()
+        diag = self._diag({"kind": kind, "model": model, "status": None})
 
         def settle(cost, usage=None) -> int:
             if token is None:
                 return worst_nano if cost is None else cost
             return self.spend.settle(token, cost, usage, cost_source="missing" if cost is None else "usage.cost")
         try:
-            data = await self._send(url, body)
+            data = await self._send(url, body, diag)
         except VoiceError as exc:
+            diag["ms"] = round((time.perf_counter() - started) * 1000, 1)
+            diag.setdefault("reason", "transport" if diag["status"] is None else f"http_{diag['status']}")
             raise _CostedError(str(exc), settle(None)) from None
         except BaseException:
             settle(None)  # cancelled mid-request: the provider may still bill; keep the worst case
@@ -220,31 +324,43 @@ class OpenRouterClient:
         if cost is None:
             self.missing_cost_responses += 1
         charged = settle(cost, _usage_summary(data))
-        return data, charged, (time.perf_counter() - started) * 1000
+        elapsed = (time.perf_counter() - started) * 1000
+        diag.update(response_diag(data), ms=round(elapsed, 1), charged_nano=charged)
+        return data, charged, elapsed
 
-    async def _send(self, url: str, body: bytes) -> dict:
+    async def _send(self, url: str, body: bytes, diag: dict | None = None) -> dict:
+        diag = {} if diag is None else diag
         try:
             status, raw = await asyncio.wait_for(self._transport(url, self.headers(), body, self.timeout),
                                                  timeout=self.timeout)
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
+            diag["reason"] = "timeout"
             raise VoiceError(MSG_TIMEOUT) from None
         except VoiceError as exc:
+            diag["reason"] = "transport_refused"
             raise VoiceError(MSG_INVALID if str(exc) == MSG_INVALID else MSG_UNAVAILABLE) from None
-        except Exception:
+        except Exception as exc:
+            diag["reason"] = "transport:" + type(exc).__name__  # class name only, never the message
             raise VoiceError(MSG_UNAVAILABLE) from None
         if type(status) is not int or type(raw) is not bytes or len(raw) > self.max_response_bytes:
+            diag["reason"] = "response_too_large_or_malformed"
             raise VoiceError(MSG_UNAVAILABLE)
+        diag["status"] = status
         if status != 200:
+            diag.update(error_diag(raw))
             raise VoiceError(status_message(status))
         try:
             data = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
+            diag["reason"] = "body_not_json"
             raise VoiceError(MSG_INVALID) from None
         if type(data) is not dict:
+            diag["reason"] = "body_not_object"
             raise VoiceError(MSG_INVALID)
         if "error" in data:
+            diag.update(error_diag(raw), reason="error_in_200")
             raise VoiceError(MSG_UNAVAILABLE)
         return data
 
@@ -314,7 +430,8 @@ def chat_worst_nano(model: str, text_bytes: int, max_tokens: int, pcm_bytes: int
     tokens_in = text_bytes + INPUT_OVERHEAD_TOKENS
     if pcm_bytes:
         tokens_in += math.ceil(pcm_bytes / BYTES_PER_SECOND) * AUDIO_TOKENS_PER_SECOND_WORST
-    tokens_out = max_tokens + (REASONING_MARGIN_TOKENS if REASONING.get(model) else 0)
+    reasoning = REASONING.get(model) or {}
+    tokens_out = max_tokens + (REASONING_MARGIN_TOKENS if reasoning.get("effort", "none") != "none" else 0)
     return int((price_in * tokens_in + price_out * tokens_out).to_integral_value(rounding="ROUND_CEILING"))
 
 
@@ -337,23 +454,25 @@ def chat_json(data: dict) -> Any:
     """Extract the single JSON object from a chat completion. Raises safe VoiceError."""
     choices = data.get("choices")
     if type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict:
-        raise VoiceError(MSG_INVALID)
+        raise DiagnosedError(MSG_INVALID, "no_single_choice")
     choice = choices[0]
     finish = choice.get("finish_reason")
     if finish == "length":
-        raise VoiceError(MSG_BUDGET)
+        raise DiagnosedError(MSG_BUDGET, "finish_length")
     if finish == "content_filter":
-        raise VoiceError(MSG_FORBIDDEN)
+        raise DiagnosedError(MSG_FORBIDDEN, "finish_content_filter")
     if finish != "stop":
-        raise VoiceError(MSG_INVALID)
+        raise DiagnosedError(MSG_INVALID, f"finish_{safe_text(str(finish), 20)}")
     message = choice.get("message")
     content = message.get("content") if type(message) is dict else None
-    if type(content) is not str or not content.strip() or len(content) > 16_384:
-        raise VoiceError(MSG_INVALID)
+    if type(content) is not str or not content.strip():
+        raise DiagnosedError(MSG_INVALID, "empty_content")
+    if len(content) > 16_384:
+        raise DiagnosedError(MSG_INVALID, "content_too_long")
     try:
         return json.loads(content)
     except ValueError:
-        raise VoiceError(MSG_INVALID) from None
+        raise DiagnosedError(MSG_INVALID, "content_not_json") from None
 
 
 def _roster(customers) -> list[str]:
@@ -405,6 +524,7 @@ class OpenRouterIntentParser:
             return validate_intent_output(output, text, customers, request_sent=True, cost_nano=charged,
                                           path=PATH_LLM)
         except VoiceError as exc:
+            self.client.note(getattr(exc, "reason", "validation"))
             raise _CostedError(str(exc), charged) from None
 
     async def parse(self, transcript: str, customers: list) -> dict:
@@ -508,6 +628,7 @@ class OpenRouterTranscriptionAdapter:
             worst_nano=stt_worst_nano(self.model, len(pcm)), audio_ms=audio_ms(len(pcm)))
         text = data.get("text")
         if type(text) is not str:
+            self.client.note("stt_no_text")
             raise _CostedError(MSG_INVALID, charged)
         return text, charged, request_ms
 
@@ -572,6 +693,7 @@ class GeminiAudioIntent:
         try:
             output = check_intent_shape(chat_json(data), fields=tuple(AUDIO_INTENT_PROPERTIES))
         except VoiceError as exc:
+            self.client.note(getattr(exc, "reason", "validation"))
             raise _CostedError(str(exc), charged) from None
         return output, charged, request_ms
 

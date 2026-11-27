@@ -157,9 +157,13 @@ def test_paid_gates_refuse_before_reading_anything(argv, needle, capsys, monkeyp
 
 
 def test_loose_openrouter_key_file_is_refused(tmp_path, capsys):
+    import wave
     clips = tmp_path / "clips"
     clips.mkdir()
-    argv = ["--authorize-paid-api", "--audio-dir", str(clips), "--stacks", "A", "--openrouter-key-file",
+    with wave.open(str(clips / "plain-01.wav"), "wb") as w:  # one clip, so the key check is reached
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\x10\x27" * 8000)
+    argv = ["--authorize-paid-api", "--allow-missing-clips", "--audio-dir", str(clips), "--stacks", "A", "--openrouter-key-file",
             key_file(tmp_path, mode=0o644), "--budget-usd", "1", "--ledger", str(tmp_path / "ledger.json")]
     assert vbs.main(argv, out=io.StringIO()) == 2
     err = capsys.readouterr().err
@@ -196,7 +200,7 @@ def paid_rehearsal(tmp_path, monkeypatch, budget, ledger_name="ledger.json"):
         return await real_run_case(stack, case, pcm, roster)
     monkeypatch.setattr(vbs, "run_case", run_case)
     out = io.StringIO()
-    code = vbs.main(["--authorize-paid-api", "--audio-dir", str(clips), "--stacks", "A,C", "--openrouter-key-file",
+    code = vbs.main(["--authorize-paid-api", "--allow-missing-clips", "--audio-dir", str(clips), "--stacks", "A,C", "--openrouter-key-file",
                      key_file(tmp_path), "--budget-usd", budget, "--ledger", str(tmp_path / ledger_name),
                      "--json", str(tmp_path / "paid.json")], out=out)
     return code, out.getvalue()
