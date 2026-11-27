@@ -205,31 +205,5 @@ describe('M8 voice mic gate over the real SDK (offline mock transport)', () => {
     expect(sent.some(c => c.type === 'prepare_charge' || c.type === 'confirm' || c.type === 'cancel')).toBe(false)
     controller.dispose()
   })
-
-  it('M8B: ?preview=1 simulated navigation over the browser mock transport emits voice_navigate for all 6 table phrases without a backend', async () => {
-    const m8bSnap = voiceSnapshot({
-      capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
-      voice: { live_configured: false, stack: 'offline', endpoint_ms: 500 },
-    })
-    const { app, controller, sent } = await setup(m8bSnap, false)
-    const table: Array<[string, string, string]> = [
-      ['go home', 'HOME_DASHBOARD', 'SIM VOICE -> HOME'],
-      ["show today's sales", 'DAILY_SUMMARY', 'SIM VOICE -> TODAY'],
-      ['show pending payments', 'ACTIVE_ORDER_QUEUE', 'SIM VOICE -> PENDING'],
-      ['show payment history', 'HISTORY_LIST', 'SIM VOICE -> HISTORY'],
-      ['show my customers', 'CUSTOMER_SELECT', 'SIM VOICE -> CUSTOMERS'],
-      ['show system status', 'SETTINGS_STATUS', 'SIM VOICE -> STATUS'],
-    ]
-    for (const [phrase, expectedScreen, expectedAck] of table) {
-      const r = app.startSimulatedVoice(phrase, { allowOfflineMockNavigation: true })
-      await settle(controller)
-      expect(r).toEqual({ started: true, reason: 'ok' })
-      expect(app.getState().merchantScreen).toBe(expectedScreen)
-      expect(transport.lastRenderedRegions.footer).toContain(expectedAck)
-    }
-    expect(audioCalls()).toEqual([])
-    expect(sent).toEqual([])
-    controller.dispose()
-  })
 })
 

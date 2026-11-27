@@ -774,36 +774,6 @@ export class TillFlowStore {
     return { started, reason: started ? 'ok' : 'Voice start not sent' }
   }
 
-  /**
-   * M8B BUILD 8: seeds an offline simulated voice session (`phase: 'starting'`, `requestedSimulation: true`)
-   * without sending a WebSocket `listen_start` command, so `?preview=1` browser mock transport can
-   * step through `handleVoiceListening` -> `handleVoiceTranscript` -> `handleVoiceProcessing` ->
-   * `handleVoiceNavigate` without a connected backend.
-   */
-  startOfflineSimulatedVoice(): void {
-    if (!this.merchantNavigation || this.exited) return
-    this.cancelMotionSequence()
-    this.discardLocalDraftOnly()
-    this.voiceError = null
-    this.lastAcceptedVoiceId = null
-    this.voice = {
-      phase: 'starting',
-      voiceId: null,
-      requestedSimulation: true,
-      simulation: true,
-      transcriptText: '',
-      isFinalTranscript: false,
-      audioBytesSent: 0,
-      audioFramesSent: 0,
-      speechDetected: false,
-      silenceAccumulatedMs: 0,
-      nativeMicActive: false,
-      selectedOrderCode: null,
-    }
-    this.lastEventLabel = 'listen_start:sim_offline'
-    this.emit()
-  }
-
   /** M8: explicit stop (Click `[Stop Listening]`): closes the mic first, then `listen_stop`. */
   stopMerchantVoice(): void {
     if (!this.merchantNavigation) return

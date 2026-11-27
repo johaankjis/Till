@@ -64,7 +64,6 @@ import {
   VOICE_NAVIGATE_ROUTE_MAP,
   applyProposalToSelection,
   fullCustomerRoster,
-  matchSimulatedVoiceNavigation,
   mergeVoiceProposal,
   proposalAsBase,
   selectionAsBase,
@@ -97,7 +96,6 @@ import type {
   TranscriptMessage,
   VoiceMetricsMessage,
   VoiceNavigateMessage,
-  VoiceNavigateTarget,
   VoiceProposalMessage,
 } from './types'
 import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
@@ -805,133 +803,31 @@ export class MerchantApp {
   }
 
   /**
-   * Companion `?preview=1` panel only (manager decision 7, M8B BUILD 8): runs the offline
-   * simulated voice path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE
-   * screen. No mic opens; the result is labelled simulated and only fills the form or jumps to
-   * one of the six top-level screens.
-   *
-   * When `allowOfflineMockNavigation` is true (browser `?preview=1` without a live WebSocket
-   * backend) and `text` exactly matches one of the 6 simulated navigation phrases, emits the
-   * local mock-transport `voice_navigate` sequence so the UX can be inspected without a backend.
+   * Companion `?preview=1` panel only (manager decision 7): runs the offline simulated voice
+   * path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE screen. No mic
+   * opens; the result is labelled simulated and only fills the form or (M8B, backend
+   * `voice_navigate` capability) jumps to one of the six top-level screens. The result always
+   * comes from the connected backend; the client never fabricates a snapshot or a capability.
    */
-  startSimulatedVoice(
-    text?: string,
-    options?: { allowOfflineMockNavigation?: boolean },
-  ): { started: boolean; reason: string } {
+  startSimulatedVoice(text?: string): { started: boolean; reason: string } {
     if (this.exited) return { started: false, reason: 'Exited' }
     const flow = this.store.getState()
     const screen = this.effectiveScreen(flow)
     const caps = backendCapabilities(flow)
     const allowedFromScreen = caps.voiceNavigate
-      ? VOICE_ENTRY_SCREENS.has(screen) || screen === 'CUSTOMER_SELECT'
+      ? VOICE_ENTRY_SCREENS.has(screen)
       : screen === 'HOME_DASHBOARD' || screen === 'NEW_CHARGE_HUB' || screen === 'VOICE_CHARGE'
-    if (!allowedFromScreen) {
-      if (
-        options?.allowOfflineMockNavigation === true &&
-        matchSimulatedVoiceNavigation(text ?? flow.simulationText) !== null &&
-        (VOICE_ENTRY_SCREENS.has(this.nav.route) || this.nav.route === 'CUSTOMER_SELECT')
-      ) {
-        // Offline `?preview=1` preview without a connected backend: allow previewing the 6 phrases.
-      } else {
-        return { started: false, reason: 'Open Home or Voice Charge first' }
-      }
-    }
+    if (!allowedFromScreen) return { started: false, reason: 'Open Home or Voice Charge first' }
     if (this.nav.route === 'NEW_CHARGE_HUB' && (this.nav.awaitingPrepare || flow.prepareInFlight)) {
       return { started: false, reason: 'Preparing draft: wait' }
     }
     if (flow.voice !== null) return { started: false, reason: 'Voice already active' }
-    const phrase = (text ?? flow.simulationText).trim()
-    const offlineTarget =
-      options?.allowOfflineMockNavigation === true ? matchSimulatedVoiceNavigation(phrase) : null
-    if (offlineTarget !== null) {
-      return this.runOfflineSimulatedNavigation(phrase, offlineTarget)
-    }
     let result = { started: false, reason: 'Voice start not sent' }
     this.batch(() => {
       if (this.nav.route !== 'VOICE_CHARGE') this.go('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
       result = this.startVoiceRun(true, text)
     })
     return result
-  }
-
-  /**
-   * Local `?preview=1` mock-transport simulated navigation when running without a live M8B
-   * backend. Ensures `snapshot` (with `voice_navigate`) is hydrated if unconnected, steps through
-   * `listening` -> `transcript` -> `processing` -> `voice_navigate` -> `voice_metrics`, and emits
-   * zero outbound order-mutating messages.
-   */
-  private runOfflineSimulatedNavigation(
-    phrase: string,
-    target: VoiceNavigateTarget,
-  ): { started: boolean; reason: string } {
-    const voiceId = 'sim-nav-preview'
-    this.batch(() => {
-      const flow = this.store.getState()
-      if (flow.connection !== 'authenticated' || flow.snapshot === null) {
-        this.store.applySnapshot(
-          {
-            type: 'snapshot',
-            server_time: '2026-03-19T12:00:00Z',
-            business_date: '2026-03-19',
-            timezone: 'UTC',
-            watcher: { status: 'healthy', last_checked_at: '2026-03-19T12:00:00Z' },
-            today: { count: 0, total_nano: '0' },
-            open_orders: [],
-            recent_terminal_orders: [],
-            problems: [],
-            voice: { live_configured: false, stack: 'offline', endpoint_ms: 500 },
-            simulation: true,
-            mode: 'mock',
-            customers: [
-              { customer_id: 1, username: 'alex' },
-              { customer_id: 2, username: 'maria' },
-            ],
-            capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
-          },
-          true,
-        )
-      } else if (!backendCapabilities(flow).voiceNavigate) {
-        this.store.applySnapshot(
-          {
-            ...flow.snapshot,
-            capabilities: [...(flow.snapshot.capabilities ?? []), 'voice_proposal', 'voice_navigate'],
-          },
-          false,
-        )
-      }
-      if (this.nav.route !== 'VOICE_CHARGE') {
-        this.go('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
-      }
-      const base = selectionAsBase(this.nav.selection)
-      this.setNav({
-        voice: { ...this.nav.voice, phase: 'ACTIVE', base, simulation: true, refusal: null, error: null },
-        notice: null,
-      })
-      this.store.startOfflineSimulatedVoice()
-    })
-    this.handleVoiceListening({ type: 'listening', voice_id: voiceId, simulation: true })
-    this.handleVoiceTranscript({
-      type: 'transcript',
-      voice_id: voiceId,
-      text: phrase,
-      is_final: true,
-      simulation: true,
-    })
-    this.handleVoiceProcessing({ type: 'processing', voice_id: voiceId })
-    this.handleVoiceNavigate({
-      type: 'voice_navigate',
-      voice_id: voiceId,
-      transcript: phrase,
-      target,
-      simulation: true,
-    })
-    this.handleVoiceMetrics({
-      type: 'voice_metrics',
-      voice_id: voiceId,
-      simulation: true,
-      metrics: { total_turn_ms: 0, stt_ms: 0, parser_ms: 0, eos_to_result_ms: 0 },
-    })
-    return { started: true, reason: 'ok' }
   }
 
   // -------------------------------------------------------------------------

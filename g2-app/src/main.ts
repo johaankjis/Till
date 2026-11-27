@@ -619,7 +619,7 @@ async function bootstrap(): Promise<void> {
       }
 
       setVisible(voiceSimControls, true)
-      btnRunSimVoice.disabled = controlsDisabled || state.voice !== null
+      btnRunSimVoice.disabled = controlsDisabled || state.voice !== null || state.connection !== 'authenticated'
       btnSendSimPcm.disabled =
         controlsDisabled || state.voice?.phase !== 'listening' || state.voice.requestedSimulation !== true
 
@@ -910,9 +910,7 @@ async function bootstrap(): Promise<void> {
 
     btnRunSimVoice.addEventListener('click', () => {
       flow.setSimulationText(simVoiceTextInput.value)
-      const result = app.startSimulatedVoice(simVoiceTextInput.value, {
-        allowOfflineMockNavigation: true,
-      })
+      const result = app.startSimulatedVoice(simVoiceTextInput.value)
       if (!result.started) voiceStatusBox.textContent = `Simulated run not started: ${result.reason}`
     })
 

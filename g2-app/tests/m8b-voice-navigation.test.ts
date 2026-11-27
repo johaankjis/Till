@@ -20,12 +20,9 @@
 import { describe, expect, it } from 'vitest'
 import { renderCompanionMirror } from '../src/companion-mirror'
 import {
-  SIMULATED_VOICE_NAVIGATION_TABLE,
   VOICE_ENTRY_SCREENS,
   VOICE_NAVIGATE_ROUTE_MAP,
-  matchSimulatedVoiceNavigation,
   voiceChargeSubstate,
-  voiceNavigateAckLabel,
   type MerchantScreenId,
 } from '../src/merchant-model'
 import type {
@@ -828,50 +825,6 @@ describe('M8B BUILD 5: eos->visible latency calculation (companion only, never o
       eosToVisibleMs: 549,
     })
     expect(h.app.getState().lensView.combinedText).not.toMatch(/549|eos|stt_ms|parser_ms/i)
-  })
-})
-
-describe('M8B BUILD 8: ?preview=1 browser mock-transport simulated navigation table', () => {
-  it('matches the 6 exact navigation phrases and ignores arbitrary charge phrases', () => {
-    expect(SIMULATED_VOICE_NAVIGATION_TABLE).toEqual({
-      'go home': 'HOME',
-      "show today's sales": 'TODAY',
-      'show pending payments': 'PENDING',
-      'show payment history': 'HISTORY',
-      'show my customers': 'CUSTOMERS',
-      'show system status': 'STATUS',
-    })
-    expect(matchSimulatedVoiceNavigation('Go Home')).toBe('HOME')
-    expect(matchSimulatedVoiceNavigation("  Show today's sales? ")).toBe('TODAY')
-    expect(matchSimulatedVoiceNavigation('show pending payments')).toBe('PENDING')
-    expect(matchSimulatedVoiceNavigation('show payment history')).toBe('HISTORY')
-    expect(matchSimulatedVoiceNavigation('show my customers')).toBe('CUSTOMERS')
-    expect(matchSimulatedVoiceNavigation('show system status')).toBe('STATUS')
-    expect(matchSimulatedVoiceNavigation('Twelve gram to at Alex')).toBeNull()
-    expect(matchSimulatedVoiceNavigation('confirm the charge')).toBeNull()
-  })
-
-  it('emits voice_navigate for all 6 simulated phrases in ?preview=1 offline mock mode without a backend', () => {
-    const expected: Array<[string, VoiceNavigateTarget, MerchantScreenId, string]> = [
-      ['go home', 'HOME', 'HOME_DASHBOARD', 'SIM VOICE -> HOME'],
-      ["show today's sales", 'TODAY', 'DAILY_SUMMARY', 'SIM VOICE -> TODAY'],
-      ['show pending payments', 'PENDING', 'ACTIVE_ORDER_QUEUE', 'SIM VOICE -> PENDING'],
-      ['show payment history', 'HISTORY', 'HISTORY_LIST', 'SIM VOICE -> HISTORY'],
-      ['show my customers', 'CUSTOMERS', 'CUSTOMER_SELECT', 'SIM VOICE -> CUSTOMERS'],
-      ['show system status', 'STATUS', 'SETTINGS_STATUS', 'SIM VOICE -> STATUS'],
-    ]
-
-    // Unconnected harness (simulating `?preview=1` browser mock transport without a live backend)
-    const h = createVoiceHarness({ kitFlag: false, attachHooks: false })
-    for (const [phrase, target, expectedScreen, expectedAck] of expected) {
-      const res = h.app.startSimulatedVoice(phrase, { allowOfflineMockNavigation: true })
-      expect(res, phrase).toEqual({ started: true, reason: 'ok' })
-      expect(screenOf(h), phrase).toBe(expectedScreen)
-      expect(lines(h).footer[1], phrase).toBe(expectedAck)
-      expect(voiceNavigateAckLabel(target, true)).toBe(expectedAck)
-      expect(orderMutating(h.sent), phrase).toEqual([])
-      assertMirrorAndBudget(h)
-    }
   })
 })
 

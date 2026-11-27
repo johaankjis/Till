@@ -594,30 +594,6 @@ export function voiceNavigateAckLabel(target: VoiceNavigateTarget, simulation = 
   return `${simulation ? 'SIM VOICE' : 'VOICE'} -> ${target}`
 }
 
-/**
- * M8B BUILD 8: small deterministic phrase table for `?preview=1` browser mock transport so the
- * voice navigation UX can be seen even without a backend (or before a backend replies).
- */
-export const SIMULATED_VOICE_NAVIGATION_TABLE: Readonly<Record<string, VoiceNavigateTarget>> = Object.freeze({
-  'go home': 'HOME',
-  "show today's sales": 'TODAY',
-  'show pending payments': 'PENDING',
-  'show payment history': 'HISTORY',
-  'show my customers': 'CUSTOMERS',
-  'show system status': 'STATUS',
-})
-
-export function matchSimulatedVoiceNavigation(phrase: string | null | undefined): VoiceNavigateTarget | null {
-  if (typeof phrase !== 'string') return null
-  const normalized = phrase
-    .trim()
-    .replace(/[.!?]+$/g, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLowerCase()
-  return SIMULATED_VOICE_NAVIGATION_TABLE[normalized] ?? null
-}
-
 export interface MerchantRow {
   readonly id: string
   /** Label candidates, longest first; the formatter picks the first that fits. */
