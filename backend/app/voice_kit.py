@@ -26,6 +26,11 @@ Mock payments and mock Telegram only, with OPTIONAL live Deepgram + Claude voice
   on|off`` (direct, default off) tune a stack; ``--endpoint-ms`` (400-1500, default 700) sets the
   silence window for every stack, offline included. Every OpenRouter request reserves its worst
   case in the same ledger and settles from ``usage.cost``.
+* M8C (docs/67, docs/68): the backend endpointer is the only automatic stop (``--endpoint-ms`` is
+  its silence window). ``--capture-debug DIR`` writes one capture-stats JSON per voice session (no
+  audio, no words) and ``--capture-wav`` additionally the session WAV: mode-0600 files in the
+  operator's own folder, off by default, never sent anywhere. Ask Till aliases are read from
+  ``--aliases-file`` (default ``~/.till/aliases.json``; manage with ``python -m app.voice_aliases``).
 * The server binds 127.0.0.1 only. Voice only pre-fills the New Charge form; every order still
   needs Prepare -> confirm card -> explicit Send.
 
@@ -130,6 +135,11 @@ def check_live_flags(args) -> bool:
     return True
 
 
+def check_capture_flags(args) -> None:
+    if args.capture_wav and not args.capture_debug:
+        raise KitRefused("--capture-wav needs --capture-debug DIR; nothing was read")
+
+
 def register_kit_roster(database) -> list[dict]:
     """Mock-only (refuses before any write otherwise): demo roster plus the kit customers."""
     from .orders import OrderEngine
@@ -172,12 +182,15 @@ def build_app(args, *, environ=None):
     if mode not in (None, "", "mock"):
         raise KitRefused("The voice kit runs mock payments only; unset TILL_MODE or set it to mock")
     live = check_live_flags(args)
+    check_capture_flags(args)
     from .provision import _readonly_mock_precheck
     try:
         _readonly_mock_precheck(args.database)  # read-only: refuse before reading keys or writing
     except RuntimeError as exc:
         raise KitRefused(str(exc)) from None
-    voice = {"voice_endpoint_ms": args.endpoint_ms}
+    from .voice_aliases import AliasStore
+    voice = {"voice_endpoint_ms": args.endpoint_ms, "voice_aliases": AliasStore(args.aliases_file),
+             "voice_capture_debug_dir": args.capture_debug, "voice_capture_wav": args.capture_wav}
     stack = args.voice_stack or "direct"
     if live and stack == "direct":
         from .charge_parser import ClaudeChargeParser
@@ -258,7 +271,12 @@ def parse_args(argv=None):
                         help="Silence window that ends listening, 400-1500 ms (default 700)")
     parser.add_argument("--stt-keyterms", choices=("on", "off"), help="Roster keyterms for OpenRouter STT")
     parser.add_argument("--dg-speech-final", choices=("on", "off"),
-                        help="direct only: also stop on Deepgram speech_final (default off)")
+                        help="direct only: Deepgram endpointing equal to the window (M8C: no longer stops capture)")
+    parser.add_argument("--capture-debug", metavar="DIR",
+                        help="Write one capture-stats JSON per voice session to DIR (mode 0600; no audio)")
+    parser.add_argument("--capture-wav", action="store_true",
+                        help="With --capture-debug: also write each session's WAV (mode 0600)")
+    parser.add_argument("--aliases-file", help="Ask Till aliases (default ~/.till/aliases.json)")
     return parser.parse_args(argv)
 
 
@@ -276,8 +294,11 @@ def main(argv=None, *, runner=None, environ=None) -> int:
         # No traceback, provider text, path or key echo from kit startup.
         print("BLOCKED: voice kit setup failed; check the mock database and docs/57.", file=sys.stderr)
         return 2
+    debug = ""
+    if args.capture_debug:
+        debug = "; capture stats" + (" and WAV" if args.capture_wav else "") + " written locally (mode 0600)"
     print("SIMULATION payments (mock chain, mock Telegram). Voice: " + describe_voice(args, live)
-          + f"; silence window {args.endpoint_ms} ms. Listening on http://{HOST}:{args.port}")
+          + f"; silence window {args.endpoint_ms} ms{debug}. Listening on http://{HOST}:{args.port}")
     if runner is None:
         import uvicorn
         runner = uvicorn.run

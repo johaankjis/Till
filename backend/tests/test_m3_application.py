@@ -156,7 +156,8 @@ def test_pcm_silence_stops_after_speech_and_metrics_are_labelled(demo):
     with client.websocket_connect('/ws') as ws:
         authenticate(ws, token)
         listen(ws)
-        ws.send_bytes(struct.pack('<h', 1200) * 320)
+        # M8C endpointer: at least 200 ms of speech arms the silence rule (1500 ms window here).
+        ws.send_bytes(struct.pack('<h', 1200) * 4800)
         ws.send_bytes(b'\0' * 48000)
         result = receive_until(ws, lambda row: row['type'] == 'voice_proposal')
         assert result['amount_nano'] == '12000000000'
@@ -202,8 +203,8 @@ def test_voice_hard_deadline_stops_capture(demo, monkeypatch):
         assert result['simulation'] is True
         # Even automatic stop is only a form proposal; it never confirms for the seller.
         assert not rt.engine.snapshot(1)['open_orders']
+        # M8C (E-7): a frame of the finished run that was still in flight is ignored, never accepted.
         ws.send_bytes(b'\0\0')
-        receive_until(ws, lambda row: row['type'] == 'error')
         ws.send_json({'type': 'confirm', 'draft_id': result['voice_id']})
         assert receive_until(ws, lambda row: row['type'] == 'error') == UNKNOWN
 
@@ -218,13 +219,18 @@ def test_discard_while_listening_and_total_audio_bound(demo):
         ws.send_json({'type': 'listen_stop'})
         receive_until(ws, lambda row: row['type'] == 'error')
         listen(ws)
-        frame = struct.pack('<h', 1200) * 32000
+        # Speech-like: 200 ms tone, 100 ms quiet (dips keep it speech; never 1.5 s of silence).
+        frame = (struct.pack('<h', 1200) * 3200 + b'\0' * 3200) * 6 + struct.pack('<h', 1200) * 3200 + b'\0' * 1600
+        frame = frame[:64000]
         for _ in range(16):
             ws.send_bytes(frame)
-        for _ in range(20):
-            error = ws.receive_json()
-            if error['type'] == 'error':
-                break
-        assert error['type'] == 'error'
-        assert error['stage'] == 'voice'
+        # M8C: the 30 s / 960,000-byte bound ends capture (stop_reason max_duration); the 16th frame,
+        # beyond the bound, is never accepted. The result is still only a form proposal.
+        seen = []
+        while not seen or seen[-1]['type'] != 'capture_stats':
+            seen.append(ws.receive_json())
+            assert len(seen) < 40
+        assert 'processing' in [f['type'] for f in seen] and 'voice_proposal' in [f['type'] for f in seen]
+        stats = seen[-1]['stats']
+        assert stats['bytes'] == 960000 and stats['stop_reason'] == 3
         assert not rt.engine.snapshot(1)['open_orders']

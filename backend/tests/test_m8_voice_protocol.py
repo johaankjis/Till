@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from app.endpointer import endpoint_config
 from app.auth import Auth
 from app.main import CAPABILITIES, create_app
 from app.orders import ManualClock, OrderEngine
@@ -131,7 +132,7 @@ def test_capability_is_advertised(kit):
         assert 'voice_proposal' in snapshot['capabilities'] and 'voice_proposal' in CAPABILITIES
         # M8B (docs/61 C-1): the voice object also names the stack and the silence window.
         assert snapshot['voice'] == {'live_configured': live, 'stack': 'direct' if live else 'offline',
-                                     'endpoint_ms': 1500}
+                                     'endpoint_ms': 1500, 'endpoint': endpoint_config(1500)}
         assert 'voice_navigate' in snapshot['capabilities'] and 'voice_navigate' in CAPABILITIES
 
 
@@ -225,7 +226,7 @@ def test_voice_between_prepare_and_confirm_discards_the_draft(kit):
             session.sync()
         ws.send_json({'type': 'confirm', 'draft_id': card['draft_id']})
         frame = ws.receive_json()
-        while frame['type'] in ('voice_proposal', 'voice_metrics', 'transcript', 'processing'):
+        while frame['type'] in ('voice_proposal', 'voice_metrics', 'transcript', 'processing', 'capture_stats'):
             frame = ws.receive_json()
         assert frame == UNKNOWN
     assert calls == [] and orders(rt) == []

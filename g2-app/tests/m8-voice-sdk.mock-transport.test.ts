@@ -128,12 +128,12 @@ describe('M8 voice mic gate over the real SDK (offline mock transport)', () => {
     })
   }
 
-  it('all gates: mic opens only after the ACK; a wrong first frame stops capture with "Mic format error"', async () => {
+  it('all gates: mic opens at Start (M8C E-3); a wrong first frame stops capture with "Mic format error"', async () => {
     const { app, controller, sent, pcm } = await setup(voiceSnapshot(), true)
     transport.emitTap() // [Start Listening]
     await settle(controller)
     expect(sent.at(-1)).toMatchObject({ type: 'listen_start', simulation: false })
-    expect(audioCalls()).toEqual([])
+    expect(audioCalls()).toEqual([{ isOpen: true, source: 'glasses' }])
     app.handleVoiceListening({ type: 'listening', voice_id: 'v1', simulation: false })
     await settle(controller)
     expect(audioCalls()).toEqual([{ isOpen: true, source: 'glasses' }])

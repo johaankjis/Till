@@ -141,13 +141,16 @@ def speak(conn, silence_ms=700):
 
 
 def test_capability_and_snapshot_voice_fields(tmp_path):
-    for stack, expected in ((None, {'live_configured': False, 'stack': 'offline', 'endpoint_ms': 700}),
-                            ('or-nova3', {'live_configured': True, 'stack': 'or-nova3', 'endpoint_ms': 700})):
+    endpoint = {'silence_ms': 700, 'no_speech_ms': 6000, 'max_ms': 30000, 'mode': 'rms-adaptive'}  # M8C
+    for stack, expected in ((None, {'live_configured': False, 'stack': 'offline', 'endpoint_ms': 700,
+                                    'endpoint': endpoint}),
+                            ('or-nova3', {'live_configured': True, 'stack': 'or-nova3', 'endpoint_ms': 700,
+                                          'endpoint': endpoint})):
         app, code = make_app(tmp_path / (stack or 'off'), stack, Router())
         with TestClient(app) as client:
             with opened(client, code) as (ws, conn, snapshot):
                 assert snapshot['voice'] == expected
-                assert snapshot['capabilities'][-2:] == ['voice_proposal', 'voice_navigate']
+                assert snapshot['capabilities'][-3:] == ['voice_proposal', 'voice_navigate', 'assistant']
     assert 'voice_navigate' in CAPABILITIES
 
 
@@ -343,7 +346,9 @@ class NeverParser:
         raise AssertionError('navigation must not reach the parser')
 
 
-def test_direct_stack_can_stop_on_speech_final(tmp_path):
+def test_speech_final_no_longer_stops_capture(tmp_path):
+    """M8C (docs/68 C-3): the backend endpointer is the only automatic stop; a provider's
+    ``speech_final`` ends nothing, whatever ``stop_on_speech_final`` says."""
     sent = []
 
     async def send(frame):
@@ -376,5 +381,5 @@ def test_direct_stack_can_stop_on_speech_final(tmp_path):
             await voice.task
         await voice.close()
         return [f['type'] for f in sent]
-    assert asyncio.run(go(True))[-3:] == ['processing', 'voice_navigate', 'voice_metrics']
+    assert 'processing' not in asyncio.run(go(True))
     assert 'processing' not in asyncio.run(go(False))

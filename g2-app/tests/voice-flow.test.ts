@@ -16,7 +16,6 @@ import {
 } from '../src/types'
 import {
   createSimulatedPcmFrame,
-  pcmHasSpeechEnergy,
   SIMULATED_PCM_LABEL,
   splitAlignedPcmFrames,
 } from '../src/voice-audio'
@@ -166,9 +165,6 @@ describe('voice-audio PCM helpers', () => {
     expect(capped.ok).toBe(true)
     expect(capped.frames.map(f => f.byteLength)).toEqual([3200])
     expect(capped.limitReached).toBe(true)
-
-    expect(pcmHasSpeechEnergy(makeSilentPcm(3200))).toBe(false)
-    expect(pcmHasSpeechEnergy(makeSpeechPcm(3200))).toBe(true)
 
     const sim = createSimulatedPcmFrame()
     expect(sim.simulated).toBe(true)
@@ -362,12 +358,12 @@ describe('TillFlowStore M3 voice state machine', () => {
     expect(flow.getState().screen).toBe('LISTENING')
     expect(flow.getState().voice?.phase).toBe('starting')
 
-    // Binary PCM MUST be rejected before server `listening` ACK.
+    // M8C (E-3): PCM before the server `listening` ACK is buffered, never sent before the ACK.
     const beforeAck = flow.sendVoiceAudioFrame(createSimulatedPcmFrame().pcm, {
       source: 'simulated',
     })
     expect(beforeAck.sentBytes).toBe(0)
-    expect(beforeAck.rejectedReason).toBeTruthy()
+    expect(beforeAck.rejectedReason).toBeUndefined()
     expect(binaries).toHaveLength(0)
 
     // Tap before ACK is ignored (must not send premature listen_stop).
@@ -378,6 +374,8 @@ describe('TillFlowStore M3 voice state machine', () => {
     flow.handleVoiceListening({ type: 'listening', voice_id: 'v-sim-1', simulation: true })
     expect(flow.getState().voice?.phase).toBe('listening')
     expect(flow.getState().voice?.voiceId).toBe('v-sim-1')
+    expect(binaries).toHaveLength(1) // the buffered frame is flushed right after the ACK
+    binaries.length = 0
     expect(flow.getState().lensView.regions.status).toContain('Sim voice')
     expect(flow.getState().lensView.regions.primary).toBe('Sim voice ready')
 
@@ -470,7 +468,7 @@ describe('TillFlowStore M3 voice state machine', () => {
     expect(flow.getState().selectedOrderCode).toBe('TILL-12GRAM01')
   })
 
-  it('auto-stops on 1.5s PCM silence after speech, 30s hard timer, and 960000B hard byte cap, and fails closed on unaligned PCM', () => {
+  it('M8C: no client silence stop; 30s hard timer and 960000B hard byte cap stop; fails closed on unaligned PCM', () => {
     const clock = new FakeClock()
     const sent: ClientCommandMessage[] = []
     let binaryBytes = 0
@@ -489,18 +487,15 @@ describe('TillFlowStore M3 voice state machine', () => {
     flow.applySnapshot(makeSnapshot(), true)
     flow.setInputMode('voice_simulation')
 
-    // 1) Silence after speech (1.5s = 48000 bytes at 16kHz s16le mono)
+    // 1) M8C (docs/67 §3.5): the client never stops on silence; only the backend endpointer does.
     flow.handleTap()
     flow.handleVoiceListening({ type: 'listening', voice_id: 'v-sil', simulation: true })
-    // Silent frames BEFORE speech do NOT trigger silence stop
     expect(flow.sendVoiceAudioFrame(makeSilentPcm(48000)).stopped).toBe(false)
-    expect(flow.getState().voice?.phase).toBe('listening')
-    // Speech detected
     expect(flow.sendVoiceAudioFrame(makeSpeechPcm(3200)).stopped).toBe(false)
-    // 1.5s of silence AFTER speech triggers listen_stop
-    expect(flow.sendVoiceAudioFrame(makeSilentPcm(48000)).stopped).toBe(true)
-    expect(sent[sent.length - 1]).toEqual({ type: 'listen_stop' })
-    expect(flow.getState().voice?.phase).toBe('stopping')
+    expect(flow.sendVoiceAudioFrame(makeSilentPcm(48000)).stopped).toBe(false)
+    clock.advanceBy(VOICE_SILENCE_STOP_MS * 4)
+    expect(sent.filter(c => c.type === 'listen_stop')).toHaveLength(0)
+    expect(flow.getState().voice?.phase).toBe('listening')
 
     // 2) 30-second hard timer bound
     flow.discardDraft()
@@ -510,15 +505,6 @@ describe('TillFlowStore M3 voice state machine', () => {
     clock.advanceBy(MAX_VOICE_SECONDS * 1000 - 1)
     expect(sent.filter(c => c.type === 'listen_stop')).toHaveLength(0)
     clock.advanceBy(1)
-    expect(sent.filter(c => c.type === 'listen_stop')).toHaveLength(1)
-
-    // 3) Silence timer bound (when no more PCM frames arrive for 1.5s after speech)
-    flow.discardDraft()
-    sent.length = 0
-    flow.handleTap()
-    flow.handleVoiceListening({ type: 'listening', voice_id: 'v-sil-timer', simulation: true })
-    flow.sendVoiceAudioFrame(makeSpeechPcm(3200))
-    clock.advanceBy(VOICE_SILENCE_STOP_MS)
     expect(sent.filter(c => c.type === 'listen_stop')).toHaveLength(1)
 
     // 4) 960,000-byte hard cap
@@ -829,10 +815,13 @@ describe('TillFlowStore M3 voice state machine', () => {
     ])
     // Notice simulation_text is NOT sent in live mode
     expect('simulation_text' in sent[0]).toBe(false)
-    expect(startCapture).not.toHaveBeenCalled()
+    // M8C (E-3): with every gate passed the mic opens at Start (frames are buffered until the ACK).
+    expect(startCapture).toHaveBeenCalledTimes(1)
+    expect(stopCapture).not.toHaveBeenCalled()
 
     flow.handleVoiceListening({ type: 'listening', voice_id: 'v-fake', simulation: true })
-    expect(startCapture).not.toHaveBeenCalled()
+    expect(startCapture).toHaveBeenCalledTimes(1)
+    expect(stopCapture).toHaveBeenCalledTimes(1) // the refused ACK closes the mic
     expect(sent[sent.length - 1]).toEqual({ type: 'discard_draft' })
     expect(flow.getState().voice).toBeNull()
     expect(flow.getState().screen).toBe('PROBLEM')

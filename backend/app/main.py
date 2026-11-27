@@ -40,7 +40,10 @@ DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 #: M8B (docs/61 C-1, C-2): ``voice_navigate`` -- a voice run may instead end with a read-only
 #: navigation frame naming one of six screens; the snapshot ``voice`` object adds ``stack`` and
 #: ``endpoint_ms``.
-CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal", "voice_navigate")
+#: M8C (docs/67 §3.1): ``assistant`` -- ``listen_start`` may opt in with ``assistant: true`` (Ask Till);
+#: the snapshot ``voice`` object adds ``endpoint`` (the backend endpointer's configuration).
+CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal", "voice_navigate",
+                "assistant")
 #: Snapshot ``voice.stack`` values. ``offline`` whenever live voice is not configured.
 VOICE_STACKS = ("direct", "or-nova3", "or-parakeet", "or-gemini-audio")
 DEFAULT_AMOUNT_NANO = "500000000"
@@ -230,8 +233,9 @@ class Runtime:
         data["watcher"] = {"status": self.watcher_status, "last_checked_at": self.watcher.last_checked_at}
         data["simulation"] = self.config.simulation
         data["mode"] = self.config.mode
+        from .endpointer import endpoint_config
         data["voice"] = {"live_configured": self.verified_live_voice, "stack": self.voice_stack,
-                         "endpoint_ms": self.voice_endpoint_ms}
+                         "endpoint_ms": self.voice_endpoint_ms, "endpoint": endpoint_config(self.voice_endpoint_ms)}
         # M7C (b): roster without chat ids; capability marker for mixed-version clients.
         data["customers"] = self.engine.customer_roster(seller)
         data["capabilities"] = list(CAPABILITIES)
@@ -399,7 +403,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                poll_interval=None, clock=None, voice_parser=None, voice_stt_factory=None,
                verified_live_voice=False, config=None, chain_client=None, telegram_transport=None,
                webhook_secret=None, live_services_authorized=False, voice_stack=None, voice_endpoint_ms=None,
-               voice_stop_on_speech_final=False):
+               voice_stop_on_speech_final=False, voice_aliases=None, voice_capture_debug_dir=None,
+               voice_capture_wav=False):
     if type(verified_live_voice) is not bool or (verified_live_voice and
             (voice_parser is None or voice_stt_factory is None or getattr(voice_parser, "simulation", True) is not False)):
         raise ValueError("Live voice requires explicit verified capture, STT and parser configuration")
@@ -410,6 +415,13 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     voice_endpoint_ms = validate_endpoint_ms(DEFAULT_ENDPOINT_MS if voice_endpoint_ms is None else voice_endpoint_ms)
     if type(voice_stop_on_speech_final) is not bool or (voice_stop_on_speech_final and voice_stack != "direct"):
         raise ValueError("speech_final stop applies to the direct live stack only")
+    from .voice_aliases import AliasStore
+    if voice_aliases is not None and not isinstance(voice_aliases, AliasStore):
+        raise ValueError("Voice aliases must be an explicit AliasStore")
+    if voice_capture_debug_dir is not None and not isinstance(voice_capture_debug_dir, (str, os.PathLike)):
+        raise ValueError("Capture debug directory must be a path")
+    if type(voice_capture_wav) is not bool or (voice_capture_wav and voice_capture_debug_dir is None):
+        raise ValueError("Capture WAV needs a capture debug directory")
     if config is not None:
         if not isinstance(config, AppConfig) or any(x is not None for x in
                 (database_path, mode, public_base_url, allowed_origins, poll_interval)):
@@ -618,9 +630,20 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 rt.auth.authenticate(token)
                 await channel.send(frame)
 
+            from .assistant_queries import AssistantQueries
+            from .assistant_runtime import AssistantRuntime
+
+            def assistant_status():
+                # SYSTEM_STATUS facts: runtime state only (no database access, no secret).
+                return {"watcher": rt.watcher_status, "simulation": config.simulation, "mode": config.mode,
+                        "voice_stack": rt.voice_stack}
+            assistant = AssistantRuntime(AssistantQueries(rt.engine, seller, status=assistant_status),
+                                         alias_store=voice_aliases, seller_id=seller)
             voice = VoiceConnection(rt.engine, seller, voice_send, parser=voice_parser,
                                     stt_factory=voice_stt_factory, verified_live_voice=verified_live_voice,
-                                    endpoint_ms=voice_endpoint_ms, stop_on_speech_final=voice_stop_on_speech_final)
+                                    endpoint_ms=voice_endpoint_ms, stop_on_speech_final=voice_stop_on_speech_final,
+                                    assistant=assistant, capture_debug_dir=voice_capture_debug_dir,
+                                    capture_wav=voice_capture_wav)
             rt.clients[socket] = channel
             await channel.send(lambda: rt.snapshot(seller))
             while True:
@@ -661,6 +684,9 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                             await voice.error("Voice unavailable or invalid audio; use offline voice simulation")
                     elif kind == "listen_stop":
                         await voice.stop()
+                    elif kind == "assistant_reset":
+                        # M8C (docs/67 §3.3): forget the Ask Till context; never touches a draft.
+                        voice.reset_assistant()
                     elif kind == "prepare_charge":
                         await voice.discard()
                         if rt.watcher_status != "healthy":

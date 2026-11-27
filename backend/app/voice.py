@@ -171,6 +171,93 @@ class VoiceSession:
                 "candidates": proposal["candidates"], "message": proposal["message"],
                 "simulation": self.simulation}
 
+    async def finish_assistant(self, assistant, preparsed: dict | None = None) -> dict[str, Any]:
+        """M8C (docs/67 §2): resolve an Ask Till run into exactly one of ``voice_proposal``,
+        ``voice_navigate``, ``assistant_answer`` or ``assistant_clarify``.
+
+        ``assistant`` carries the per-connection context, the seller's aliases and the read-only
+        query runner. Order: local navigation matcher (roster + aliases guard), then the v3 intent
+        (stack C's preparsed audio object, the parser's ``parse_assistant``, or the offline grammar),
+        then :func:`app.assistant.decide` (authoritative local validation and resolution).
+        """
+        from .assistant import CustomerResolver, decide
+        from .assistant_contracts import FRAME_ANSWER, FRAME_CLARIFY
+        if self.state != LISTENING:
+            raise VoiceError("Not listening")
+        generation, voice_id = self._generation, self.voice_id
+        text = self.transcript
+        if not text.strip():
+            self._fail()
+            raise VoiceError("No speech recognized")
+        self.state = PROCESSING
+        started = time.perf_counter()
+        intent_ms, cost_nano, path, local_match = 0.0, 0, PATH_LOCAL, False
+        try:
+            customers = self._customers()
+            if inspect.isawaitable(customers):
+                customers = await customers
+            self._check_current(generation)
+            self._usernames(customers)
+            aliases = assistant.aliases(customers)
+            resolver = CustomerResolver(customers, aliases)
+            target = self._matcher.match(text, resolver.pseudo_usernames())
+            if target is not None:
+                local_match = True
+                path = PATH_AUDIO_LLM if preparsed is not None else PATH_LOCAL
+                frame = {"type": "voice_navigate", "voice_id": voice_id, "transcript": text, "target": target,
+                         "simulation": self.simulation}
+            else:
+                if preparsed is not None:
+                    output, path = preparsed, PATH_AUDIO_LLM
+                else:
+                    intent_started = time.perf_counter()
+                    output, cost_nano, sent = await assistant.intent(self._parser, text, customers, aliases)
+                    intent_ms = (time.perf_counter() - intent_started) * 1000
+                    path = PATH_LLM if sent else PATH_LOCAL
+                self._check_current(generation)
+                decision = decide(output, text, customers, assistant.context, aliases)
+                frame = {"voice_id": voice_id, "transcript": text, "simulation": self.simulation}
+                if decision.kind == "navigate":
+                    frame = {"type": "voice_navigate", **frame, "target": decision.target}
+                elif decision.kind == "proposal":
+                    proposal = self._validated(decision.proposal, customers)
+                    amount = proposal["amount_nano"]
+                    frame = {"type": "voice_proposal", "voice_id": voice_id, "transcript": text,
+                             "customer": proposal["customer"],
+                             "amount_nano": None if amount is None else str(amount),
+                             "candidates": proposal["candidates"], "message": proposal["message"],
+                             "simulation": self.simulation}
+                elif decision.kind == "answer":
+                    answer = await assistant.answer(decision.query, decision.customer)
+                    frame = {"type": FRAME_ANSWER, "voice_id": voice_id, "transcript": text, "query": decision.query,
+                             **answer, "simulation": self.simulation}
+                else:
+                    candidates = self._roster_members(decision.candidates, customers)
+                    frame = {"type": FRAME_CLARIFY, "voice_id": voice_id, "transcript": text,
+                             "reason": decision.reason, "question": decision.question, "heard": decision.heard,
+                             "candidates": candidates, "simulation": self.simulation}
+            self._check_current(generation)
+            assistant.context.touch()
+        except VoiceError as exc:
+            if generation == self._generation:
+                self._fail()
+            error = VoiceError(str(exc))
+            error.cost_nano = getattr(exc, "cost_nano", 0) or cost_nano
+            raise error from None
+        except DomainError as exc:
+            if generation == self._generation:
+                self._fail()
+            raise VoiceError(str(exc)) from None
+        except Exception:
+            if generation == self._generation:
+                self._fail()
+            raise VoiceError("Could not understand that; try again") from None
+        self.metrics = {"parse_ms": round((time.perf_counter() - started) * 1000, 3),
+                        "intent_ms": round(intent_ms, 3), "path": path, "cost_nano": cost_nano,
+                        "local_match": int(local_match)}
+        self.state = PROPOSED
+        return frame
+
     async def _parse(self, text: str, customers: list) -> IntentResult:
         """Run the configured parser: the M8B intent interface, else the M8 proposal interface."""
         parse_intent = getattr(self._parser, "parse_intent", None)
@@ -201,6 +288,20 @@ class VoiceSession:
         if type(customers) is not list:
             raise VoiceError("Could not understand the charge")
         return [c["username"] for c in customers if type(c) is dict and type(c.get("username")) is str]
+
+    @staticmethod
+    def _roster_members(items, customers: list) -> list[dict]:
+        """Defence in depth for clarification candidates: each is exactly one roster member."""
+        out = []
+        for item in items:
+            if type(item) is not dict or set(item) != {"customer_id", "username"}:
+                raise VoiceError("Could not understand the charge")
+            if sum(1 for c in customers if c == item) != 1:
+                raise VoiceError("Customer is not one of this seller's customers")
+            out.append({"customer_id": item["customer_id"], "username": item["username"]})
+        if len(out) > MAX_CANDIDATES or len({c["customer_id"] for c in out}) != len(out):
+            raise VoiceError("Could not understand the charge")
+        return out
 
     def discard(self) -> None:
         self._generation += 1

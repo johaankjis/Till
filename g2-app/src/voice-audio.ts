@@ -1,6 +1,9 @@
 /**
- * Bounded PCM audio validation, alignment, chunking, silence detection, and
- * explicitly labelled simulated PCM generation for Milestone 3 voice capture.
+ * Bounded PCM audio validation, alignment, chunking, the M8C pre-ACK buffer and client capture
+ * counters, and explicitly labelled simulated PCM generation for voice capture.
+ *
+ * M8C (docs/67 §3.5, docs/68): the client has NO silence detector any more; the backend endpointer
+ * is the only automatic stop. The client keeps only the hard maximum as a safety net.
  *
  * Contract bounds (docs/17-milestone-3-contracts.md & backend/app/voice_contracts.py):
  * - Verified candidate format: raw headerless PCM s16le, 16000 Hz, mono, 16-bit.
@@ -9,6 +12,7 @@
  * - No silent resampling, no browser getUserMedia substitution, no hidden hardware claims.
  */
 
+import { CLIENT_CAPTURE_STAT_NAMES, PRE_ACK_BUFFER_MS } from './assistant-contract'
 import {
   CANDIDATE_AUDIO_FORMAT,
   MAX_AUDIO_BYTES,
@@ -20,7 +24,8 @@ export const PCM_BYTES_PER_SAMPLE = 2
 export const PCM_SAMPLE_RATE_HZ = CANDIDATE_AUDIO_FORMAT.sample_rate
 export const PCM_BYTES_PER_SECOND = PCM_SAMPLE_RATE_HZ * PCM_BYTES_PER_SAMPLE // 32,000 bytes/sec
 export const DEFAULT_SIMULATED_PCM_DURATION_MS = 100
-export const DEFAULT_SPEECH_PEAK_THRESHOLD = 250
+/** At most 1.5 s of audio is held between Start and the server's `listening` ACK (48,000 bytes). */
+export const PRE_ACK_BUFFER_BYTES = (PRE_ACK_BUFFER_MS * PCM_BYTES_PER_SECOND) / 1000
 
 export const SIMULATED_PCM_LABEL =
   'SIMULATED PCM (16kHz s16le mono — browser simulation only, NOT physical G2 microphone audio)'
@@ -156,24 +161,61 @@ export function pcmByteLengthToDurationMs(byteLength: number): number {
   return (byteLength / PCM_BYTES_PER_SECOND) * 1000
 }
 
+export type ClientCaptureStatName = (typeof CLIENT_CAPTURE_STAT_NAMES)[number]
+/** Client capture counters (docs/67 §3.6), shown on the companion; never sent to the server. */
+export type ClientCaptureStats = Record<ClientCaptureStatName, number>
+
+export function emptyClientCaptureStats(): ClientCaptureStats {
+  const stats = {} as ClientCaptureStats
+  for (const name of CLIENT_CAPTURE_STAT_NAMES) stats[name] = 0
+  return stats
+}
+
+/** Counts one frame delivered by the SDK (`audioEvent`), whatever happens to it next. */
+export function recordSdkFrame(stats: ClientCaptureStats, byteLength: number): void {
+  stats.sdk_frames += 1
+  stats.sdk_frame_bytes_min =
+    stats.sdk_frames === 1 ? byteLength : Math.min(stats.sdk_frame_bytes_min, byteLength)
+  stats.sdk_frame_bytes_max = Math.max(stats.sdk_frame_bytes_max, byteLength)
+}
+
 /**
- * Checks whether an s16le PCM buffer contains sample energy at or above `peakThreshold`.
- * Used strictly for local 1.5-second silence-after-speech capture stop; never authorizes charges.
+ * Frames delivered between Start and the server's `listening` ACK (E-3): kept in order up to
+ * `PRE_ACK_BUFFER_BYTES` and flushed after the ACK. A frame that would exceed the bound is dropped
+ * (counted by the caller); nothing is ever reordered or resampled.
  */
-export function pcmHasSpeechEnergy(
-  pcm: Uint8Array,
-  peakThreshold: number = DEFAULT_SPEECH_PEAK_THRESHOLD,
-): boolean {
-  if (pcm.byteLength < PCM_BYTES_PER_SAMPLE) return false
-  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
-  const sampleCount = Math.floor(pcm.byteLength / PCM_BYTES_PER_SAMPLE)
-  for (let i = 0; i < sampleCount; i += 1) {
-    const sample = view.getInt16(i * PCM_BYTES_PER_SAMPLE, true)
-    if (Math.abs(sample) >= peakThreshold) {
-      return true
-    }
+export class PreAckBuffer {
+  private frames: Uint8Array[] = []
+  private size = 0
+
+  get byteLength(): number {
+    return this.size
   }
-  return false
+
+  get length(): number {
+    return this.frames.length
+  }
+
+  /** Copies and keeps `pcm`; returns false (not kept) when it would exceed the bound. */
+  push(pcm: Uint8Array): boolean {
+    if (this.size + pcm.byteLength > PRE_ACK_BUFFER_BYTES) return false
+    this.frames.push(pcm.slice())
+    this.size += pcm.byteLength
+    return true
+  }
+
+  /** Returns the kept frames in arrival order and empties the buffer. */
+  drain(): Uint8Array[] {
+    const out = this.frames
+    this.frames = []
+    this.size = 0
+    return out
+  }
+
+  clear(): void {
+    this.frames = []
+    this.size = 0
+  }
 }
 
 /**

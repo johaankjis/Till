@@ -142,7 +142,9 @@ def adapter_repr(fake, model):
             orr.OpenRouterSTTFactory(c, model), orr.GeminiAudioFactory(c)]
 
 
-def test_keyterms_are_omitted_unless_enabled_and_silence_sends_nothing(tmp_path):
+def test_keyterms_are_omitted_unless_enabled_and_no_upload_sends_nothing(tmp_path):
+    """M8C (docs/67 §3.5): the connection's endpointer decides the upload (``upload_audio``); with
+    no speech heard and no manual stop it is False and nothing is sent or paid."""
     fake = Fake(body={"text": "hi", "usage": {"cost": 0.00001}})
     factory = orr.OpenRouterSTTFactory(client(fake, tmp_path), orr.NOVA3, keyterms=False)
     assert factory.wants_keyterms is False
@@ -156,10 +158,35 @@ def test_keyterms_are_omitted_unless_enabled_and_silence_sends_nothing(tmp_path)
     async def go():
         session = await adapter.start(AudioFormat(), on_event)
         await session.feed(SILENCE)
+        session.upload_audio = False
         await session.finish()
+        assert session.uploaded is False
     run(go())
     assert fake.calls == [] and events == [TranscriptEvent("", True, True, False)]
     assert not (tmp_path / "ledger.json").exists() or json.loads((tmp_path / "ledger.json").read_text())["requests"] == []
+
+
+def test_no_fixed_peak_gate_decides_the_upload(tmp_path):
+    """E-2: soft audio (every sample under the old 300 peak) is uploaded when the connection allows it;
+    left undecided (direct use, the bench), any audio is uploaded."""
+    fake = Fake(body={"text": "charge alex three grams", "usage": {"cost": 0.00001}})
+    adapter = orr.OpenRouterSTTFactory(client(fake, tmp_path), orr.PARAKEET)(None)
+    soft = struct.pack("<h", 200) * 3200
+    for decision in (True, None):
+        events = []
+
+        async def on_event(event):
+            events.append(event)
+
+        async def go():
+            session = await adapter.start(AudioFormat(), on_event)
+            await session.feed(soft)
+            session.upload_audio = decision
+            await session.finish()
+            assert session.uploaded is True
+        run(go())
+        assert events[-1].text == "charge alex three grams"
+    assert len(fake.calls) == 2
 
 
 def test_session_bounds_and_lifecycle(tmp_path):

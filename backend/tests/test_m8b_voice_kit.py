@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from app.endpointer import endpoint_config
 from app import openrouter as orr
 from app import voice_bench as vb
 from app import voice_kit
@@ -42,7 +43,8 @@ def test_openrouter_stacks_compose_with_only_their_key(mock_db, tmp_path, capsys
     out = capsys.readouterr()
     assert OR_KEY not in out.out + out.err and models in out.out and stack in out.out
     endpoint = 500 if "--endpoint-ms" in extra else 700
-    assert snapshot(app, mock_db)["voice"] == {"live_configured": True, "stack": stack, "endpoint_ms": endpoint}
+    assert snapshot(app, mock_db)["voice"] == {"live_configured": True, "stack": stack, "endpoint_ms": endpoint,
+                                                 "endpoint": endpoint_config(endpoint)}
 
 
 def test_openrouter_composition_details(tmp_path):
@@ -125,7 +127,8 @@ def test_offline_kit_reports_the_endpoint(mock_db, capsys):
     assert voice_kit.main(["serve", "--database", str(mock_db), "--endpoint-ms", "1000"], runner=runner,
                           environ={}) == 0
     [(app, _)] = runner.calls
-    assert snapshot(app, mock_db)["voice"] == {"live_configured": False, "stack": "offline", "endpoint_ms": 1000}
+    assert snapshot(app, mock_db)["voice"] == {"live_configured": False, "stack": "offline", "endpoint_ms": 1000,
+                                                 "endpoint": endpoint_config(1000)}
     assert "silence window 1000 ms" in capsys.readouterr().out
 
 

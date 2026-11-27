@@ -114,7 +114,6 @@ REASONING_MARGIN_TOKENS = 1024
 
 DEFAULT_TIMEOUT_S = 7.0  # fixed; below VoiceConnection's 8 s stage bounds, no retries
 MAX_RESPONSE_BYTES = 262_144
-SPEECH_THRESHOLD = 300  # same as VoiceConnection's silence detector
 SAMPLE_RATE = 16000
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 TITLE = "Till voice kit"
@@ -535,6 +534,14 @@ def _roster(customers) -> list[str]:
     return sorted(normalize_customers(customers))
 
 
+def assistant_roster_data(customers, aliases: dict | None = None) -> dict:
+    """``known_customers`` plus ``aliases`` ({username: [alias, ...]}) for the v3 prompts."""
+    by_name = normalize_customers(customers)
+    by_id = {c["customer_id"]: name for name, c in by_name.items()}
+    alias_map = {by_id[cid]: list(names) for cid, names in sorted((aliases or {}).items()) if cid in by_id and names}
+    return {"known_customers": sorted(by_name), "aliases": alias_map}
+
+
 # --------------------------------------------------------------------------- text intent (A/B)
 
 class OpenRouterIntentParser:
@@ -583,6 +590,37 @@ class OpenRouterIntentParser:
             self.client.note(getattr(exc, "reason", "validation"))
             raise _CostedError(str(exc), charged) from None
 
+    def assistant_request_body(self, transcript: str, customers: list, aliases: dict | None = None,
+                               context: dict | None = None) -> dict:
+        """M8C v3 request (docs/67 §4): roster usernames, their aliases and the conversation context
+        (kinds and usernames only) as data; the strict v3 schema."""
+        from .assistant import ASSISTANT_SCHEMA, ASSISTANT_SYSTEM_PROMPT
+        text = validate_transcript(transcript)
+        data = {"transcript": text, **assistant_roster_data(customers, aliases), **(context or {})}
+        messages = [{"role": "system", "content": ASSISTANT_SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
+        return _chat_payload(self.model, messages, "till_assistant_intent", ASSISTANT_SCHEMA)
+
+    async def parse_assistant(self, transcript: str, customers: list, aliases: dict | None = None,
+                              context: dict | None = None) -> tuple[dict, int, bool]:
+        """One v3 classification: ``(shape-checked output, charged_nano, request_sent)``. Local
+        refusals (currency, cancel/refund/...) are decided without a request."""
+        from .assistant import check_assistant_shape, empty_output
+        text = validate_transcript(transcript)
+        normalize_customers(customers)
+        if local_precheck(text) is not None:
+            return empty_output(intent="refuse"), 0, False
+        payload = self.assistant_request_body(text, customers, aliases, context)
+        data, charged, _ = await self.client.post(
+            CHAT_URL, payload, model=self.model, kind="intent",
+            worst_nano=chat_worst_nano(self.model, len(json.dumps(payload, ensure_ascii=False).encode()),
+                                       MAX_TOKENS[self.model]))
+        try:
+            return check_assistant_shape(chat_json(data)), charged, True
+        except VoiceError as exc:
+            self.client.note(getattr(exc, "reason", "validation"))
+            raise _CostedError(str(exc), charged) from None
+
     async def parse(self, transcript: str, customers: list) -> dict:
         """M8-compatible proposal (a navigate result is not a proposal: refused here)."""
         result = await self.parse_intent(transcript, customers)
@@ -592,15 +630,23 @@ class OpenRouterIntentParser:
 # --------------------------------------------------------------------------- buffered sessions
 
 class _BufferedSession:
+    """Buffers PCM; uploads once at ``finish``.
+
+    M8C (docs/67 §3.5): no fixed peak threshold decides the upload any more (E-2). The connection
+    sets :attr:`upload_audio` from its endpointer before ``finish`` (any speech heard, or a manual
+    stop with at least 300 ms of audio). Left ``None`` (the benchmark, direct use), any non-empty
+    audio is uploaded."""
+
     simulation = False
 
     def __init__(self, on_event):
         self._on_event = on_event
         self._pcm = bytearray()
-        self._speech = False
         self._state = "listening"
         self._metrics: dict[str, float] = {}
         self.charged_nano = 0
+        self.upload_audio: bool | None = None
+        self.uploaded = False
 
     @property
     def metrics(self) -> dict:
@@ -611,8 +657,6 @@ class _BufferedSession:
         _validate_pcm_frame(pcm, max_frame_bytes=MAX_AUDIO_FRAME_BYTES, max_total_bytes=MAX_AUDIO_BYTES,
                             total_bytes=len(self._pcm))
         self._pcm += pcm
-        if not self._speech:
-            self._speech = any(abs(s[0]) > SPEECH_THRESHOLD for s in struct.iter_unpack("<h", pcm))
 
     async def finish(self) -> None:
         self._require_listening()
@@ -620,8 +664,10 @@ class _BufferedSession:
         pcm = bytes(self._pcm)
         self._metrics["audio_ms"] = audio_ms(len(pcm))
         text = ""
-        if pcm and self._speech:  # silent or empty capture: nothing is uploaded or paid
+        upload = bool(pcm) and (self.upload_audio is not False)
+        if upload:  # nothing is uploaded or paid for an empty capture or a no-speech endpoint
             started = time.perf_counter()
+            self.uploaded = True
             text = await self._recognize(pcm)
             self._metrics["request_ms"] = (time.perf_counter() - started) * 1000
         if type(text) is not str or len(" ".join(text.split())) > MAX_TRANSCRIPT_CHARS:
@@ -711,7 +757,7 @@ class GeminiAudioIntent:
     simulation = False
     model = GEMINI_AUDIO
 
-    def __init__(self, client: OpenRouterClient, *, roster=()):
+    def __init__(self, client: OpenRouterClient, *, roster=(), assistant: dict | None = None):
         if not isinstance(client, OpenRouterClient):
             raise VoiceError("Voice provider is not configured")
         self.client = client
@@ -719,16 +765,27 @@ class GeminiAudioIntent:
                 or any(type(u) is not str or not USERNAME_RE.fullmatch(u) for u in roster):
             raise VoiceError("Customer list unavailable")
         self.roster = sorted(set(roster))
+        #: M8C: ``{"aliases": {username: [...]}, "context": {...}}`` switches to the v3 assistant schema.
+        if assistant is not None and (type(assistant) is not dict or set(assistant) != {"aliases", "context"}):
+            raise VoiceError("Voice provider is not configured")
+        self.assistant = assistant
 
     def __repr__(self) -> str:
         return f"GeminiAudioIntent(model={self.model!r})"
 
     def request_body(self, pcm: bytes) -> dict:
         audio = base64.b64encode(wav_wrap(pcm)).decode("ascii")
-        user = [{"type": "text", "text": json.dumps({"known_customers": self.roster}, ensure_ascii=False)},
+        if self.assistant is not None:
+            from .assistant import AUDIO_ASSISTANT_SCHEMA, AUDIO_ASSISTANT_SYSTEM_PROMPT
+            data = {"known_customers": self.roster, "aliases": self.assistant["aliases"], **self.assistant["context"]}
+            prompt, name, schema = AUDIO_ASSISTANT_SYSTEM_PROMPT, "till_assistant_audio_intent", AUDIO_ASSISTANT_SCHEMA
+        else:
+            data = {"known_customers": self.roster}
+            prompt, name, schema = AUDIO_SYSTEM_PROMPT, "till_voice_audio_intent", AUDIO_INTENT_SCHEMA
+        user = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)},
                 {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}}]
-        messages = [{"role": "system", "content": AUDIO_SYSTEM_PROMPT}, {"role": "user", "content": user}]
-        return _chat_payload(self.model, messages, "till_voice_audio_intent", AUDIO_INTENT_SCHEMA)
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": user}]
+        return _chat_payload(self.model, messages, name, schema)
 
     def worst_nano(self, pcm: bytes) -> int:
         body = self.request_body(pcm)
@@ -747,7 +804,11 @@ class GeminiAudioIntent:
             CHAT_URL, self.request_body(pcm), model=self.model, kind="audio_intent",
             worst_nano=self.worst_nano(pcm), audio_ms=audio_ms(len(pcm)))
         try:
-            output = check_intent_shape(chat_json(data), fields=tuple(AUDIO_INTENT_PROPERTIES))
+            if self.assistant is not None:
+                from .assistant import check_assistant_shape
+                output = check_assistant_shape(chat_json(data), audio=True)
+            else:
+                output = check_intent_shape(chat_json(data), fields=tuple(AUDIO_INTENT_PROPERTIES))
         except VoiceError as exc:
             self.client.note(getattr(exc, "reason", "validation"))
             raise _CostedError(str(exc), charged) from None
@@ -771,7 +832,7 @@ class _AudioIntentSession(_BufferedSession):
         except _CostedError as exc:
             self.charged_nano = exc.cost_nano
             raise VoiceError(str(exc)) from None
-        self.intent_output = {k: output[k] for k in INTENT_FIELDS}
+        self.intent_output = {k: v for k, v in output.items() if k != "transcript"}
         return output["transcript"]
 
 
@@ -810,9 +871,11 @@ class OpenRouterSTTFactory:
 
 
 class GeminiAudioFactory:
-    """Per-session C adapters, given the seller's roster usernames for the prompt."""
+    """Per-session C adapters, given the seller's roster usernames for the prompt. M8C: an Ask Till
+    run passes ``assistant`` (aliases and context) and gets the v3 schema."""
 
     wants_roster = True
+    supports_assistant = True
 
     def __init__(self, client: OpenRouterClient):
         self.client = client
@@ -820,8 +883,8 @@ class GeminiAudioFactory:
     def __repr__(self) -> str:
         return "GeminiAudioFactory()"
 
-    def __call__(self, _text, *, roster=()):
-        return GeminiAudioIntent(self.client, roster=roster)
+    def __call__(self, _text, *, roster=(), assistant=None):
+        return GeminiAudioIntent(self.client, roster=roster, assistant=assistant)
 
 
 __all__ = ["OpenRouterClient", "HttpxTransport", "OpenRouterTranscriptionAdapter", "OpenRouterIntentParser",

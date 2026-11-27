@@ -71,7 +71,8 @@ class Run:
 
 def engine_for(tmp_path):
     clock = ManualClock(datetime(2026, 11, 27, 8, tzinfo=timezone.utc))
-    engine = OrderEngine(tmp_path / 'capture.db', clock=clock)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    engine = OrderEngine(tmp_path / "capture.db", clock=clock)
     provision_mock(engine)
     return engine
 

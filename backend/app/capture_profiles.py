@@ -7,6 +7,7 @@ recognition. Nothing here reads or writes files or contacts anything.
 """
 from __future__ import annotations
 
+import functools
 import math
 import random
 import struct
@@ -103,8 +104,17 @@ def build(name: str, description: str, *, seed: int, noise_dbfs: float | None, l
     return Profile(name, description, _pack(samples), speech_ms)
 
 
+@functools.lru_cache(maxsize=1)
+def _profiles() -> dict[str, Profile]:
+    return _build_profiles()
+
+
 def profiles() -> dict[str, Profile]:
-    """The docs/67 §7 profiles (deterministic)."""
+    """The docs/67 §7 profiles (deterministic; built once per process, copied per call)."""
+    return dict(_profiles())
+
+
+def _build_profiles() -> dict[str, Profile]:
     items = [
         build("quiet_mic", "Low-gain microphone: speech peaks about -45 dBFS over a -75 dBFS floor; 7 s quiet after.",
               seed=1, noise_dbfs=-75, lead_ms=400, words=4, peak_dbfs=-45, tail_ms=7000),
@@ -119,16 +129,22 @@ def profiles() -> dict[str, Profile]:
               peak_dbfs=-46, tail_ms=0, cut_ms=700),
         build("noise_only", "No speech: room noise at -55 dBFS for 8 s.",
               seed=6, noise_dbfs=-55, lead_ms=8000, words=0, peak_dbfs=-20, tail_ms=0),
-        build("digital_silence_then_noise", "Mic warms up with 500 ms of digital zeros, then -38 dBFS noise and "
-              "speech peaks -12 dBFS; 4 s noise after.", seed=7, noise_dbfs=None, lead_ms=0, words=0,
-              peak_dbfs=-12, tail_ms=0),
+        build("noisy_room_low_snr", "Noisy room, quiet talker: floor -40 dBFS (+/-3 dB wobble), speech peaks "
+              "-24 dBFS; 4 s noise after.", seed=8, noise_dbfs=-40, mod_db=3, lead_ms=400, words=4, peak_dbfs=-24,
+              tail_ms=4000),
     ]
     out = {p.name: p for p in items}
+    # Digital zeros, then low microphone hiss with soft speech: bounds abs_floor_dbfs from below.
+    hiss = build("_hiss", "", seed=9, noise_dbfs=-66, lead_ms=400, words=4, peak_dbfs=-36, tail_ms=4000)
+    out["zeros_then_hiss"] = Profile(
+        "zeros_then_hiss", "500 ms of digital zeros, then -66 dBFS hiss and speech peaks -36 dBFS; 4 s hiss after.",
+        b"\0" * SAMPLE_RATE + hiss.pcm, [(a + 500, b + 500) for a, b in hiss.speech_ms])
     # Digital zeros first (no floor estimate available), then loud noise with speech.
     loud = build("_loud", "", seed=7, noise_dbfs=-38, lead_ms=400, words=4, peak_dbfs=-12, tail_ms=4000)
     zeros = b"\0" * (SAMPLE_RATE * 2 // 2)  # 500 ms
     out["digital_silence_then_noise"] = Profile(
-        "digital_silence_then_noise", items[-1].description, zeros + loud.pcm,
+        "digital_silence_then_noise", "Mic warms up with 500 ms of digital zeros, then -38 dBFS noise and "
+        "speech peaks -12 dBFS; 4 s noise after.", zeros + loud.pcm,
         [(a + 500, b + 500) for a, b in loud.speech_ms])
     return out
 
@@ -147,3 +163,52 @@ if __name__ == "__main__":  # pragma: no cover - operator summary
     for p in profiles().values():
         print(f"{p.name:28s} {p.duration_ms:6d} ms  speech {p.speech_ms[:1]}..{p.speech_end_ms}  "
               f"legacy speech frames {legacy_peak_frames(p.pcm)}/{len(frames(p.pcm))}")
+
+
+# --------------------------------------------------------------------------- tuning (docs/68 §2)
+
+#: What the endpointer must do on each profile with the default 700 ms window.
+EXPECTED_STOP = {"noisy_room_low_snr": "silence", "zeros_then_hiss": "silence", "quiet_mic": "silence", "noisy_room": "silence", "clean_then_silence": "silence",
+                 "speech_at_start": "silence", "noise_only": "no_speech", "digital_silence_then_noise": "silence",
+                 "manual_stop_mid_word": None}
+
+
+def evaluate(margin_db: float, abs_floor_dbfs: float, silence_ms: int = 700) -> dict:
+    """Replay every profile through an :class:`app.endpointer.Endpointer`; report pass/fail per profile.
+
+    A speech profile passes when it stops on ``silence`` within -150..+250 ms of ``speech end +
+    silence_ms`` and its first speech is within 100 ms of the real onset; ``noise_only`` must stop on
+    ``no_speech`` at 6 s; ``manual_stop_mid_word`` (no automatic stop expected) must still hear speech."""
+    from .endpointer import Endpointer
+    out = {}
+    for name, prof in profiles().items():
+        ep = Endpointer(silence_ms, margin_db=margin_db, abs_floor_dbfs=abs_floor_dbfs)
+        stop_at = None
+        for chunk in frames(prof.pcm):
+            if ep.push(chunk):
+                stop_at = ep.audio_ms
+                break
+        ep.finish()
+        want = EXPECTED_STOP[name]
+        if want == "silence":
+            target = prof.speech_end_ms + silence_ms
+            ok = (ep.stop_reason == "silence" and target - 150 <= stop_at <= target + 250
+                  and ep.first_speech_ms is not None and abs(ep.first_speech_ms - prof.speech_ms[0][0]) <= 100)
+        elif want == "no_speech":
+            ok = ep.stop_reason == "no_speech" and stop_at == 6000
+        else:
+            ok = ep.stop_reason is None and ep.speech_ms > 0
+        out[name] = {"ok": ok, "reason": ep.stop_reason, "stop_ms": stop_at, "first": ep.first_speech_ms,
+                     "speech_ms": ep.speech_ms, "floor": round(ep.floor, 1) if ep.floor is not None else None,
+                     "reestimates": ep.reestimates}
+    return out
+
+
+def tune(margins=range(4, 17, 2), floors=range(-78, -47, 3)) -> list[tuple[float, float, int]]:
+    """Grid search: (margin_db, abs_floor_dbfs, profiles passed)."""
+    rows = []
+    for margin in margins:
+        for floor in floors:
+            result = evaluate(float(margin), float(floor))
+            rows.append((float(margin), float(floor), sum(r["ok"] for r in result.values())))
+    return rows

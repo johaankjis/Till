@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { formatTranscriptLines, heardLine } from '../src/merchant-lens'
+import { TAIL_GRACE_MS } from '../src/assistant-contract'
 import { MIC_FORMAT_ERROR, classifyVoiceError } from '../src/merchant-nav'
 import { VOICE_CHARGE_SUBSTATES, voiceChargeSubstate } from '../src/merchant-model'
 import { parseServerMessage } from '../src/ws-client'
@@ -118,7 +119,7 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
       primary: ['Opening microphone...', 'Wait for LISTENING prompt'],
       footer: ['1/2 > [Cancel]', 'Down: [< Back Home]'],
     })
-    expect(micStarts(h)).toBe(0) // the mic opens only on the server ACK
+    expect(micStarts(h)).toBe(1) // M8C (E-3): the mic opens at Start; frames wait for the ACK
     h.app.handleVoiceListening(listening('v1'))
     expect(micStarts(h)).toBe(1)
     expect(lines(h)).toEqual({
@@ -132,6 +133,10 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     expect(lines(h).primary).toEqual(['charge johaan zero point', 'three grams'])
     expect(lines(h).status).toBe('* LISTENING | LIVE')
     click(h)
+    // M8C (E-4): PROCESSING at once; the mic keeps forwarding for the tail grace, then closes.
+    expect(sub(h)).toBe('PROCESSING')
+    expect(h.sent.at(-1)).not.toEqual({ type: 'listen_stop' })
+    h.clock.advance(TAIL_GRACE_MS)
     expect(h.sent.at(-1)).toEqual({ type: 'listen_stop' })
     expect(h.mic.calls.at(-1)).toEqual({ kind: 'stop', arg: 'tap' })
     expect(sub(h)).toBe('PROCESSING')
@@ -473,12 +478,13 @@ describe('M8 mic gates, format check, double-tap, disconnect and watcher', () =>
     }
   })
 
-  it('a server simulation ACK to a native start is refused (mic stays closed)', () => {
+  it('a server simulation ACK to a native start is refused (the mic opened at Start is closed)', () => {
     const h = voiceHarness()
     open(h, 'voice')
     click(h)
     h.app.handleVoiceListening(listening('v1', true))
-    expect(micStarts(h)).toBe(0)
+    expect(micStarts(h)).toBe(1)
+    expect(h.mic.calls.at(-1)?.kind).toBe('stop')
     expect(sub(h)).toBe('VOICE_ERROR')
     expect(sentTypes(h)).toContain('discard_draft')
   })
@@ -508,13 +514,15 @@ describe('M8 mic gates, format check, double-tap, disconnect and watcher', () =>
     expect(sub(h)).toBe('VOICE_ERROR')
   })
 
-  it('1.5 s of silence after speech auto-stops (mic closed, listen_stop) without a click', () => {
+  it('M8C: silence never stops the client; the server endpointer\'s processing closes the mic', () => {
     const h = voiceHarness()
     listenOn(h, 'v1')
     h.app.sendVoiceAudioFrame(frame3200(true), { source: 'native' })
-    for (let i = 0; i < 15; i += 1) h.app.sendVoiceAudioFrame(frame3200(), { source: 'native' })
-    expect(h.sent.at(-1)).toEqual({ type: 'listen_stop' })
-    expect(h.mic.calls.at(-1)?.kind).toBe('stop')
+    for (let i = 0; i < 30; i += 1) h.app.sendVoiceAudioFrame(frame3200(), { source: 'native' })
+    expect(sentTypes(h)).not.toContain('listen_stop')
+    expect(h.mic.calls.at(-1)?.kind).toBe('start')
+    h.app.handleVoiceProcessing(processing('v1'))
+    expect(h.mic.calls.at(-1)).toEqual({ kind: 'stop', arg: 'processing' })
     expect(sub(h)).toBe('PROCESSING')
   })
 

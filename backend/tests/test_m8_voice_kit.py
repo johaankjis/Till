@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.endpointer import endpoint_config
 from app import voice_kit
 from app.auth import Auth
 from app.orders import ManualClock, OrderEngine
@@ -81,7 +82,8 @@ def test_offline_kit_serves_mock_payments_with_simulated_voice_on_loopback(mock_
     assert kwargs == {"host": "127.0.0.1", "port": 8123, "workers": 1, "access_log": False}
     state_ = snapshot(app, mock_db)
     assert state_["simulation"] is True and state_["mode"] == "mock"
-    assert state_["voice"] == {"live_configured": False, "stack": "offline", "endpoint_ms": 700}
+    assert state_["voice"] == {"live_configured": False, "stack": "offline", "endpoint_ms": 700,
+                               "endpoint": endpoint_config(700)}
     assert "voice_proposal" in state_["capabilities"]
     names = {c["username"] for c in state_["customers"]}
     assert {"alex", "bob", "maria_coffee_roasters", "maria_santos", "johaan_jis"} <= names
@@ -97,7 +99,8 @@ def test_live_kit_composition_without_any_network(mock_db, tmp_path, capsys):
     out = capsys.readouterr()
     assert DG_KEY not in out.out + out.err and CL_KEY not in out.out + out.err
     assert "claude-opus-5-5" in out.out
-    assert snapshot(app, mock_db)["voice"] == {"live_configured": True, "stack": "direct", "endpoint_ms": 700}
+    assert snapshot(app, mock_db)["voice"] == {"live_configured": True, "stack": "direct", "endpoint_ms": 700,
+                                                 "endpoint": endpoint_config(700)}
 
 
 def test_live_factory_and_parser_settings(mock_db, tmp_path):

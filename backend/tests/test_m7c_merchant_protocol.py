@@ -123,7 +123,7 @@ class TestSnapshotRoster:
             assert [c["username"] for c in initial["customers"]] == \
                 ["alex", "bob", "maria_coffee_roasters", VIP]
             assert initial["capabilities"] == ["prepare_params", "customers", "list_orders", "get_order",
-                                             "voice_proposal", "voice_navigate"]
+                                             "voice_proposal", "voice_navigate", "assistant"]
             for customer in initial["customers"]:
                 assert set(customer) == {"customer_id", "username"}
             text = json.dumps(initial["customers"])

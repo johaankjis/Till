@@ -18,6 +18,7 @@
  * Does NOT claim physical Even G2 microphone PCM cadence, native simulator, or vendor STT latency.
  */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { TAIL_GRACE_MS } from '../src/assistant-contract'
 import { TillFlowStore } from '../src/flow-state'
 import type { MockNativeTransport } from '../src/mock-transport'
 import {
@@ -165,8 +166,10 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
       flow.applySnapshot(makeSnapshot({ simulation: false }), true)
       await controller.flush()
 
-      // Tap 1: sends listen_start (simulation:false, no simulation_text); mic MUST NOT open yet!
+      // Tap 1: sends listen_start (simulation:false, no simulation_text); M8C (E-3): the gated mic
+      // opens at Start so the first words are kept.
       transport.emitTap()
+      await flushMicrotasks()
       await controller.flush()
       expect(sent).toEqual([
         {
@@ -175,30 +178,31 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
           audio_format: CANDIDATE_AUDIO_FORMAT,
         },
       ])
-      expect(getAudioControlCalls(transport)).toHaveLength(0)
+      expect(getAudioControlCalls(transport)).toEqual([{ isOpen: true, source: 'glasses' }])
 
-      // Audio frame before listening ACK MUST be ignored and MUST NOT trigger CLICK_EVENT
+      // Audio before the listening ACK is buffered (not sent) and MUST NOT trigger CLICK_EVENT
       transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
       expect(sentPcm).toHaveLength(0)
       expect(sent).toHaveLength(1)
 
-      // Server ACKs live listening -> SDK opens AudioInputSource.Glasses
+      // Server ACKs live listening -> the buffered frame is flushed; no second audioControl call
       flow.handleVoiceListening({ type: 'listening', voice_id: 'v-native-1', simulation: false })
       await flushMicrotasks()
       await controller.flush()
       expect(controller.micOpen).toBe(true)
       expect(getAudioControlCalls(transport)).toEqual([{ isOpen: true, source: 'glasses' }])
+      expect(sentPcm).toHaveLength(1)
 
       // Glasses audioPcm forwards raw binary PCM and NEVER triggers CLICK_EVENT
       const glassesFrame = makeSpeechPcm(3200, 4200)
       transport.emitAudioFrame(glassesFrame, 'glasses')
-      expect(sentPcm).toHaveLength(1)
-      expect(sentPcm[0].byteLength).toBe(3200)
+      expect(sentPcm).toHaveLength(2)
+      expect(sentPcm[1].byteLength).toBe(3200)
       expect(sent).toHaveLength(1) // no spurious listen_stop from audioEvent
 
       // Phone audioPcm MUST be ignored
       transport.emitAudioFrame(makeSpeechPcm(3200, 5000), 'phone')
-      expect(sentPcm).toHaveLength(1)
+      expect(sentPcm).toHaveLength(2)
 
       // Long-press / release / menuItemClick MUST be ignored during listening
       transport.emitLongPress()
@@ -207,8 +211,15 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
       expect(sent).toHaveLength(1)
       expect(controller.micOpen).toBe(true)
 
-      // Tap 2: stops mic FIRST via audioControl(false) and sends listen_stop
+      // Tap 2 (M8C E-4): PROCESSING at once; frames still arriving in the 250 ms tail are sent;
+      // then the mic closes FIRST via audioControl(false) and listen_stop is sent.
       transport.emitTap()
+      await flushMicrotasks()
+      expect(flow.getState().voice?.phase).toBe('stopping')
+      expect(sent).toHaveLength(1)
+      transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
+      expect(sentPcm).toHaveLength(3)
+      await new Promise(resolve => setTimeout(resolve, TAIL_GRACE_MS + 30))
       await flushMicrotasks()
       await controller.flush()
       expect(controller.micOpen).toBe(false)
@@ -220,7 +231,7 @@ describe('Till M3 voice over real Even Hub SDK 0.0.16 (offline mock transport)',
 
       // Late audio frame after stop is ignored
       transport.emitAudioFrame(makeSpeechPcm(3200), 'glasses')
-      expect(sentPcm).toHaveLength(1)
+      expect(sentPcm).toHaveLength(3)
 
       // Complete voice -> CONFIRM -> explicit M2 confirm
       flow.handleVoiceProcessing({ type: 'processing', voice_id: 'v-native-1' })

@@ -55,10 +55,13 @@ import {
   type VoiceProposalMessage,
 } from './types'
 import {
-  pcmByteLengthToDurationMs,
-  pcmHasSpeechEnergy,
+  PreAckBuffer,
+  emptyClientCaptureStats,
+  recordSdkFrame,
   splitAlignedPcmFrames,
+  type ClientCaptureStats,
 } from './voice-audio'
+import { TAIL_GRACE_MS, type AssistantListenFields } from './assistant-contract'
 import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
 
 export const DEFAULT_CELEBRATION_DURATION_MS = 4000
@@ -72,7 +75,10 @@ export const DEFAULT_UNDERPAID_ACCENT_DELAY_MS = 150
 export const DEFAULT_TARGET_SETTLING_DELAY_MS = 150
 export const DEFAULT_CONFIRM_RETRY_TIMEOUT_MS = 5000
 export const DEFAULT_MAX_VOICE_DURATION_MS = MAX_VOICE_SECONDS * 1000
+/** @deprecated M8C: the client has no silence detector (docs/67 §3.5); kept for importers only. */
 export const DEFAULT_VOICE_SILENCE_STOP_MS = VOICE_SILENCE_STOP_MS
+/** M8C: the mic opens at Start; without a `listening` ACK by then the run is abandoned (mic off). */
+export const DEFAULT_VOICE_START_TIMEOUT_MS = 6000
 
 export type ConnectionState =
   | 'unpaired'
@@ -177,6 +183,8 @@ export interface TillFlowState {
   nativeVoiceGate: NativeVoiceGateConfig
   voice: VoiceSessionState | null
   lastVoiceMetrics: VoiceMetricsState | null
+  /** M8C client capture counters of the latest voice run (docs/67 §3.6; companion only). */
+  clientCaptureStats: ClientCaptureStats
   paidView: PaidViewState | null
   animationsEnabled: boolean
   reducedMotion: boolean
@@ -222,6 +230,7 @@ export interface TillFlowOptions {
   paidFinalRevealDelayMs?: number
   confirmRetryTimeoutMs?: number
   maxVoiceDurationMs?: number
+  /** @deprecated M8C: ignored; the backend endpointer is the only automatic stop. */
   voiceSilenceStopMs?: number
   initialInputMode?: ChargeInputMode
   initialSimulationText?: string
@@ -449,7 +458,6 @@ export class TillFlowStore {
   private readonly paidFinalRevealDelayMs: number
   private readonly confirmRetryTimeoutMs: number
   private readonly maxVoiceDurationMs: number
-  private readonly voiceSilenceStopMs: number
   private readonly merchantNavigation: boolean
 
   private animationsEnabled: boolean
@@ -503,7 +511,11 @@ export class TillFlowStore {
   private paidAccentTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
   private voiceMaxDurationTimer: ReturnType<typeof setTimeout> | null = null
-  private voiceSilenceTimer: ReturnType<typeof setTimeout> | null = null
+  /** M8C tail grace after a manual Stop (docs/67 §3.5): frames keep flowing until it fires. */
+  private voiceTailTimer: ReturnType<typeof setTimeout> | null = null
+  private voiceTailActive = false
+  private readonly voicePreAck = new PreAckBuffer()
+  private clientCaptureStats: ClientCaptureStats = emptyClientCaptureStats()
 
   constructor(options: TillFlowOptions) {
     this.sendCommand = options.sendCommand
@@ -529,7 +541,6 @@ export class TillFlowStore {
     )
     this.confirmRetryTimeoutMs = options.confirmRetryTimeoutMs ?? DEFAULT_CONFIRM_RETRY_TIMEOUT_MS
     this.maxVoiceDurationMs = options.maxVoiceDurationMs ?? DEFAULT_MAX_VOICE_DURATION_MS
-    this.voiceSilenceStopMs = options.voiceSilenceStopMs ?? DEFAULT_VOICE_SILENCE_STOP_MS
     this.merchantNavigation = options.merchantNavigation === true
     this.inputMode = options.initialInputMode ?? 'hardcoded_m2'
     this.simulationText = (options.initialSimulationText ?? DEFAULT_SIMULATION_VOICE_TEXT)
@@ -657,6 +668,7 @@ export class TillFlowStore {
       simulationText: this.simulationText,
       nativeVoiceGate: { ...this.nativeVoiceGate },
       voice: this.voice ? { ...this.voice } : null,
+      clientCaptureStats: { ...this.clientCaptureStats },
       lastVoiceMetrics: this.lastVoiceMetrics
         ? {
             ...this.lastVoiceMetrics,
@@ -1286,9 +1298,9 @@ export class TillFlowStore {
         this.emit()
         return
       }
-      this.voice.nativeMicActive = true
-      this.nativeAudioHooks?.startCapture(message.voice_id)
+      this.ensureNativeCaptureStarted()
     }
+    this.flushPreAckAudio()
 
     this.emit()
   }
@@ -1363,99 +1375,96 @@ export class TillFlowStore {
   }
 
   /**
-   * Streams raw PCM audio frames ONLY between `listening` ACK and `listen_stop`.
-   * Enforces s16le even alignment, <= 64,000 bytes/frame, <= 960,000 total bytes,
-   * and 1.5s PCM silence-after-speech automatic capture stop.
+   * M8C capture path (docs/67 §3.5). Frames are sent only for the active run:
+   * - `starting` (Start tapped, no ACK yet): kept in order in the pre-ACK buffer (at most 1.5 s;
+   *   later frames are dropped and counted) and flushed right after the `listening` ACK;
+   * - `listening`: sent;
+   * - `stopping` during the 250 ms tail grace after a manual Stop: sent (the last words);
+   * - anything else: counted as post-stop and never sent.
+   * Enforces s16le even alignment, <= 64,000 bytes/frame and <= 960,000 total bytes. There is NO
+   * client silence detector: the backend endpointer is the only automatic stop.
    */
   sendVoiceAudioFrame(
     pcm: Uint8Array,
     options?: { source?: 'simulated' | 'native' },
   ): SendVoiceAudioResult {
-    if (!this.voice || this.voice.phase !== 'listening' || !this.voice.voiceId) {
-      return {
-        sentBytes: 0,
-        framesSent: 0,
-        stopped: false,
-        rejectedReason: 'Cannot send PCM audio outside active listening ACK state',
-      }
+    if (options?.source === 'native' && pcm instanceof Uint8Array) {
+      recordSdkFrame(this.clientCaptureStats, pcm.byteLength)
+    }
+    const reject = (reason: string): SendVoiceAudioResult => ({
+      sentBytes: 0,
+      framesSent: 0,
+      stopped: false,
+      rejectedReason: reason,
+    })
+    if (!this.voice) {
+      this.clientCaptureStats.post_stop_frames_dropped += 1
+      return reject('Cannot send PCM audio outside active listening ACK state')
     }
     if (options?.source === 'native' && this.voice.requestedSimulation) {
-      return {
-        sentBytes: 0,
-        framesSent: 0,
-        stopped: false,
-        rejectedReason: 'Native audio frames are ignored during simulated voice preview',
-      }
+      return reject('Native audio frames are ignored during simulated voice preview')
     }
-
-    const remainingBytes = MAX_AUDIO_BYTES - this.voice.audioBytesSent
-    const split = splitAlignedPcmFrames(pcm, remainingBytes)
-    if (!split.ok) {
-      const reason = split.error ?? 'Invalid PCM audio frame'
-      this.abortVoiceSession('unaligned_pcm', this.connection === 'authenticated')
-      this.setVoiceError(reason)
-      this.lastEventLabel = 'voice:error(unaligned_pcm)'
+    if (this.voice.phase === 'starting') {
+      if (!(pcm instanceof Uint8Array) || pcm.byteLength % 2 !== 0) {
+        return this.failVoiceAudio(splitAlignedPcmFrames(pcm).error ?? 'Invalid PCM audio frame')
+      }
+      if (this.voicePreAck.push(pcm)) {
+        this.clientCaptureStats.pre_ack_frames_buffered += 1
+        return { sentBytes: 0, framesSent: 0, stopped: false }
+      }
+      this.clientCaptureStats.pre_ack_frames_dropped += 1
+      return reject('Pre-ACK audio buffer is full')
+    }
+    const inTail = this.voice.phase === 'stopping' && this.voiceTailActive
+    if ((this.voice.phase !== 'listening' && !inTail) || !this.voice.voiceId) {
+      this.clientCaptureStats.post_stop_frames_dropped += 1
+      return reject('Cannot send PCM audio outside active listening ACK state')
+    }
+    const result = this.forwardVoiceAudio(pcm, inTail)
+    if (!result.stopped && result.framesSent > 0) {
+      this.lastEventLabel = `voice:pcm(${this.voice?.audioBytesSent ?? 0}B)`
       this.emit()
-      return {
-        sentBytes: 0,
-        framesSent: 0,
-        stopped: true,
-        rejectedReason: reason,
-      }
     }
+    return result
+  }
 
+  /** Sends one SDK frame (split into <= 64,000-byte frames) for the active run; the byte cap stops. */
+  private forwardVoiceAudio(pcm: Uint8Array, inTail: boolean): SendVoiceAudioResult {
+    const voice = this.voice
+    if (!voice) return { sentBytes: 0, framesSent: 0, stopped: true }
+    const split = splitAlignedPcmFrames(pcm, MAX_AUDIO_BYTES - voice.audioBytesSent)
+    if (!split.ok) {
+      return this.failVoiceAudio(split.error ?? 'Invalid PCM audio frame')
+    }
     let sentBytes = 0
     let framesSent = 0
-    let hadSpeech = false
     for (const frame of split.frames) {
-      const ok = this.sendBinaryAudio(frame)
-      if (!ok) {
+      if (!this.sendBinaryAudio(frame)) {
         this.abortVoiceSession('binary_send_failed', false)
         this.setVoiceError('Audio send failed; repeat charge')
         this.lastEventLabel = 'voice:error(binary_send_failed)'
         this.emit()
-        return {
-          sentBytes,
-          framesSent,
-          stopped: true,
-          rejectedReason: 'WebSocket binary audio send failed',
-        }
+        return { sentBytes, framesSent, stopped: true, rejectedReason: 'WebSocket binary audio send failed' }
       }
       sentBytes += frame.byteLength
       framesSent += 1
-      this.voice.audioBytesSent += frame.byteLength
-      this.voice.audioFramesSent += 1
-      if (pcmHasSpeechEnergy(frame)) {
-        hadSpeech = true
-      }
+      voice.audioBytesSent += frame.byteLength
+      voice.audioFramesSent += 1
     }
-
-    let stopped = false
-    if (sentBytes > 0) {
-      if (hadSpeech) {
-        this.voice.speechDetected = true
-        this.voice.silenceAccumulatedMs = 0
-        this.scheduleVoiceSilenceTimer(this.voice.voiceId)
-      } else if (this.voice.speechDetected) {
-        this.voice.silenceAccumulatedMs += pcmByteLengthToDurationMs(sentBytes)
-        if (this.voice.silenceAccumulatedMs >= this.voiceSilenceStopMs) {
-          this.stopListeningInternal('silence_pcm')
-          stopped = true
-        }
-      }
-    }
-
-    if (!stopped && (this.voice.audioBytesSent >= MAX_AUDIO_BYTES || split.limitReached)) {
+    if (inTail && framesSent > 0) this.clientCaptureStats.tail_frames_sent += 1
+    if (!inTail && (voice.audioBytesSent >= MAX_AUDIO_BYTES || split.limitReached)) {
       this.stopListeningInternal('max_bytes')
-      stopped = true
+      return { sentBytes, framesSent, stopped: true }
     }
+    return { sentBytes, framesSent, stopped: false }
+  }
 
-    if (!stopped && framesSent > 0) {
-      this.lastEventLabel = `voice:pcm(${this.voice.audioBytesSent}B)`
-      this.emit()
-    }
-
-    return { sentBytes, framesSent, stopped }
+  private failVoiceAudio(reason: string): SendVoiceAudioResult {
+    this.abortVoiceSession('unaligned_pcm', this.connection === 'authenticated')
+    this.setVoiceError(reason)
+    this.lastEventLabel = 'voice:error(unaligned_pcm)'
+    this.emit()
+    return { sentBytes: 0, framesSent: 0, stopped: true, rejectedReason: reason }
   }
 
   /**
@@ -2037,6 +2046,9 @@ export class TillFlowStore {
     simulation: boolean
     simulationText?: string
     selectedOrderCode?: string
+    /** M8C Ask Till opt-in (docs/67 §3.1); only when the backend advertises `assistant`. */
+    assistant?: boolean
+    context?: AssistantListenFields['context']
   }): void {
     // New listen replaces any prior unconfirmed draft or voice error, and cancels any pending motion sequence.
     this.cancelMotionSequence()
@@ -2044,10 +2056,14 @@ export class TillFlowStore {
     this.voiceError = null
     this.lastAcceptedVoiceId = null
 
-    const cmd: ListenStartCommand = {
+    const cmd: ListenStartCommand & Partial<AssistantListenFields> = {
       type: 'listen_start',
       simulation: params.simulation,
       audio_format: { ...CANDIDATE_AUDIO_FORMAT },
+    }
+    if (params.assistant === true) {
+      cmd.assistant = true
+      if (params.context !== undefined) cmd.context = { ...params.context }
     }
     if (params.simulation && params.simulationText !== undefined) {
       cmd.simulation_text = params.simulationText
@@ -2078,6 +2094,12 @@ export class TillFlowStore {
       selectedOrderCode: params.selectedOrderCode ?? null,
     }
     this.lastEventLabel = params.simulation ? 'listen_start:sim' : 'listen_start:native'
+    // M8C (E-3): the mic opens at Start, not at the ACK; frames until the ACK are buffered.
+    this.voicePreAck.clear()
+    this.voiceTailActive = false
+    this.clientCaptureStats = emptyClientCaptureStats()
+    this.scheduleVoiceStartTimer()
+    if (!params.simulation) this.ensureNativeCaptureStarted()
 
     if (this.isEffectiveAllMotionEnabled()) {
       this.startMotionSequence(
@@ -2100,14 +2122,40 @@ export class TillFlowStore {
     this.emit()
   }
 
+  /**
+   * M8C (E-4): a manual Stop shows PROCESSING at once (phase `stopping`), keeps forwarding frames
+   * for `TAIL_GRACE_MS`, then closes the mic and sends `listen_stop`. Other stops (the hard maximum,
+   * the byte cap, a simulated run) close the mic and send `listen_stop` immediately. A server
+   * `processing` frame arriving during the tail closes the mic and ends the tail without a
+   * `listen_stop` (the server has already stopped).
+   */
   private stopListeningInternal(reason: string): void {
     if (!this.voice || this.voice.phase !== 'listening') return
     this.cancelMotionSequence()
-    this.stopNativeCaptureIfActive(reason)
     this.clearVoiceTimers()
+    this.voice.phase = 'stopping'
+    if (reason === 'tap' && this.voice.nativeMicActive && TAIL_GRACE_MS > 0) {
+      const voiceId = this.voice.voiceId
+      this.voiceTailActive = true
+      this.voiceTailTimer = this.scheduler.setTimeout(() => {
+        this.voiceTailTimer = null
+        if (this.voice?.phase === 'stopping' && this.voice.voiceId === voiceId && this.voiceTailActive) {
+          this.completeListenStop(reason)
+        }
+      }, TAIL_GRACE_MS)
+      this.lastEventLabel = `listen_stop:tail(${reason})`
+      this.emit()
+      return
+    }
+    this.completeListenStop(reason)
+  }
+
+  /** Closes the mic (first), then sends `listen_stop`. */
+  private completeListenStop(reason: string): void {
+    this.stopNativeCaptureIfActive(reason)
+    if (!this.voice) return
     const sent = this.sendCommand({ type: 'listen_stop' })
     if (sent) {
-      this.voice.phase = 'stopping'
       this.lastEventLabel = `listen_stop:${reason}`
     } else {
       this.voice = null
@@ -2129,10 +2177,37 @@ export class TillFlowStore {
     }
   }
 
+  /**
+   * Closes the native mic if open. Every exit path goes through here (tap after the tail, the hard
+   * maximum, processing, a result, cancel, double-tap, errors, disconnect, leaving the screen); it
+   * also ends any tail grace and drops buffered pre-ACK audio.
+   */
   private stopNativeCaptureIfActive(reason: string): void {
+    this.clearVoiceTailTimer()
+    this.voicePreAck.clear()
     if (this.voice?.nativeMicActive) {
       this.voice.nativeMicActive = false
       this.nativeAudioHooks?.stopCapture(reason)
+    }
+  }
+
+  /** Opens the native mic for the active run (at Start; again at the ACK if it is not open). */
+  private ensureNativeCaptureStarted(): void {
+    if (!this.voice || this.voice.requestedSimulation || this.voice.nativeMicActive || !this.nativeAudioHooks) return
+    this.voice.nativeMicActive = true
+    this.nativeAudioHooks.startCapture(this.voice.voiceId ?? 'pending-ack')
+  }
+
+  /** After the `listening` ACK: send the frames buffered since Start, in order. */
+  private flushPreAckAudio(): void {
+    const frames = this.voicePreAck.drain()
+    for (const frame of frames) {
+      if (!this.voice || this.voice.phase !== 'listening') {
+        this.clientCaptureStats.pre_ack_frames_dropped += 1
+        continue
+      }
+      const result = this.forwardVoiceAudio(frame, false)
+      if (result.stopped) break
     }
   }
 
@@ -2334,6 +2409,7 @@ export class TillFlowStore {
     }, this.confirmRetryTimeoutMs)
   }
 
+  /** The client's only automatic stop: the hard maximum (a safety net behind the backend endpointer). */
   private scheduleVoiceMaxDurationTimer(voiceId: string): void {
     this.clearVoiceMaxDurationTimer()
     this.voiceMaxDurationTimer = this.scheduler.setTimeout(() => {
@@ -2344,18 +2420,19 @@ export class TillFlowStore {
     }, this.maxVoiceDurationMs)
   }
 
-  private scheduleVoiceSilenceTimer(voiceId: string): void {
-    this.clearVoiceSilenceTimer()
-    this.voiceSilenceTimer = this.scheduler.setTimeout(() => {
-      this.voiceSilenceTimer = null
-      if (
-        this.voice?.phase === 'listening' &&
-        this.voice.voiceId === voiceId &&
-        this.voice.speechDetected
-      ) {
-        this.stopListeningInternal('silence_timeout')
+  /** The mic is open from Start: a run whose ACK never comes is abandoned with the mic closed. */
+  private scheduleVoiceStartTimer(): void {
+    this.clearVoiceMaxDurationTimer()
+    const voice = this.voice
+    this.voiceMaxDurationTimer = this.scheduler.setTimeout(() => {
+      this.voiceMaxDurationTimer = null
+      if (this.voice !== null && this.voice === voice && this.voice.phase === 'starting') {
+        this.abortVoiceSession('start_timeout', this.connection === 'authenticated')
+        this.setVoiceError('Voice did not start; try again')
+        this.lastEventLabel = 'voice:error(start_timeout)'
+        this.emit()
       }
-    }, this.voiceSilenceStopMs)
+    }, Math.min(DEFAULT_VOICE_START_TIMEOUT_MS, this.maxVoiceDurationMs))
   }
 
   private discardLocalDraftOnly(): void {
@@ -2400,16 +2477,17 @@ export class TillFlowStore {
     }
   }
 
-  private clearVoiceSilenceTimer(): void {
-    if (this.voiceSilenceTimer !== null) {
-      this.scheduler.clearTimeout(this.voiceSilenceTimer)
-      this.voiceSilenceTimer = null
+  private clearVoiceTailTimer(): void {
+    this.voiceTailActive = false
+    if (this.voiceTailTimer !== null) {
+      this.scheduler.clearTimeout(this.voiceTailTimer)
+      this.voiceTailTimer = null
     }
   }
 
+  /** Capture timers except the tail grace (ended only by `stopNativeCaptureIfActive`). */
   private clearVoiceTimers(): void {
     this.clearVoiceMaxDurationTimer()
-    this.clearVoiceSilenceTimer()
   }
 
   private clearTimers(): void {
@@ -2417,6 +2495,7 @@ export class TillFlowStore {
     this.clearCelebrationTimer()
     this.clearConfirmRetryTimer()
     this.clearVoiceTimers()
+    this.clearVoiceTailTimer()
   }
 
   private emit(): void {
