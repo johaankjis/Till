@@ -99,6 +99,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 64 | [M8B integration and review](64-m8b-integration-and-review.md) | Integrated commits, removal of client-fabricated preview navigation, fresh Argon review of f583838 (approved with findings, fixed; reliability note), regressions, kit rehearsal; paid benchmark not yet run |
 | 65 | [M8B paid benchmark investigation](65-m8b-paid-benchmark-investigation.md) | Haiku 5.5 default reasoning broke stacks A/B (fixed: `reasoning.effort none`, reproduced offline); missing clips (bench-audio progress, continue, paid-run refusal); Gemini plain-03 diagnosis path; sanitized per-request diagnostics, progress, `s bench-errors`; rehearsal incident disclosed |
 | 66 | [M8B second benchmark and intent models](66-m8b-second-benchmark-and-intent-models.md) | Haiku 400 hypotheses (provider without structured outputs; type-array schema) with safe changes; Gemini 3.6 Flash default text intent; 8-model registry with provider filters; text-only stack T; 22-case smoke sample; exact decimals verified; plain-05 timeout |
+| 67 | [M8C Ask Till plan and contract](67-m8c-ask-till-plan-and-contract.md) | Capture evidence E-1..E-6 (peak thresholds, upload gate, pre-ACK drop, tail loss, two detectors, no diagnostics); assistant architecture; frames, reset, safety rules, endpointer, capture stats; schema v3 and context; aliases outside the ledger; Ask Till UI; work split |
 
 ## References
 
