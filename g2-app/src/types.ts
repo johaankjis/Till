@@ -132,7 +132,25 @@ export type BackendCapability =
   | 'get_order'
   /** M8: voice yields `voice_proposal` (form fill only); absent on pre-M8 backends. */
   | 'voice_proposal'
+  /** M8B: voice also yields `voice_navigate` (top-level screen jumps only); absent on pre-M8B backends. */
+  | 'voice_navigate'
   | (string & {})
+
+export type VoiceStackId =
+  | 'offline'
+  | 'or-nova3'
+  | 'or-parakeet'
+  | 'or-gemini-audio'
+  | 'direct'
+  | (string & {})
+
+export type VoiceNavigateTarget =
+  | 'HOME'
+  | 'TODAY'
+  | 'PENDING'
+  | 'HISTORY'
+  | 'CUSTOMERS'
+  | 'STATUS'
 
 /** M7C (d) read-only reconciliation provenance (display only; docs/42-44). */
 export type OrderReconciliation =
@@ -165,7 +183,13 @@ export interface SnapshotMessage {
   open_orders: OrderSnapshot[]
   recent_terminal_orders: OrderSnapshot[]
   problems: ProblemSnapshot[]
-  voice?: { live_configured: boolean }
+  voice?: {
+    live_configured: boolean
+    /** M8B: active voice stack name (`offline` | `or-nova3` | `or-parakeet` | `or-gemini-audio` | `direct`); optional. */
+    stack?: VoiceStackId
+    /** M8B: server silence endpointing window in ms; optional. */
+    endpoint_ms?: number
+  }
   simulation?: boolean
   mode?: 'mock' | 'testnet-demo' | (string & {})
   network?: string
@@ -228,6 +252,18 @@ export interface VoiceProposalMessage {
   simulation: boolean
 }
 
+/**
+ * M8B (docs/61 §3 C-2, docs/63): a finished voice interaction yields a top-level screen jump,
+ * never a draft or an order. Only the six closed-enum targets are accepted.
+ */
+export interface VoiceNavigateMessage {
+  type: 'voice_navigate'
+  voice_id: string
+  transcript: string
+  target: VoiceNavigateTarget
+  simulation: boolean
+}
+
 export interface ServerErrorMessage {
   type: 'error'
   message: string
@@ -243,6 +279,7 @@ export type ServerMessage =
   | ProcessingMessage
   | VoiceMetricsMessage
   | VoiceProposalMessage
+  | VoiceNavigateMessage
   | ConfirmDraftMessage
   | ServerErrorMessage
   | OrdersPageMessage

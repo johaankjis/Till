@@ -50,6 +50,7 @@ import {
   type SnapshotMessage,
   type TranscriptMessage,
   type VoiceMetricsMessage,
+  type VoiceNavigateMessage,
   type VoicePhase,
   type VoiceProposalMessage,
 } from './types'
@@ -134,6 +135,10 @@ export interface VoiceMetricsState {
   voiceId: string
   simulation: boolean
   metrics: Record<string, number>
+  /** M8B: client render delta (ms from receiving the voice result frame to render commit). */
+  clientDeltaMs?: number | null
+  /** M8B: `eos_to_result_ms + clientDeltaMs` when `eos_to_result_ms` is present (companion only). */
+  eosToVisibleMs?: number | null
 }
 
 export interface NativeAudioHooks {
@@ -476,6 +481,9 @@ export class TillFlowStore {
   private voice: VoiceSessionState | null = null
   private lastAcceptedVoiceId: string | null = null
   private lastVoiceMetrics: VoiceMetricsState | null = null
+  private lastVoiceResultId: string | null = null
+  private lastVoiceResultReceivedAtMs: number | null = null
+  private lastVoiceClientDeltaMs: number | null = null
   private paidView: PaidViewState | null = null
   private celebratedPaidCodes = new Set<string>()
   private previousOpenOrderCodes = new Set<string>()
@@ -766,6 +774,36 @@ export class TillFlowStore {
     return { started, reason: started ? 'ok' : 'Voice start not sent' }
   }
 
+  /**
+   * M8B BUILD 8: seeds an offline simulated voice session (`phase: 'starting'`, `requestedSimulation: true`)
+   * without sending a WebSocket `listen_start` command, so `?preview=1` browser mock transport can
+   * step through `handleVoiceListening` -> `handleVoiceTranscript` -> `handleVoiceProcessing` ->
+   * `handleVoiceNavigate` without a connected backend.
+   */
+  startOfflineSimulatedVoice(): void {
+    if (!this.merchantNavigation || this.exited) return
+    this.cancelMotionSequence()
+    this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
+    this.voice = {
+      phase: 'starting',
+      voiceId: null,
+      requestedSimulation: true,
+      simulation: true,
+      transcriptText: '',
+      isFinalTranscript: false,
+      audioBytesSent: 0,
+      audioFramesSent: 0,
+      speechDetected: false,
+      silenceAccumulatedMs: 0,
+      nativeMicActive: false,
+      selectedOrderCode: null,
+    }
+    this.lastEventLabel = 'listen_start:sim_offline'
+    this.emit()
+  }
+
   /** M8: explicit stop (Click `[Stop Listening]`): closes the mic first, then `listen_stop`. */
   stopMerchantVoice(): void {
     if (!this.merchantNavigation) return
@@ -795,6 +833,7 @@ export class TillFlowStore {
     if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
       return false
     }
+    this.recordVoiceResultReceived(message.voice_id)
     this.cancelMotionSequence()
     this.stopNativeCaptureIfActive('proposal')
     this.clearVoiceTimers()
@@ -804,6 +843,65 @@ export class TillFlowStore {
     this.lastEventLabel = `voice:proposal(${message.voice_id})`
     this.emit()
     return true
+  }
+
+  /**
+   * M8B `voice_navigate` (docs/61 §3 C-7): accepted ONLY when its `voice_id` matches the active
+   * run AND the run is in the `processing` phase. Ends the session cleanly without sending any
+   * order-mutating message (`prepare_charge`, `confirm`, `cancel`, `discard_draft`).
+   */
+  handleVoiceNavigate(message: VoiceNavigateMessage): boolean {
+    if (!this.voice || this.voice.phase !== 'processing' || this.voice.voiceId !== message.voice_id) {
+      return false
+    }
+    this.recordVoiceResultReceived(message.voice_id)
+    this.cancelMotionSequence()
+    this.stopNativeCaptureIfActive('navigate')
+    this.clearVoiceTimers()
+    this.lastAcceptedVoiceId = message.voice_id
+    this.voice = null
+    this.voiceError = null
+    this.lastEventLabel = `voice:navigate(${message.voice_id},${message.target})`
+    this.emit()
+    return true
+  }
+
+  /**
+   * M8B latency instrumentation: records when the voice result frame (`voice_proposal`,
+   * `voice_navigate`, or voice `error`) was received so `recordVoiceResultVisible()` can
+   * compute the client render-commit delta (`eos->visible = eos_to_result_ms + clientDeltaMs`).
+   */
+  recordVoiceResultReceived(voiceId: string): void {
+    this.lastVoiceResultId = voiceId
+    this.lastVoiceResultReceivedAtMs = this.now()
+    this.lastVoiceClientDeltaMs = null
+  }
+
+  /**
+   * M8B latency instrumentation: records when the rendered voice result was committed to the
+   * display/companion for `voiceId` (or the latest accepted voice run). Updates `lastVoiceMetrics`
+   * in-place if metrics already arrived, or stores the delta for when `voice_metrics` arrives next.
+   */
+  recordVoiceResultVisible(voiceId?: string, visibleAtMs?: number): number | null {
+    const targetId = voiceId ?? this.lastVoiceResultId ?? this.lastAcceptedVoiceId
+    if (!targetId || this.lastVoiceResultId !== targetId || this.lastVoiceResultReceivedAtMs === null) {
+      return this.lastVoiceClientDeltaMs
+    }
+    const nowMs = visibleAtMs ?? this.now()
+    const delta = Math.max(0, Math.round(nowMs - this.lastVoiceResultReceivedAtMs))
+    this.lastVoiceClientDeltaMs = delta
+    if (this.lastVoiceMetrics && this.lastVoiceMetrics.voiceId === targetId) {
+      const eosToResult = this.lastVoiceMetrics.metrics.eos_to_result_ms
+      this.lastVoiceMetrics = {
+        ...this.lastVoiceMetrics,
+        clientDeltaMs: delta,
+        eosToVisibleMs:
+          typeof eosToResult === 'number' && Number.isFinite(eosToResult)
+            ? Math.round(eosToResult + delta)
+            : null,
+      }
+    }
+    return delta
   }
 
   setInputMode(mode: ChargeInputMode): void {
@@ -856,6 +954,9 @@ export class TillFlowStore {
     this.voiceError = null
     this.lastAcceptedVoiceId = null
     this.lastVoiceMetrics = null
+    this.lastVoiceResultId = null
+    this.lastVoiceResultReceivedAtMs = null
+    this.lastVoiceClientDeltaMs = null
     this.paidView = null
     this.lastEventLabel = 'unpaired'
     this.emit()
@@ -1269,11 +1370,24 @@ export class TillFlowStore {
       return
     }
 
-    this.lastVoiceMetrics = {
+    const clientDeltaMs =
+      this.lastVoiceResultId === message.voice_id ? this.lastVoiceClientDeltaMs : null
+    const eosToResult = message.metrics.eos_to_result_ms
+    const eosToVisibleMs =
+      clientDeltaMs !== null && typeof eosToResult === 'number' && Number.isFinite(eosToResult)
+        ? Math.round(eosToResult + clientDeltaMs)
+        : null
+
+    const nextMetrics: VoiceMetricsState = {
       voiceId: message.voice_id,
       simulation: message.simulation,
       metrics: { ...message.metrics },
     }
+    if (clientDeltaMs !== null || eosToVisibleMs !== null) {
+      nextMetrics.clientDeltaMs = clientDeltaMs
+      nextMetrics.eosToVisibleMs = eosToVisibleMs
+    }
+    this.lastVoiceMetrics = nextMetrics
     this.lastEventLabel = `voice:metrics(${message.voice_id})`
     this.emit()
   }
@@ -1442,6 +1556,8 @@ export class TillFlowStore {
       if (!this.voice || (!matchesStarting && this.voice.voiceId !== error.voice_id)) {
         return
       }
+      this.recordVoiceResultReceived(error.voice_id)
+      this.lastAcceptedVoiceId = error.voice_id
       this.cancelMotionSequence()
       this.abortVoiceSession('server_voice_error', false)
       this.setVoiceError(msg)
@@ -1453,6 +1569,10 @@ export class TillFlowStore {
     if (error.stage === 'voice') {
       if (!this.voice) {
         return
+      }
+      if (this.voice.voiceId) {
+        this.recordVoiceResultReceived(this.voice.voiceId)
+        this.lastAcceptedVoiceId = this.voice.voiceId
       }
       this.cancelMotionSequence()
       this.abortVoiceSession('server_voice_error', false)

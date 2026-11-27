@@ -203,6 +203,7 @@ async function bootstrap(): Promise<void> {
       onVoiceProcessing: msg => app.handleVoiceProcessing(msg),
       onVoiceMetrics: msg => app.handleVoiceMetrics(msg),
       onVoiceProposal: msg => app.handleVoiceProposal(msg),
+      onVoiceNavigate: msg => app.handleVoiceNavigate(msg),
       onConfirmDraft: draft => app.handleConfirmDraft(draft),
       onServerError: err => app.handleServerError(err),
       onOrdersPage: page => app.handleOrdersPage(page),
@@ -240,8 +241,16 @@ async function bootstrap(): Promise<void> {
       }
     },
     onChange: state => {
-      void g2Controller?.render(state.lensView)
+      const renderPromise = g2Controller?.render(state.lensView)
       renderUi(state)
+      if (renderPromise) {
+        void renderPromise.then(() => {
+          app.recordVoiceResultVisible()
+          renderUi(app.getState())
+        })
+      } else {
+        app.recordVoiceResultVisible()
+      }
     },
   })
   // Read-only access to protocol/companion state; all lens gestures go through `app`.
@@ -536,10 +545,18 @@ async function bootstrap(): Promise<void> {
       const label = m.simulation
         ? '[OFFLINE INSTRUMENTATION — NOT vendor STT/LLM latency]'
         : '[LIVE PROVIDER TIMINGS]'
+      const eosVisibleText =
+        typeof m.eosToVisibleMs === 'number' &&
+        typeof m.clientDeltaMs === 'number' &&
+        typeof m.metrics.eos_to_result_ms === 'number'
+          ? ` | eos→visible=${formatMetricMs(m.eosToVisibleMs)} (eos_to_result=${formatMetricMs(m.metrics.eos_to_result_ms)} + client=${formatMetricMs(m.clientDeltaMs)})`
+          : typeof m.clientDeltaMs === 'number'
+            ? ` | client_render_delta=${formatMetricMs(m.clientDeltaMs)}`
+            : ''
       const pairs = Object.entries(m.metrics)
         .map(([k, v]) => `${k}=${formatMetricMs(v)}`)
         .join(', ')
-      voiceMetricsBox.textContent = `${label} voice_id=${m.voiceId}: ${pairs || 'no timings'}`
+      voiceMetricsBox.textContent = `${label} voice_id=${m.voiceId}: ${pairs || 'no timings'}${eosVisibleText}`
       setVisible(voiceMetricsBox, true)
     } else {
       setVisible(voiceMetricsBox, false)
@@ -602,7 +619,7 @@ async function bootstrap(): Promise<void> {
       }
 
       setVisible(voiceSimControls, true)
-      btnRunSimVoice.disabled = controlsDisabled || state.voice !== null || state.connection !== 'authenticated'
+      btnRunSimVoice.disabled = controlsDisabled || state.voice !== null
       btnSendSimPcm.disabled =
         controlsDisabled || state.voice?.phase !== 'listening' || state.voice.requestedSimulation !== true
 
@@ -893,7 +910,9 @@ async function bootstrap(): Promise<void> {
 
     btnRunSimVoice.addEventListener('click', () => {
       flow.setSimulationText(simVoiceTextInput.value)
-      const result = app.startSimulatedVoice(simVoiceTextInput.value)
+      const result = app.startSimulatedVoice(simVoiceTextInput.value, {
+        allowOfflineMockNavigation: true,
+      })
       if (!result.started) voiceStatusBox.textContent = `Simulated run not started: ${result.reason}`
     })
 

@@ -29,6 +29,8 @@ import {
   type StoredSession,
   type TranscriptMessage,
   type VoiceMetricsMessage,
+  type VoiceNavigateMessage,
+  type VoiceNavigateTarget,
   type VoiceProposalMessage,
   type CustomerRosterEntry,
 } from './types'
@@ -74,6 +76,8 @@ export interface TillWsClientCallbacks {
   onVoiceMetrics?(message: VoiceMetricsMessage): void
   /** M8: a finished voice interaction proposes form values only (never a draft or order). */
   onVoiceProposal?(message: VoiceProposalMessage): void
+  /** M8B: a finished voice interaction requests a top-level screen jump (never a draft or order). */
+  onVoiceNavigate?(message: VoiceNavigateMessage): void
   /** M7C (c) `orders_page` (read-only history page). */
   onOrdersPage?(message: OrdersPageMessage): void
   /** M7C (d) `order_detail` (read-only detail + reconciliation provenance). */
@@ -214,6 +218,38 @@ function parseVoiceProposal(record: Record<string, unknown>): VoiceProposalMessa
   }
 }
 
+export const VOICE_NAVIGATE_TARGETS: ReadonlySet<VoiceNavigateTarget> = new Set<VoiceNavigateTarget>([
+  'HOME',
+  'TODAY',
+  'PENDING',
+  'HISTORY',
+  'CUSTOMERS',
+  'STATUS',
+])
+
+/**
+ * M8B `voice_navigate` (docs/61 §3 C-2). Strict shape check: `target` must be one of the six
+ * closed-enum values; anything else is dropped as malformed.
+ */
+function parseVoiceNavigate(record: Record<string, unknown>): VoiceNavigateMessage | null {
+  if (
+    !isNonEmptyString(record.voice_id) ||
+    typeof record.transcript !== 'string' ||
+    typeof record.simulation !== 'boolean' ||
+    typeof record.target !== 'string' ||
+    !VOICE_NAVIGATE_TARGETS.has(record.target as VoiceNavigateTarget)
+  ) {
+    return null
+  }
+  return {
+    type: 'voice_navigate',
+    voice_id: record.voice_id,
+    transcript: record.transcript.slice(0, MAX_TRANSCRIPT_CHARS),
+    target: record.target as VoiceNavigateTarget,
+    simulation: record.simulation,
+  }
+}
+
 export function parseServerMessage(rawData: unknown): ServerMessage | null {
   if (typeof rawData !== 'string') return null
   let parsed: unknown
@@ -313,6 +349,10 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
 
   if (record.type === 'voice_proposal') {
     return parseVoiceProposal(record)
+  }
+
+  if (record.type === 'voice_navigate') {
+    return parseVoiceNavigate(record)
   }
 
   if (record.type === 'confirm') {
@@ -548,6 +588,12 @@ export class TillWsClient {
       if (msg.type === 'voice_proposal') {
         if (!this.authenticated) return
         this.callbacks.onVoiceProposal?.(msg)
+        return
+      }
+
+      if (msg.type === 'voice_navigate') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceNavigate?.(msg)
         return
       }
 

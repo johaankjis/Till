@@ -25,6 +25,7 @@ import {
   type CustomerRosterEntry,
   type OrderReconciliation,
   type OrderSnapshot,
+  type VoiceNavigateTarget,
   type VoiceProposalMessage,
 } from './types'
 
@@ -182,6 +183,8 @@ export interface BackendCapabilities {
   readonly listOrders: boolean
   /** (d) `get_order` -> `order_detail`. */
   readonly getOrder: boolean
+  /** M8B: `voice_navigate` capability advertised in `snapshot.capabilities`. */
+  readonly voiceNavigate: boolean
 }
 
 /**
@@ -196,6 +199,7 @@ export function backendCapabilities(flow: Pick<TillFlowState, 'snapshot'>): Back
     roster: Array.isArray(flow.snapshot?.customers),
     listOrders: has('list_orders'),
     getOrder: has('get_order'),
+    voiceNavigate: has('voice_navigate'),
   }
 }
 
@@ -555,6 +559,65 @@ export function voiceCandidateRowId(customerId: number): string {
   return `candidate:${customerId}`
 }
 
+/**
+ * M8B (docs/61 §3 C-7): closed-enum `voice_navigate.target` -> `MerchantRoute` mapping.
+ * CUSTOMERS lands on CUSTOMER_SELECT (view only; tapping a customer sets the form customer).
+ */
+export const VOICE_NAVIGATE_ROUTE_MAP: Readonly<Record<VoiceNavigateTarget, MerchantRoute>> = Object.freeze({
+  HOME: 'HOME_DASHBOARD',
+  TODAY: 'DAILY_SUMMARY',
+  PENDING: 'ACTIVE_ORDER_QUEUE',
+  HISTORY: 'HISTORY_LIST',
+  CUSTOMERS: 'CUSTOMER_SELECT',
+  STATUS: 'SETTINGS_STATUS',
+})
+
+/**
+ * M8B: main screens from which the seller can start voice when `voice_navigate` is supported
+ * (never on CONFIRM_CHARGE, CANCEL_CONFIRM, CONFIRM_BLOCKED, PAID_CELEBRATION, or guard screens).
+ */
+export const VOICE_ENTRY_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScreenId>([
+  'HOME_DASHBOARD',
+  'NEW_CHARGE_HUB',
+  'ACTIVE_ORDER_QUEUE',
+  'HISTORY_LIST',
+  'DAILY_SUMMARY',
+  'SETTINGS_STATUS',
+  'VOICE_CHARGE',
+])
+
+/**
+ * M8B brief destination acknowledgement shown on `footer[1]` (`<= 22` chars):
+ * `VOICE -> HOME`..`VOICE -> CUSTOMERS` (or `SIM VOICE -> ...` for simulated runs).
+ */
+export function voiceNavigateAckLabel(target: VoiceNavigateTarget, simulation = false): string {
+  return `${simulation ? 'SIM VOICE' : 'VOICE'} -> ${target}`
+}
+
+/**
+ * M8B BUILD 8: small deterministic phrase table for `?preview=1` browser mock transport so the
+ * voice navigation UX can be seen even without a backend (or before a backend replies).
+ */
+export const SIMULATED_VOICE_NAVIGATION_TABLE: Readonly<Record<string, VoiceNavigateTarget>> = Object.freeze({
+  'go home': 'HOME',
+  "show today's sales": 'TODAY',
+  'show pending payments': 'PENDING',
+  'show payment history': 'HISTORY',
+  'show my customers': 'CUSTOMERS',
+  'show system status': 'STATUS',
+})
+
+export function matchSimulatedVoiceNavigation(phrase: string | null | undefined): VoiceNavigateTarget | null {
+  if (typeof phrase !== 'string') return null
+  const normalized = phrase
+    .trim()
+    .replace(/[.!?]+$/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+  return SIMULATED_VOICE_NAVIGATION_TABLE[normalized] ?? null
+}
+
 export interface MerchantRow {
   readonly id: string
   /** Label candidates, longest first; the formatter picks the first that fits. */
@@ -824,6 +887,8 @@ export function orderRowId(code: string): string {
 
 export function computeRows(screen: MerchantScreenId, ctx: RowContext): MerchantRow[] {
   const { nav, flow } = ctx
+  const caps = backendCapabilities(flow)
+  const voiceRow = caps.voiceNavigate ? [row('voice', 'Voice Charge', 'Voice')] : []
   switch (screen) {
     case 'BOOT_CONNECTING':
       return [row('retry', 'Retry Handshake')]
@@ -840,13 +905,22 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('status', 'System Status'),
         row('voice', 'Voice Charge'),
       ]
-    case 'NEW_CHARGE_HUB':
+    case 'NEW_CHARGE_HUB': {
+      // M8B (docs/61 §3 C-7, docs/63): while a Prepare is pending (`awaitingPrepare` or
+      // `prepareInFlight`), voice is not offered on the hub so it is unreachable until the
+      // server replies or the request fails.
+      const hubVoiceRow =
+        caps.voiceNavigate && !nav.awaitingPrepare && !flow.prepareInFlight
+          ? [row('voice', 'Voice Charge', 'Voice')]
+          : []
       return [
         row('prepare', 'Prepare Draft ->'),
         row('customer', 'Customer'),
         row('amount', 'Amount'),
+        ...hubVoiceRow,
         row('home', '< Back Home'),
       ]
+    }
     case 'CUSTOMER_SELECT': {
       const roster = customerRoster(flow)
       if (roster === null) {
@@ -894,7 +968,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
     case 'ACTIVE_ORDER_QUEUE': {
       const order = resolveQueueOrder(nav, flow)
       if (!order) {
-        return [row('new', '+ New Charge'), row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), ...voiceRow, row('home', '< Back Home')]
       }
       const ref = orderRef(order, flow)
       const total = flow.openOrders.length
@@ -905,8 +979,8 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       const newCharge = row('new', '+ New Charge')
       const home = row('home', '< Back Home')
       return order.status === 'underpaid'
-        ? [inspect, cancel, ...next, newCharge, home]
-        : [newCharge, cancel, inspect, ...next, home]
+        ? [inspect, cancel, ...next, newCharge, ...voiceRow, home]
+        : [newCharge, cancel, inspect, ...next, ...voiceRow, home]
     }
     case 'CANCEL_CONFIRM': {
       const cancel = nav.cancel
@@ -924,7 +998,6 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('new', '+ New Charge'),
       ]
     case 'HISTORY_LIST': {
-      const caps = backendCapabilities(flow)
       const paged = caps.listOrders ? nav.history.orders : []
       // [Load Older] only with the capability, until the server reports the oldest page.
       const older =
@@ -933,7 +1006,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           : []
       const all = historyOrders(flow, 'ALL', paged)
       if (all.length === 0) {
-        return [row('new', '+ New Charge'), ...older, row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), ...older, ...voiceRow, row('home', '< Back Home')]
       }
       const filtered = historyOrders(flow, nav.historyFilter, paged)
       return [
@@ -943,6 +1016,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           return row(orderRowId(order.code), `Inspect ${ref}`, 'Inspect Order')
         }),
         ...older,
+        ...voiceRow,
         row('home', '< Back Home'),
       ]
     }
@@ -954,11 +1028,17 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('home', '< Back Home'),
       ]
     case 'DAILY_SUMMARY':
-      return [row('orders', 'View Today Orders'), row('new', '+ New Charge'), row('home', '< Back Home')]
+      return [
+        row('orders', 'View Today Orders'),
+        row('new', '+ New Charge'),
+        ...voiceRow,
+        row('home', '< Back Home'),
+      ]
     case 'SETTINGS_STATUS':
       return [
         row('page', nav.settingsPage === 2 ? 'Page 1: Status' : 'Page 2: Gates'),
         row('sync', 'Request Snapshot'),
+        ...voiceRow,
         row('home', '< Back Home'),
       ]
     case 'VOICE_CHARGE':

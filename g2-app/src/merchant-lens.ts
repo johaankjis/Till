@@ -391,7 +391,7 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
       primary = [b.normal('primary[0]', ['READY']), b.normal('primary[1]', ['No sales yet today'])]
     }
   }
-  return { status: [b.normal('status', statusCandidates)], primary, l2Override: null }
+  return { status: [b.normal('status', statusCandidates)], primary, l2Override: input.nav.notice ? [input.nav.notice] : null }
 }
 
 function selectionHandleOrNote(b: LineBuilder, input: MerchantLensInput): LensLine {
@@ -457,6 +457,7 @@ function buildHub(b: LineBuilder, input: MerchantLensInput): ScreenText {
 
 function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const roster = customerRoster(input.flow)
+  const notice = input.nav.notice ? [input.nav.notice] : null
   if (roster === null) {
     return {
       status: [b.normal('status', ['SELECT CUSTOMER | SINGLE', 'SELECT CUSTOMER'])],
@@ -464,7 +465,7 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
         b.normal('primary[0]', ['SINGLE CUSTOMER MODE']),
         b.normal('primary[1]', ['Server picks the customer']),
       ],
-      l2Override: null,
+      l2Override: notice,
     }
   }
   if (roster.length === 0) {
@@ -474,7 +475,7 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
         b.normal('primary[0]', ['NO CUSTOMERS JOINED YET']),
         b.normal('primary[1]', ['Join via Till Telegram bot']),
       ],
-      l2Override: null,
+      l2Override: notice,
     }
   }
   const { rows, focusIndex } = input
@@ -501,7 +502,7 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
       ]),
     ],
     primary,
-    l2Override: null,
+    l2Override: notice,
   }
 }
 
@@ -905,12 +906,13 @@ function buildSummary(b: LineBuilder, input: MerchantLensInput): ScreenText {
       b.normal('primary[0]', [gramLabel(snapshot?.today.total_nano ?? '0'), 'Total: see companion']),
       b.normal('primary[1]', [`${count} PAID | ${problems} PROBLEMS`, `${count} PAID | ${problems} ALERTS`, `${count} PAID`]),
     ],
-    l2Override: null,
+    l2Override: input.nav.notice ? [input.nav.notice] : null,
   }
 }
 
 function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const { flow, nav, gates } = input
+  const notice = nav.notice ? [nav.notice] : null
   if (nav.settingsPage === 2) {
     return {
       status: [b.normal('status', ['DEVICE & GATES | P2/2'])],
@@ -920,7 +922,7 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
           `LP:${gates.longPress ? 'ON' : 'OFF'} MENU:${gates.menu ? 'ON' : 'OFF'} MIC:GATED`,
         ]),
       ],
-      l2Override: null,
+      l2Override: notice,
     }
   }
   const watcher = flow.snapshot?.watcher.status ?? 'healthy'
@@ -942,7 +944,7 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
         watcher === 'healthy' ? 'Session active' : 'Charges paused until ready',
       ]),
     ],
-    l2Override: null,
+    l2Override: notice,
   }
 }
 
@@ -1009,11 +1011,16 @@ interface VoiceCopy {
   readonly line2: string
 }
 
-/** Seller-safe lens copy for backend refusal messages (docs/57 §1, docs/58 §6). */
+/** Seller-safe lens copy for backend refusal messages (docs/57 §1, docs/58 §6, docs/63). */
 export function refusalCopy(message: string): VoiceCopy {
   const m = message.toLowerCase()
   if (m.includes('only gram')) return { tag: 'CURRENCY', line1: 'Only GRAM charges supported', line2: 'Say the amount in GRAM' }
-  if (m.includes('only voice charges')) return { tag: 'COMMAND', line1: 'Voice only fills charges', line2: 'Use Queue/Summary on Home' }
+  if (m.includes('navigation commands')) {
+    return { tag: 'COMMAND', line1: 'Voice only fills or jumps', line2: 'Use buttons to confirm/cancel' }
+  }
+  if (m.includes('only voice charges')) {
+    return { tag: 'COMMAND', line1: 'Voice only fills charges', line2: 'Use buttons to confirm/cancel' }
+  }
   if (m.includes('not one of this seller') || m.includes('not in roster')) {
     return { tag: 'CUSTOMER', line1: 'Customer not in roster', line2: 'Say a listed customer' }
   }
@@ -1097,12 +1104,28 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
     case 'READY': {
       const customer = nav.selection.customer
       const amount = gramLabel(nav.selection.amountNano)
+      const hasVoiceNav = backendCapabilities(flow).voiceNavigate
       return {
         status: [b.normal('status', ['VOICE CHARGE | READY'])],
         primary:
           customer !== null
-            ? [b.handle('primary[0]', customer.username), b.normal('primary[1]', [amount ? `Hub: ${amount} | tap: speak` : null, amount ? `Hub: ${amount}` : null, 'Tap to speak a charge'])]
-            : [b.normal('primary[0]', ['Tap to speak a charge']), b.normal('primary[1]', ['Say customer and GRAM amt'])],
+            ? [
+                b.handle('primary[0]', customer.username),
+                b.normal('primary[1]', [
+                  amount ? `Hub: ${amount} | tap: speak` : null,
+                  amount ? `Hub: ${amount}` : null,
+                  hasVoiceNav ? 'Tap to speak charge or jump' : 'Tap to speak a charge',
+                ]),
+              ]
+            : hasVoiceNav
+              ? [
+                  b.normal('primary[0]', ['Tap to speak charge or jump']),
+                  b.normal('primary[1]', ['E.g. Alex 2G or show today']),
+                ]
+              : [
+                  b.normal('primary[0]', ['Tap to speak a charge']),
+                  b.normal('primary[1]', ['Say customer and GRAM amt']),
+                ],
         l2Override: notice,
       }
     }

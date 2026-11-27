@@ -60,12 +60,16 @@ import {
   resolveFocusIndex,
   resolveQueueOrder,
   IDLE_VOICE_CHARGE,
+  VOICE_ENTRY_SCREENS,
+  VOICE_NAVIGATE_ROUTE_MAP,
   applyProposalToSelection,
   fullCustomerRoster,
+  matchSimulatedVoiceNavigation,
   mergeVoiceProposal,
   proposalAsBase,
   selectionAsBase,
   voiceChargeSubstate,
+  voiceNavigateAckLabel,
   type BlockReason,
   type DetailContext,
   type RowContext,
@@ -92,6 +96,8 @@ import type {
   SnapshotMessage,
   TranscriptMessage,
   VoiceMetricsMessage,
+  VoiceNavigateMessage,
+  VoiceNavigateTarget,
   VoiceProposalMessage,
 } from './types'
 import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
@@ -615,6 +621,7 @@ export class MerchantApp {
   }
 
   handleServerError(error: ServerErrorMessage): void {
+    const activeVoiceId = this.store.getState().voice?.voiceId ?? null
     this.batch(() => {
       const wasAwaiting = this.nav.awaitingPrepare
       this.store.handleServerError(error)
@@ -634,6 +641,9 @@ export class MerchantApp {
         this.setNav({ notice: error.message || 'Request refused' })
       }
     })
+    if (error.voice_id !== undefined || error.stage === 'voice') {
+      this.store.recordVoiceResultVisible(error.voice_id ?? activeVoiceId ?? undefined)
+    }
   }
 
   /**
@@ -716,8 +726,10 @@ export class MerchantApp {
     if (this.exited) return
     const v = this.nav.voice
     if (this.nav.route !== 'VOICE_CHARGE' || v.phase !== 'ACTIVE') return
+    let accepted = false
     this.batch(() => {
       if (!this.store.handleVoiceProposal(message)) return
+      accepted = true
       const flow = this.store.getState()
       const base = v.base ?? selectionAsBase(this.nav.selection)
       const prior = v.base !== null && v.proposal !== null ? v.proposal : null
@@ -747,27 +759,179 @@ export class MerchantApp {
         },
       })
     })
+    if (accepted) {
+      this.store.recordVoiceResultVisible(message.voice_id)
+    }
   }
 
   /**
-   * Companion `?preview=1` panel only (manager decision 7): runs the offline simulated voice
-   * path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE screen. No mic
-   * opens; the result is labelled simulated and still only fills the form.
+   * M8B `voice_navigate` (docs/61 §3 C-7, docs/63):
+   * - Applied ONLY when the backend advertises `voice_navigate`, the route is still `VOICE_CHARGE`,
+   *   `voice_id` matches the active run, and the store phase is `processing`.
+   * - Navigates via `this.go()` so guard screens win if disconnected.
+   * - Preserves `nav.selection` (customer and amount) across navigation.
+   * - Never emits `prepare_charge`, `confirm`, `cancel`, or `discard_draft`.
    */
-  startSimulatedVoice(text?: string): { started: boolean; reason: string } {
+  handleVoiceNavigate(message: VoiceNavigateMessage): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    if (!backendCapabilities(flow).voiceNavigate) return
+    const v = this.nav.voice
+    if (this.nav.route !== 'VOICE_CHARGE' || v.phase !== 'ACTIVE') return
+    const targetRoute = VOICE_NAVIGATE_ROUTE_MAP[message.target]
+    if (!targetRoute) return
+    let accepted = false
+    this.batch(() => {
+      if (!this.store.handleVoiceNavigate(message)) return
+      accepted = true
+      const simulation = message.simulation || v.simulation
+      const notice = voiceNavigateAckLabel(message.target, simulation)
+      this.go(targetRoute, undefined, {
+        voice: IDLE_VOICE_CHARGE,
+        notice,
+      })
+    })
+    if (accepted) {
+      this.store.recordVoiceResultVisible(message.voice_id)
+    }
+  }
+
+  /**
+   * M8B latency helper: records when the host/controller committed the rendered voice result to
+   * the display (updates `flow.lastVoiceMetrics.clientDeltaMs` and `eosToVisibleMs`).
+   */
+  recordVoiceResultVisible(voiceId?: string, visibleAtMs?: number): number | null {
+    return this.store.recordVoiceResultVisible(voiceId, visibleAtMs)
+  }
+
+  /**
+   * Companion `?preview=1` panel only (manager decision 7, M8B BUILD 8): runs the offline
+   * simulated voice path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE
+   * screen. No mic opens; the result is labelled simulated and only fills the form or jumps to
+   * one of the six top-level screens.
+   *
+   * When `allowOfflineMockNavigation` is true (browser `?preview=1` without a live WebSocket
+   * backend) and `text` exactly matches one of the 6 simulated navigation phrases, emits the
+   * local mock-transport `voice_navigate` sequence so the UX can be inspected without a backend.
+   */
+  startSimulatedVoice(
+    text?: string,
+    options?: { allowOfflineMockNavigation?: boolean },
+  ): { started: boolean; reason: string } {
     if (this.exited) return { started: false, reason: 'Exited' }
     const flow = this.store.getState()
     const screen = this.effectiveScreen(flow)
-    if (screen !== 'HOME_DASHBOARD' && screen !== 'NEW_CHARGE_HUB' && screen !== 'VOICE_CHARGE') {
-      return { started: false, reason: 'Open Home or Voice Charge first' }
+    const caps = backendCapabilities(flow)
+    const allowedFromScreen = caps.voiceNavigate
+      ? VOICE_ENTRY_SCREENS.has(screen) || screen === 'CUSTOMER_SELECT'
+      : screen === 'HOME_DASHBOARD' || screen === 'NEW_CHARGE_HUB' || screen === 'VOICE_CHARGE'
+    if (!allowedFromScreen) {
+      if (
+        options?.allowOfflineMockNavigation === true &&
+        matchSimulatedVoiceNavigation(text ?? flow.simulationText) !== null &&
+        (VOICE_ENTRY_SCREENS.has(this.nav.route) || this.nav.route === 'CUSTOMER_SELECT')
+      ) {
+        // Offline `?preview=1` preview without a connected backend: allow previewing the 6 phrases.
+      } else {
+        return { started: false, reason: 'Open Home or Voice Charge first' }
+      }
+    }
+    if (this.nav.route === 'NEW_CHARGE_HUB' && (this.nav.awaitingPrepare || flow.prepareInFlight)) {
+      return { started: false, reason: 'Preparing draft: wait' }
     }
     if (flow.voice !== null) return { started: false, reason: 'Voice already active' }
+    const phrase = (text ?? flow.simulationText).trim()
+    const offlineTarget =
+      options?.allowOfflineMockNavigation === true ? matchSimulatedVoiceNavigation(phrase) : null
+    if (offlineTarget !== null) {
+      return this.runOfflineSimulatedNavigation(phrase, offlineTarget)
+    }
     let result = { started: false, reason: 'Voice start not sent' }
     this.batch(() => {
       if (this.nav.route !== 'VOICE_CHARGE') this.go('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
       result = this.startVoiceRun(true, text)
     })
     return result
+  }
+
+  /**
+   * Local `?preview=1` mock-transport simulated navigation when running without a live M8B
+   * backend. Ensures `snapshot` (with `voice_navigate`) is hydrated if unconnected, steps through
+   * `listening` -> `transcript` -> `processing` -> `voice_navigate` -> `voice_metrics`, and emits
+   * zero outbound order-mutating messages.
+   */
+  private runOfflineSimulatedNavigation(
+    phrase: string,
+    target: VoiceNavigateTarget,
+  ): { started: boolean; reason: string } {
+    const voiceId = 'sim-nav-preview'
+    this.batch(() => {
+      const flow = this.store.getState()
+      if (flow.connection !== 'authenticated' || flow.snapshot === null) {
+        this.store.applySnapshot(
+          {
+            type: 'snapshot',
+            server_time: '2026-03-19T12:00:00Z',
+            business_date: '2026-03-19',
+            timezone: 'UTC',
+            watcher: { status: 'healthy', last_checked_at: '2026-03-19T12:00:00Z' },
+            today: { count: 0, total_nano: '0' },
+            open_orders: [],
+            recent_terminal_orders: [],
+            problems: [],
+            voice: { live_configured: false, stack: 'offline', endpoint_ms: 500 },
+            simulation: true,
+            mode: 'mock',
+            customers: [
+              { customer_id: 1, username: 'alex' },
+              { customer_id: 2, username: 'maria' },
+            ],
+            capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
+          },
+          true,
+        )
+      } else if (!backendCapabilities(flow).voiceNavigate) {
+        this.store.applySnapshot(
+          {
+            ...flow.snapshot,
+            capabilities: [...(flow.snapshot.capabilities ?? []), 'voice_proposal', 'voice_navigate'],
+          },
+          false,
+        )
+      }
+      if (this.nav.route !== 'VOICE_CHARGE') {
+        this.go('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
+      }
+      const base = selectionAsBase(this.nav.selection)
+      this.setNav({
+        voice: { ...this.nav.voice, phase: 'ACTIVE', base, simulation: true, refusal: null, error: null },
+        notice: null,
+      })
+      this.store.startOfflineSimulatedVoice()
+    })
+    this.handleVoiceListening({ type: 'listening', voice_id: voiceId, simulation: true })
+    this.handleVoiceTranscript({
+      type: 'transcript',
+      voice_id: voiceId,
+      text: phrase,
+      is_final: true,
+      simulation: true,
+    })
+    this.handleVoiceProcessing({ type: 'processing', voice_id: voiceId })
+    this.handleVoiceNavigate({
+      type: 'voice_navigate',
+      voice_id: voiceId,
+      transcript: phrase,
+      target,
+      simulation: true,
+    })
+    this.handleVoiceMetrics({
+      type: 'voice_metrics',
+      voice_id: voiceId,
+      simulation: true,
+      metrics: { total_turn_ms: 0, stt_ms: 0, parser_ms: 0, eos_to_result_ms: 0 },
+    })
+    return { started: true, reason: 'ok' }
   }
 
   // -------------------------------------------------------------------------
@@ -838,6 +1002,10 @@ export class MerchantApp {
         if (rowId === 'prepare') return this.prepareDraft(flow)
         if (rowId === 'customer') return this.navigate('CUSTOMER_SELECT')
         if (rowId === 'amount') return this.navigate('AMOUNT_PRESET')
+        if (rowId === 'voice') {
+          if (this.nav.awaitingPrepare || flow.prepareInFlight) return
+          return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
+        }
         return this.navigate('HOME_DASHBOARD')
       case 'CUSTOMER_SELECT':
         return this.activateCustomer(rowId, flow)
@@ -882,6 +1050,7 @@ export class MerchantApp {
       case 'DAILY_SUMMARY':
         if (rowId === 'orders') return this.navigate('HISTORY_LIST', undefined, { historyFilter: 'ALL' })
         if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
+        if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
         return this.navigate('HOME_DASHBOARD')
       case 'SETTINGS_STATUS':
         if (rowId === 'page') {
@@ -893,6 +1062,7 @@ export class MerchantApp {
           this.batch(() => this.store.requestSnapshot())
           return
         }
+        if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
         return this.navigate('HOME_DASHBOARD')
       case 'VOICE_CHARGE':
         return this.activateVoice(rowId, flow)
@@ -1115,6 +1285,8 @@ export class MerchantApp {
     switch (rowId) {
       case 'new':
         return this.navigate('NEW_CHARGE_HUB')
+      case 'voice':
+        return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
       case 'home':
         return this.navigate('HOME_DASHBOARD')
       case 'cancel':
@@ -1143,6 +1315,7 @@ export class MerchantApp {
       return
     }
     if (rowId === 'new') return this.navigate('NEW_CHARGE_HUB')
+    if (rowId === 'voice') return this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
     if (rowId === 'home') return this.navigate('HOME_DASHBOARD')
     if (rowId === 'older') return this.loadOlder(flow)
     if (rowId.startsWith('order:')) {

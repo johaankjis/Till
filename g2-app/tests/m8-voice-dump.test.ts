@@ -223,8 +223,39 @@ describe('M8 VOICE_CHARGE renderer dump', () => {
     click(h)
     frames.push(frame('NEW_CHARGE_HUB after simulated Use', h))
 
+    // M8B: voice_navigate capability enabled — entry rows + READY + all 6 destination acknowledgements
+    const m8bSnap = () =>
+      preM8Snapshot({
+        capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
+        voice: { live_configured: true, stack: 'hybrid', endpoint_ms: 500 },
+      })
+    h = createVoiceHarness()
+    bootVoice(h, m8bSnap())
+    open(h, 'new')
+    focusRow(h, 'voice')
+    frames.push(frame('M8B NEW_CHARGE_HUB (focus Voice Charge)', h))
+    click(h)
+    frames.push(frame('M8B VOICE_CHARGE READY (charge or jump)', h))
+    for (const target of ['HOME', 'TODAY', 'PENDING', 'HISTORY', 'CUSTOMERS', 'STATUS'] as const) {
+      if (h.app.getState().merchantScreen !== 'VOICE_CHARGE') {
+        if (h.app.getState().merchantScreen === 'CUSTOMER_SELECT') open(h, 'back')
+        open(h, 'voice')
+      }
+      run(h, `m8b-${target}`)
+      click(h)
+      h.app.handleVoiceProcessing(processing(`m8b-${target}`))
+      h.app.handleVoiceNavigate({
+        type: 'voice_navigate',
+        voice_id: `m8b-${target}`,
+        transcript: `navigate ${target.toLowerCase()}`,
+        target,
+        simulation: false,
+      })
+      frames.push(frame(`M8B Destination (${target})`, h))
+    }
+
     if (process.env.TILL_DUMP_VOICE === '1') process.stdout.write(`\n${frames.join('\n\n')}\n`)
-    expect(frames.length).toBeGreaterThanOrEqual(25)
+    expect(frames.length).toBeGreaterThanOrEqual(33)
   })
 })
 

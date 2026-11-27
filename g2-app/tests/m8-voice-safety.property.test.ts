@@ -407,4 +407,81 @@ describe('M8 voice accidental-order prevention (seeded property test)', () => {
       expect(records.some(r => r.cmd.type === 'listen_start' && r.cmd.simulation === false)).toBe(false)
     }
   }, 120_000)
+
+  it('M8B: 300 walks with voice_navigate capability and adversarial voice_navigate frames never prepare, confirm, cancel or discard an order draft', () => {
+    const targets = ['HOME', 'TODAY', 'PENDING', 'HISTORY', 'CUSTOMERS', 'STATUS'] as const
+    for (let seed = 9001; seed <= 9300; seed += 1) {
+      const rnd = mulberry32(seed)
+      const clock = new ManualClock()
+      const backend = new VoiceBackend(rnd, clock)
+      const records: Rec[] = []
+      let ctx: { event: EventName; pre: MerchantAppState | null; downOnCard: boolean } | null = null
+      let downOnCard = false
+      const app = new MerchantApp({
+        sendCommand: cmd => {
+          const ok = backend.receive(cmd)
+          if (ok) records.push({ cmd, event: ctx?.event ?? 'deliver', pre: ctx?.pre ?? null, downOnCard: ctx?.downOnCard ?? false })
+          return ok
+        },
+        sendBinaryAudio: () => backend.connected,
+        now: clock.now,
+        scheduler: clock.scheduler,
+        nativeVoiceGate: { verifiedFormatGate: true, liveBackendConfigured: true },
+      })
+      app.attachNativeAudioHooks({ startCapture() {}, stopCapture() {} })
+      app.setConnecting()
+      app.setAuthenticating()
+      app.applySnapshot(
+        {
+          ...backend.snap(),
+          capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
+          voice: { live_configured: true, stack: 'hybrid', endpoint_ms: 500 },
+        },
+        true,
+      )
+      for (let step = 0; step < 50; step += 1) {
+        const pre = app.getState()
+        const r = rnd()
+        if (r < 0.25) {
+          ctx = { event: 'down', pre, downOnCard }
+          if (pre.merchantScreen === 'CONFIRM_CHARGE') downOnCard = true
+          app.handleScroll(1)
+          ctx = null
+        } else if (r < 0.45) {
+          ctx = { event: 'up', pre, downOnCard }
+          app.handleScroll(-1)
+          ctx = null
+        } else if (r < 0.7) {
+          ctx = { event: 'click', pre, downOnCard }
+          app.handleTap()
+          ctx = null
+          if (app.getState().merchantScreen !== 'CONFIRM_CHARGE') downOnCard = false
+        } else {
+          // Adversarial or active voice_navigate frame: must NEVER emit any outbound command
+          const countBefore = records.length
+          const vid = backend.voiceId ?? `stale-${step}`
+          const target = targets[Math.floor(rnd() * targets.length)]
+          if (rnd() < 0.5 && backend.voiceId) {
+            app.handleVoiceProcessing(processing(backend.voiceId))
+          }
+          app.handleVoiceNavigate({
+            type: 'voice_navigate',
+            voice_id: vid,
+            transcript: 'navigate',
+            target,
+            simulation: rnd() < 0.3,
+          })
+          expect(records.length, `seed ${seed} step ${step}: voice_navigate emitted a command`).toBe(countBefore)
+        }
+        while (backend.outbox.length > 0) {
+          const next = backend.outbox.shift()!
+          next(app)
+          if (app.getState().merchantScreen !== 'CONFIRM_CHARGE') downOnCard = false
+        }
+      }
+      check(seed, records)
+      app.dispose()
+    }
+  }, 120_000)
 })
+
