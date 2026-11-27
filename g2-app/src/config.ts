@@ -88,7 +88,9 @@ export function resolveRuntimeConfig(
     apiBaseUrl,
     wsUrl,
     previewMode: isPreviewMode(search),
-    voiceSimMode: isVoiceSimMode(search),
+    // M8: the simulator voice kit flag only counts against a loopback (Mac kit) backend, so a
+    // deployed build can never open the microphone from a URL parameter.
+    voiceSimMode: loopback && isVoiceSimMode(search),
     isLoopback: loopback,
     isInsecureRemote: !loopback && !isHttps,
   }

@@ -108,6 +108,16 @@ describe('full-code collision-safe display references and ASCII safety', () => {
 })
 
 describe('runtime config, ws/wss derivation, and origin-scoped session storage', () => {
+  it('M8: ?voice=sim enables the voice kit flag only against a loopback backend', () => {
+    expect(resolveRuntimeConfig({}, '?voice=sim').voiceSimMode).toBe(true)
+    expect(resolveRuntimeConfig({ VITE_API_BASE_URL: 'http://localhost:8713' }, '?voice=sim').voiceSimMode).toBe(true)
+    expect(resolveRuntimeConfig({ VITE_API_BASE_URL: 'https://abc-def.trycloudflare.com' }, '?voice=sim').voiceSimMode).toBe(false)
+    expect(resolveRuntimeConfig({ VITE_API_BASE_URL: 'http://192.168.1.50:8000' }, '?voice=sim').voiceSimMode).toBe(false)
+    expect(resolveRuntimeConfig({}, '?voice=sim&voice=sim').voiceSimMode).toBe(false)
+    expect(resolveRuntimeConfig({}, '?voice=on').voiceSimMode).toBe(false)
+    expect(resolveRuntimeConfig({}, '').voiceSimMode).toBe(false)
+  })
+
   it('defaults to http://127.0.0.1:8000 and derives ws/wss correctly without query tokens', () => {
     expect(normalizeApiBaseUrl(undefined)).toBe(DEFAULT_API_BASE_URL)
     expect(deriveWebSocketUrl('http://127.0.0.1:8000')).toBe('ws://127.0.0.1:8000/ws')
