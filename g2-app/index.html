@@ -383,21 +383,14 @@
       </section>
 
       <section id="voice-preview-panel" class="card hidden">
-        <h2>Voice Input Mode &amp; Explicit Browser Simulation (?preview=1)</h2>
+        <h2>M8 Simulated Voice Run (?preview=1 companion only)</h2>
         <div class="muted">
-          Defaults to M2 hardcoded <code>prepare_charge</code> fallback for regression safety.
-          Simulated voice mode sends explicit <code>simulation:true</code> + <code>simulation_text</code>;
-          it is NOT real microphone capture, hardware audio cadence, or vendor STT latency.
-          Backend voice capability (<code>snapshot.voice.live_configured</code>) is tracked independently of backend payment mode.
+          Runs the offline <code>listen_start {simulation:true, simulation_text}</code> path on the glasses
+          VOICE_CHARGE screen. It is NOT microphone capture or vendor STT; results are labelled <code>SIM</code>.
+          Voice only fills the New Charge form: an order still needs [Prepare Draft] on the glasses, the
+          confirm card (Discard focused), Down, and [Send Request].
         </div>
-        <div class="row">
-          <label for="input-mode-select" class="muted">Charge Input Mode:</label>
-          <select id="input-mode-select" aria-label="Charge input mode">
-            <option value="hardcoded_m2" selected>M2 Hardcoded 0.5 GRAM Fallback (Default)</option>
-            <option value="voice_simulation">M3 Simulated Voice Preview (Explicit Text Simulation)</option>
-          </select>
-        </div>
-        <div id="voice-sim-controls" class="list hidden">
+        <div id="voice-sim-controls" class="list">
           <div class="row">
             <input
               id="sim-voice-text"
@@ -408,16 +401,17 @@
               aria-label="Simulated speech text"
               style="flex: 1; min-width: 220px;"
             />
+            <button id="btn-run-sim-voice" type="button">Run Simulated Voice on Glasses</button>
             <button id="btn-send-sim-pcm" type="button" disabled>
               Send Labelled Simulated PCM (3200B)
             </button>
           </div>
           <div class="row">
             <button class="voice-preset" data-text="Twelve gram to at Alex" type="button">12 GRAM @alex</button>
-            <button class="voice-preset" data-text="Half a gram to at Alex" type="button">0.5 GRAM @alex</button>
             <button class="voice-preset" data-text="Twelve, no, fifteen gram to at Alex" type="button">Correction: 15 GRAM @alex</button>
-            <button class="voice-preset" data-text="Twelve, no, fifteen gram" type="button">Amount-only (Error Recovery)</button>
-            <button class="voice-preset" data-text="25 gram to at Alex" type="button">Over 20 GRAM Limit</button>
+            <button class="voice-preset" data-text="Three gram" type="button">Amount only (partial)</button>
+            <button class="voice-preset" data-text="25 gram to at Alex" type="button">Over 20 GRAM (refused)</button>
+            <button class="voice-preset" data-text="send it" type="button">"send it" (refused)</button>
           </div>
           <label class="checkbox-row">
             <input id="chk-auto-sim-pcm" type="checkbox" checked />

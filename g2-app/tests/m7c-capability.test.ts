@@ -669,7 +669,7 @@ describe('M7C budgets on every capable screen', () => {
   it('drives every route with the capable backend: no budget violation, no M7C command from navigation alone', () => {
     const routes = [
       'HOME_DASHBOARD', 'NEW_CHARGE_HUB', 'CUSTOMER_SELECT', 'AMOUNT_PRESET', 'AMOUNT_CUSTOM', 'CONFIRM_CHARGE',
-      'ACTIVE_ORDER_QUEUE', 'CANCEL_CONFIRM', 'HISTORY_LIST', 'DAILY_SUMMARY', 'SETTINGS_STATUS', 'VOICE_SHORTCUT',
+      'ACTIVE_ORDER_QUEUE', 'CANCEL_CONFIRM', 'HISTORY_LIST', 'DAILY_SUMMARY', 'SETTINGS_STATUS', 'VOICE_CHARGE',
     ] as const
     for (const route of routes) {
       const h = createHarness()

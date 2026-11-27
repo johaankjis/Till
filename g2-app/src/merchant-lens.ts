@@ -12,6 +12,7 @@
  *   `budgetViolations`; on a confirm card any violation removes the action row (blocked).
  */
 
+import { toAsciiSafe } from './codes'
 import type { TillFlowState } from './flow-state'
 import {
   auditLensRegion,
@@ -45,7 +46,11 @@ import {
   orderRef,
   resolveQueueOrder,
   rosterOverflow,
+  voiceChargeSubstate,
+  voiceGate,
   type MerchantGateFlags,
+  type VoiceChargeSubstate,
+  type VoiceProposalView,
   type MerchantNavState,
   type MerchantRow,
   type MerchantScreenId,
@@ -61,6 +66,8 @@ export interface MerchantLensInput {
   readonly focusIndex: number
   readonly nowMs: number
   readonly gates: MerchantGateFlags
+  /** M8: a native audio bridge is attached (mic gate input). */
+  readonly nativeAudioAttached?: boolean
 }
 
 export interface MerchantLensViewModel extends LensViewModel {
@@ -208,7 +215,9 @@ function modeTag(flow: TillFlowState): string {
   return 'MODE?'
 }
 
-function legacyScreenFor(screen: MerchantScreenId): FrontendScreen {
+function legacyScreenFor(screen: MerchantScreenId, voiceSub: VoiceChargeSubstate | null = null): FrontendScreen {
+  // M8: live voice capture uses the bridge's <= 2 Hz partial-transcript cadence.
+  if (screen === 'VOICE_CHARGE' && (voiceSub === 'LISTENING' || voiceSub === 'PROCESSING')) return 'LISTENING'
   if (CARD_SCREENS.has(screen)) return 'CONFIRM'
   if (
     screen === 'BOOT_CONNECTING' ||
@@ -407,6 +416,7 @@ function selectionDiffersFromBackend(input: MerchantLensInput): boolean {
 function buildHub(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const { flow, nav } = input
   const focused = input.rows[input.focusIndex]?.id
+  const filled = nav.voiceFilled
   let l2: Array<string | null> | null = null
   if (nav.awaitingPrepare || flow.prepareInFlight) {
     l2 = ['Preparing draft...']
@@ -416,12 +426,30 @@ function buildHub(b: LineBuilder, input: MerchantLensInput): ScreenText {
     l2 = ['Charges paused: watcher']
   } else if (focused === 'prepare' && selectionDiffersFromBackend(input)) {
     l2 = ['Server offers 0.5 GRAM only', capabilityNote(input)]
+  } else if (focused === 'prepare' && filled) {
+    // M8: voice only filled the form; Prepare and the confirm card are still required.
+    l2 = ['Voice: tap Prepare to check']
   }
+  const roster = customerRoster(flow)
+  const missingCustomer = nav.selection.customer === null && roster !== null && roster.length > 1
+  const missingAmount = !isValidNanoString(nav.selection.amountNano)
+  const voiceTag = filled ? (filled.simulation ? 'SIM VOICE' : 'VOICE') : null
+  const status = filled
+    ? missingCustomer
+      ? ['NEW CHARGE | PICK CUSTOMER']
+      : missingAmount
+        ? ['NEW CHARGE | PICK AMOUNT']
+        : [`NEW CHARGE | ${voiceTag} FILLED`, `NEW CHARGE | ${voiceTag}`, 'NEW CHARGE']
+    : ['NEW CHARGE | STEP 1 OF 2', 'NEW CHARGE']
   return {
-    status: [b.normal('status', ['NEW CHARGE | STEP 1 OF 2', 'NEW CHARGE'])],
+    status: [b.normal('status', status)],
     primary: [
-      selectionHandleOrNote(b, input),
-      b.normal('primary[1]', [gramLabel(nav.selection.amountNano), 'Amount: invalid']),
+      filled && missingCustomer ? b.normal('primary[0]', ['Customer: not heard']) : selectionHandleOrNote(b, input),
+      b.normal('primary[1]', [
+        gramLabel(nav.selection.amountNano),
+        filled ? 'Amount: not heard' : null,
+        'Amount: invalid',
+      ]),
     ],
     l2Override: l2,
   }
@@ -918,14 +946,291 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
   }
 }
 
-function buildVoice(b: LineBuilder): ScreenText {
-  return {
-    status: [b.normal('status', ['VOICE SHORTCUT | MIC: GATED'])],
-    primary: [
-      b.normal('primary[0]', ['LIVE MIC GATED OFF']),
-      b.normal('primary[1]', ['Use [+ New Charge] presets']),
-    ],
-    l2Override: null,
+// ---------------------------------------------------------------------------
+// M8 VOICE_CHARGE (docs/58 §3; manager decisions in docs/59)
+// ---------------------------------------------------------------------------
+
+const LENS_LINE = 28
+
+/** Printable-ASCII, single-spaced transcript text. */
+function cleanTranscript(raw: string): string {
+  return toAsciiSafe(raw).replace(/\s+/g, ' ').trim()
+}
+
+/** Splits `text` at the last space at or before `max` (hard split when no usable space). */
+function splitAt(text: string, max: number): [string, string] {
+  if (text.length <= max) return [text, '']
+  const space = text.lastIndexOf(' ', max)
+  if (space >= Math.floor(max / 2)) return [text.slice(0, space), text.slice(space + 1)]
+  return [text.slice(0, max), text.slice(max)]
+}
+
+/**
+ * docs/58 §3.1 two-line transcript window. Short text shows as is; longer text keeps the TAIL
+ * (`...` + the most recent words) so a spoken self-correction stays visible. Both lines are
+ * <= 28 printable ASCII characters and the last character of the transcript is always shown.
+ */
+export function formatTranscriptLines(raw: string, emptyLines: readonly [string, string], oneLineHint: string): [string, string] {
+  const clean = cleanTranscript(raw)
+  if (clean.length === 0) return [emptyLines[0], emptyLines[1]]
+  if (clean.length <= LENS_LINE) return [clean, oneLineHint]
+  const [a, rest] = splitAt(clean, LENS_LINE)
+  if (rest.length <= LENS_LINE) return [a, rest]
+  // Tail window: line 2 is the last <= 28 chars (word-snapped), line 1 is `...` + up to 25.
+  let line2 = clean.slice(-LENS_LINE)
+  const firstSpace = line2.indexOf(' ')
+  if (clean.length > LENS_LINE && clean[clean.length - LENS_LINE - 1] !== ' ' && firstSpace > 0 && firstSpace < LENS_LINE - 1) {
+    line2 = line2.slice(firstSpace + 1)
+  }
+  const before = clean.slice(0, clean.length - line2.length).trimEnd()
+  let line1 = before.slice(-(LENS_LINE - 3))
+  const s1 = line1.indexOf(' ')
+  if (before.length > line1.length && before[before.length - line1.length - 1] !== ' ' && s1 > 0 && s1 < line1.length - 1) {
+    line1 = line1.slice(s1 + 1)
+  }
+  return [`...${line1.trimStart()}`, line2]
+}
+
+/** `Heard: <transcript>` in one line (tail with `...` when long), or `null` when empty. */
+export function heardLine(raw: string): string | null {
+  const clean = cleanTranscript(raw)
+  if (clean.length === 0) return null
+  const prefix = 'Heard: '
+  if (prefix.length + clean.length <= LENS_LINE) return `${prefix}${clean}`
+  let tail = clean.slice(-(LENS_LINE - prefix.length - 3))
+  const sp = tail.indexOf(' ')
+  if (sp > 0 && sp < tail.length - 1 && clean[clean.length - tail.length - 1] !== ' ') tail = tail.slice(sp + 1)
+  return `${prefix}...${tail.trimStart()}`
+}
+
+interface VoiceCopy {
+  readonly tag: string
+  readonly line1: string
+  readonly line2: string
+}
+
+/** Seller-safe lens copy for backend refusal messages (docs/57 §1, docs/58 §6). */
+export function refusalCopy(message: string): VoiceCopy {
+  const m = message.toLowerCase()
+  if (m.includes('only gram')) return { tag: 'CURRENCY', line1: 'Only GRAM charges supported', line2: 'Say the amount in GRAM' }
+  if (m.includes('only voice charges')) return { tag: 'COMMAND', line1: 'Voice only fills charges', line2: 'Use Queue/Summary on Home' }
+  if (m.includes('not one of this seller') || m.includes('not in roster')) {
+    return { tag: 'CUSTOMER', line1: 'Customer not in roster', line2: 'Say a listed customer' }
+  }
+  if (m.includes('exceeds')) return { tag: 'OVER LIMIT', line1: 'Amount over 20 GRAM limit', line2: 'Max charge is 20 GRAM' }
+  if (m.includes('greater than zero')) return { tag: 'AMOUNT', line1: 'Amount must be over 0 GRAM', line2: 'Range: 0.1 to 20 GRAM' }
+  if (m.includes('amount')) return { tag: 'AMOUNT', line1: 'Could not read the amount', line2: 'Say one GRAM amount' }
+  if (m.includes('say the amount in gram and the customer')) {
+    return { tag: 'NOTHING HEARD', line1: 'No charge details heard', line2: 'Say customer and GRAM amt' }
+  }
+  return { tag: 'UNCLEAR', line1: 'Could not resolve charge', line2: 'Say customer and GRAM amt' }
+}
+
+/** Seller-safe lens copy for voice failures (no provider names, codes or keys). */
+export function voiceErrorCopy(kind: string, message: string): VoiceCopy {
+  switch (kind) {
+    case 'format':
+      return { tag: '! MIC FORMAT ERROR', line1: 'Mic format error', line2: 'Use [+ New Charge] presets' }
+    case 'mic':
+      return { tag: '! MIC FAILED TO OPEN', line1: 'Microphone failed to open', line2: 'Check simulator mic device' }
+    case 'limit':
+      return { tag: '! VOICE LIMIT', line1: 'Voice spend limit reached', line2: 'Use [+ New Charge] presets' }
+    case 'no_speech':
+      return { tag: '! NO SPEECH', line1: 'No speech recognized', line2: 'Speak customer and amount' }
+    case 'watcher':
+      return { tag: '! CHARGES PAUSED', line1: 'Charges paused: watcher', line2: 'Wait until watcher healthy' }
+    case 'service':
+      return { tag: '! VOICE UNAVAILABLE', line1: 'Speech service unavailable', line2: 'Speak again or use the hub' }
+    default:
+      return {
+        tag: '! VOICE ERROR',
+        line1: message.length <= LENS_LINE && /^[\x20-\x7e]+$/.test(message) ? message : 'Voice error: try again',
+        line2: 'Details on the companion',
+      }
+  }
+}
+
+/** Footer summary of a Speak Again change (`Changed: 0.3 -> 1 GRAM`), longest first. */
+function changeLine(p: VoiceProposalView): string[] | null {
+  const prev = p.previous
+  if (prev === null) return null
+  const amountChanged =
+    p.amountStated && p.amountNano !== null && (prev.amountNano === null || BigInt(prev.amountNano) !== BigInt(p.amountNano))
+  const customerChanged =
+    p.customerStated && p.customer !== null && prev.customer?.username !== p.customer.username
+  if (amountChanged && customerChanged) return ['Changed customer + amount']
+  if (amountChanged) {
+    const now = gramNumber(p.amountNano)
+    const was = gramNumber(prev.amountNano)
+    return [was !== null ? `Changed: ${was} -> ${now} GRAM` : `Added: ${now} GRAM`, 'Changed: amount']
+  }
+  if (customerChanged) {
+    const was = prev.customer ? lensHandle(prev.customer.username) : null
+    return [was !== null ? `Changed from ${was}` : 'Added: customer', 'Changed: customer']
+  }
+  return ['Same values as before']
+}
+
+function voicePrefix(simulation: boolean): string {
+  return simulation ? 'SIM VOICE' : 'VOICE'
+}
+
+function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
+  const { nav, flow, rows, focusIndex } = input
+  const v = nav.voice
+  const sub: VoiceChargeSubstate = voiceChargeSubstate({ nav, flow, nativeAudioAttached: input.nativeAudioAttached === true })
+  const focused = rows[focusIndex]?.id
+  const notice = nav.notice ? [nav.notice] : null
+  const sim = v.simulation || flow.voice?.requestedSimulation === true
+  switch (sub) {
+    case 'NOT_CONFIGURED': {
+      const gate = voiceGate(flow, input.nativeAudioAttached === true)
+      return {
+        status: [b.normal('status', ['VOICE CHARGE | MIC: GATED'])],
+        primary: [
+          b.normal('primary[0]', ['Voice not configured']),
+          b.normal('primary[1]', [gate.reason, 'Use [+ New Charge] presets']),
+        ],
+        l2Override: notice,
+      }
+    }
+    case 'READY': {
+      const customer = nav.selection.customer
+      const amount = gramLabel(nav.selection.amountNano)
+      return {
+        status: [b.normal('status', ['VOICE CHARGE | READY'])],
+        primary:
+          customer !== null
+            ? [b.handle('primary[0]', customer.username), b.normal('primary[1]', [amount ? `Hub: ${amount} | tap: speak` : null, amount ? `Hub: ${amount}` : null, 'Tap to speak a charge'])]
+            : [b.normal('primary[0]', ['Tap to speak a charge']), b.normal('primary[1]', ['Say customer and GRAM amt'])],
+        l2Override: notice,
+      }
+    }
+    case 'STARTING':
+      return {
+        status: [b.normal('status', [sim ? 'SIM VOICE | STARTING...' : 'LISTENING | STARTING...'])],
+        primary: [
+          b.normal('primary[0]', [sim ? 'Simulated run (no mic)' : 'Opening microphone...']),
+          b.normal('primary[1]', ['Wait for LISTENING prompt']),
+        ],
+        l2Override: notice,
+      }
+    case 'LISTENING': {
+      const text = flow.voice?.transcriptText ?? ''
+      const [p0, p1] = formatTranscriptLines(
+        text,
+        ['Speak customer and amount', 'Example: Johaan 0.3 grams'],
+        'Listening... tap to stop',
+      )
+      const hasText = cleanTranscript(text).length > 0
+      return {
+        status: [
+          b.normal('status', [
+            sim ? '* SIM LISTENING | NO MIC' : hasText ? '* LISTENING | LIVE' : '* LISTENING | 30s MAX',
+          ]),
+        ],
+        primary: [b.normal('primary[0]', [p0]), b.normal('primary[1]', [p1])],
+        l2Override: notice ?? (focused === 'stop' ? ['1.5s silence auto-stops'] : null),
+      }
+    }
+    case 'PROCESSING': {
+      const text = flow.voice?.transcriptText ?? ''
+      const [p0, p1] = formatTranscriptLines(text, ['Mic closed', 'Resolving voice proposal'], 'Mic closed')
+      return {
+        status: [b.normal('status', [sim ? 'PROCESSING | SIMULATED' : 'PROCESSING | RESOLVING'])],
+        primary: [b.normal('primary[0]', [p0]), b.normal('primary[1]', [p1])],
+        l2Override: notice ?? (focused === 'cancel' ? ['Resolving voice proposal...'] : null),
+      }
+    }
+    case 'PROPOSAL_COMPLETE':
+    case 'PROPOSAL_PARTIAL': {
+      const p = v.proposal!
+      const pfx = voicePrefix(sim)
+      // What THIS utterance stated: `VOICE | SET ...` first time, `VOICE UPDATED | ...` after
+      // Speak Again (manager decision 4: show clearly which fields voice changed).
+      const what =
+        p.customerStated && p.amountStated ? 'BOTH' : p.customerStated ? 'CUSTOMER' : 'AMOUNT'
+      const updated = p.previous !== null
+      const status =
+        p.customer === null
+          ? [`${pfx} PARTIAL | NO CUSTOMER`, `${sim ? 'SIM' : 'VOICE'} | NO CUSTOMER`]
+          : p.amountNano === null
+            ? [`${pfx} PARTIAL | NO AMOUNT`, `${sim ? 'SIM' : 'VOICE'} | NO AMOUNT`]
+            : updated
+              ? [`${sim ? 'SIM UPDATED' : 'VOICE UPDATED'} | ${what}`, `${sim ? 'SIM' : 'VOICE'} | NEW ${what}`]
+              : [`${pfx} | SET ${what}`, `${sim ? 'SIM' : 'VOICE'} | SET ${what}`]
+      const amount = gramLabel(p.amountNano)
+      const heard = heardLine(p.transcript)
+      const change = updated ? changeLine(p) : null
+      return {
+        status: [b.normal('status', status)],
+        primary: [
+          p.customer !== null ? b.handle('primary[0]', p.customer.username) : b.normal('primary[0]', ['Customer: not heard']),
+          b.normal('primary[1]', amount === null ? ['Amount: not heard'] : p.amountSet ? [amount] : [`${amount} (kept)`, amount]),
+        ],
+        l2Override:
+          notice ??
+          (focused === 'use'
+            ? [
+                ...(change ?? []),
+                heard,
+                !p.customerSet && p.customer !== null ? 'Customer kept from hub' : null,
+              ]
+            : null),
+      }
+    }
+    case 'AMBIGUITY': {
+      const p = v.proposal!
+      const amount = gramNumber(p.amountNano)
+      const n = rows.length
+      const pos = `(${focusIndex + 1}/${n})`
+      const lineFor = (idx: number, prefix: '> ' | '  ', role: string): LensLine => {
+        const r = rows[idx]
+        if (!r) return normalLine('')
+        if (r.id === 'again') return b.normal(role, [`${prefix}[Speak Again]`])
+        if (r.id === 'home') return b.normal(role, [`${prefix}[< Back Home]`])
+        const id = Number(r.id.slice('candidate:'.length))
+        const entry = p.candidates.find(c => c.customer_id === id)
+        return b.handle(role, entry?.username ?? null, prefix)
+      }
+      const head = sim ? 'SIM PICK' : 'PICK CUSTOMER'
+      return {
+        status: [
+          b.normal('status', [
+            amount !== null ? `${head} ${pos} | ${amount}G` : null,
+            `${head} ${pos}`,
+            `PICK ${pos}`,
+          ]),
+        ],
+        primary: [lineFor(focusIndex, '> ', 'primary[0]'), lineFor((focusIndex + 1) % n, '  ', 'primary[1]')],
+        l2Override:
+          notice ??
+          (focused?.startsWith('candidate:')
+            ? [amount !== null ? `Amount: ${amount} GRAM` : 'Amount: not heard', 'Tap: use this customer']
+            : null),
+      }
+    }
+    case 'REFUSED': {
+      const r = v.refusal
+      const copy = refusalCopy(r?.message ?? '')
+      const heard = heardLine(r?.transcript ?? '')
+      return {
+        status: [
+          b.normal('status', [`${sim ? 'SIM REFUSED' : 'VOICE REFUSED'} | ${copy.tag}`, sim ? 'SIM REFUSED' : 'VOICE REFUSED']),
+        ],
+        primary: [b.normal('primary[0]', [copy.line1]), b.normal('primary[1]', [heard, copy.line2])],
+        l2Override: notice ?? (focused === 'again' || focused === 'new' ? ['Hub unchanged'] : null),
+      }
+    }
+    case 'VOICE_ERROR': {
+      const e = v.error
+      const copy = voiceErrorCopy(e?.kind ?? 'other', e?.message ?? '')
+      return {
+        status: [b.normal('status', [sim ? `${copy.tag} | SIM` : copy.tag, copy.tag])],
+        primary: [b.normal('primary[0]', [copy.line1]), b.normal('primary[1]', [copy.line2])],
+        l2Override: notice ?? (focused === 'again' || focused === 'new' ? ['Hub unchanged'] : null),
+      }
+    }
   }
 }
 
@@ -964,8 +1269,8 @@ function buildScreenText(b: LineBuilder, input: MerchantLensInput): ScreenText {
       return buildSummary(b, input)
     case 'SETTINGS_STATUS':
       return buildSettings(b, input)
-    case 'VOICE_SHORTCUT':
-      return buildVoice(b)
+    case 'VOICE_CHARGE':
+      return buildVoice(b, input)
   }
 }
 
@@ -1020,7 +1325,11 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
     primary: joinLines(lines.primary),
     footer: joinLines(lines.footer),
   })
-  const screen = legacyScreenFor(input.screen)
+  const voiceSub =
+    input.screen === 'VOICE_CHARGE'
+      ? voiceChargeSubstate({ nav: input.nav, flow: input.flow, nativeAudioAttached: input.nativeAudioAttached === true })
+      : null
+  const screen = legacyScreenFor(input.screen, voiceSub)
   const styles = buildScreenStyleModel(isCard ? 'CONFIRM' : 'IDLE')
   const focusedRowId = input.rows[input.focusIndex]?.id ?? null
   const confirmDeliveryIdentity = isCard
@@ -1048,7 +1357,7 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
     combinedText: [regions.status, regions.primary, regions.footer].filter(p => p.length > 0).join('\n'),
     confirmationBlocked: isCard ? cardBlocked || (input.screen === 'CONFIRM_CHARGE' && !sendAvailable) : false,
     confirmationBlockedReason: isCard ? (text.blockedReason ?? (violations[0] ?? null)) : null,
-    cadenceHint: 'immediate',
+    cadenceHint: voiceSub === 'LISTENING' ? 'transcript' : 'immediate',
     merchantScreen: input.screen,
     lines: Object.freeze(lines),
     rowIds: Object.freeze(input.rows.map(r => r.id)),

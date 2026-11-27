@@ -29,6 +29,8 @@ import {
   type StoredSession,
   type TranscriptMessage,
   type VoiceMetricsMessage,
+  type VoiceProposalMessage,
+  type CustomerRosterEntry,
 } from './types'
 import { validateOutboundPcmFrame } from './voice-audio'
 
@@ -70,6 +72,8 @@ export interface TillWsClientCallbacks {
   onVoiceTranscript?(message: TranscriptMessage): void
   onVoiceProcessing?(message: ProcessingMessage): void
   onVoiceMetrics?(message: VoiceMetricsMessage): void
+  /** M8: a finished voice interaction proposes form values only (never a draft or order). */
+  onVoiceProposal?(message: VoiceProposalMessage): void
   /** M7C (c) `orders_page` (read-only history page). */
   onOrdersPage?(message: OrdersPageMessage): void
   /** M7C (d) `order_detail` (read-only detail + reconciliation provenance). */
@@ -155,6 +159,59 @@ function parseReconciliation(value: unknown): OrderReconciliation | null {
     }
   }
   return null
+}
+
+function parseRosterEntry(raw: unknown): CustomerRosterEntry | null | undefined {
+  if (raw === null) return null
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const entry = raw as Record<string, unknown>
+  if (
+    typeof entry.customer_id !== 'number' ||
+    !Number.isSafeInteger(entry.customer_id) ||
+    entry.customer_id <= 0 ||
+    typeof entry.username !== 'string' ||
+    entry.username.trim().length === 0
+  ) {
+    return undefined
+  }
+  return { customer_id: entry.customer_id, username: entry.username }
+}
+
+/**
+ * M8 `voice_proposal` (docs/57 §1). Shape-checked only; the merchant navigator re-validates the
+ * customer/candidates against the CURRENT roster and the amount against the 20 GRAM limit.
+ * Candidates are capped at 16 here so a hostile frame cannot grow memory; > 5 is refused later.
+ */
+function parseVoiceProposal(record: Record<string, unknown>): VoiceProposalMessage | null {
+  if (
+    !isNonEmptyString(record.voice_id) ||
+    typeof record.transcript !== 'string' ||
+    typeof record.simulation !== 'boolean' ||
+    !Array.isArray(record.candidates) ||
+    record.candidates.length > 16 ||
+    (record.message !== null && typeof record.message !== 'string') ||
+    (record.amount_nano !== null && !isValidNanoString(record.amount_nano))
+  ) {
+    return null
+  }
+  const customer = parseRosterEntry(record.customer)
+  if (customer === undefined) return null
+  const candidates: CustomerRosterEntry[] = []
+  for (const raw of record.candidates) {
+    const entry = parseRosterEntry(raw)
+    if (!entry) return null
+    candidates.push(entry)
+  }
+  return {
+    type: 'voice_proposal',
+    voice_id: record.voice_id,
+    transcript: record.transcript.slice(0, MAX_TRANSCRIPT_CHARS),
+    customer,
+    amount_nano: record.amount_nano as string | null,
+    candidates,
+    message: typeof record.message === 'string' ? record.message.slice(0, 200) : null,
+    simulation: record.simulation,
+  }
 }
 
 export function parseServerMessage(rawData: unknown): ServerMessage | null {
@@ -252,6 +309,10 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
       simulation: record.simulation,
       metrics: sanitizedMetrics,
     }
+  }
+
+  if (record.type === 'voice_proposal') {
+    return parseVoiceProposal(record)
   }
 
   if (record.type === 'confirm') {
@@ -481,6 +542,12 @@ export class TillWsClient {
       if (msg.type === 'voice_metrics') {
         if (!this.authenticated) return
         this.callbacks.onVoiceMetrics?.(msg)
+        return
+      }
+
+      if (msg.type === 'voice_proposal') {
+        if (!this.authenticated) return
+        this.callbacks.onVoiceProposal?.(msg)
         return
       }
 

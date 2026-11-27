@@ -11,6 +11,12 @@ export interface RuntimeConfig {
   apiBaseUrl: string
   wsUrl: string
   previewMode: boolean
+  /**
+   * M8 explicit simulator voice kit flag (`?voice=sim`). Sets the native voice gate
+   * (`verifiedFormatGate` + `liveBackendConfigured`) for THIS session only. The mic still needs
+   * the backend `voice_proposal` capability and `voice.live_configured === true`.
+   */
+  voiceSimMode: boolean
   isLoopback: boolean
   isInsecureRemote: boolean
 }
@@ -63,6 +69,13 @@ export function isPreviewMode(search?: string | null): boolean {
   return params.get('preview') === '1'
 }
 
+/** `?voice=sim` exactly (no other value enables the kit flag). */
+export function isVoiceSimMode(search?: string | null): boolean {
+  if (!search) return false
+  const params = new URLSearchParams(search)
+  return params.getAll('voice').length === 1 && params.get('voice') === 'sim'
+}
+
 export function resolveRuntimeConfig(
   env?: { VITE_API_BASE_URL?: string },
   search?: string | null,
@@ -75,6 +88,7 @@ export function resolveRuntimeConfig(
     apiBaseUrl,
     wsUrl,
     previewMode: isPreviewMode(search),
+    voiceSimMode: isVoiceSimMode(search),
     isLoopback: loopback,
     isInsecureRemote: !loopback && !isHttps,
   }

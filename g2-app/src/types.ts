@@ -125,7 +125,14 @@ export interface CustomerRosterEntry {
  * M7C capability marker advertised in every snapshot (`snapshot.capabilities`). A server
  * without it (e.g. the deployed fe29b70 backend) gets exactly the M7B parameterless protocol.
  */
-export type BackendCapability = 'prepare_params' | 'customers' | 'list_orders' | 'get_order' | (string & {})
+export type BackendCapability =
+  | 'prepare_params'
+  | 'customers'
+  | 'list_orders'
+  | 'get_order'
+  /** M8: voice yields `voice_proposal` (form fill only); absent on pre-M8 backends. */
+  | 'voice_proposal'
+  | (string & {})
 
 /** M7C (d) read-only reconciliation provenance (display only; docs/42-44). */
 export type OrderReconciliation =
@@ -206,6 +213,21 @@ export interface ConfirmDraftMessage {
   simulation?: boolean
 }
 
+/**
+ * M8 (docs/57 §1, docs/58): a finished voice interaction yields a New Charge FORM proposal,
+ * never a draft or an order. A refusal is every field null/empty plus `message`.
+ */
+export interface VoiceProposalMessage {
+  type: 'voice_proposal'
+  voice_id: string
+  transcript: string
+  customer: CustomerRosterEntry | null
+  amount_nano: string | null
+  candidates: CustomerRosterEntry[]
+  message: string | null
+  simulation: boolean
+}
+
 export interface ServerErrorMessage {
   type: 'error'
   message: string
@@ -220,6 +242,7 @@ export type ServerMessage =
   | TranscriptMessage
   | ProcessingMessage
   | VoiceMetricsMessage
+  | VoiceProposalMessage
   | ConfirmDraftMessage
   | ServerErrorMessage
   | OrdersPageMessage

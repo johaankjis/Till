@@ -64,7 +64,7 @@ const CLICK_ON_DEFAULT: Record<MerchantScreenId, { focus: string; after: Merchan
   HISTORY_DETAIL: { focus: 'page', after: 'HISTORY_DETAIL' },
   DAILY_SUMMARY: { focus: 'orders', after: 'HISTORY_LIST' },
   SETTINGS_STATUS: { focus: 'page', after: 'SETTINGS_STATUS' },
-  VOICE_SHORTCUT: { focus: 'new', after: 'NEW_CHARGE_HUB' },
+  VOICE_CHARGE: { focus: 'new', after: 'NEW_CHARGE_HUB' },
 }
 
 describe('M7B screen x gesture matrix (docs/48 §4)', () => {
@@ -134,7 +134,7 @@ describe('M7B explicit Back rows', () => {
     ['HISTORY_DETAIL', 'home', 'HOME_DASHBOARD'],
     ['DAILY_SUMMARY', 'home', 'HOME_DASHBOARD'],
     ['SETTINGS_STATUS', 'home', 'HOME_DASHBOARD'],
-    ['VOICE_SHORTCUT', 'home', 'HOME_DASHBOARD'],
+    ['VOICE_CHARGE', 'home', 'HOME_DASHBOARD'],
     ['PAID_CELEBRATION', 'new', 'NEW_CHARGE_HUB'],
   ]
   for (const [screen, row, target] of cases) {
@@ -183,7 +183,7 @@ describe('M7B focus anchoring across snapshot updates (docs/50 U-04)', () => {
     ['HISTORY_DETAIL', 'repeat'],
     ['DAILY_SUMMARY', 'new'],
     ['SETTINGS_STATUS', 'sync'],
-    ['VOICE_SHORTCUT', 'home'],
+    ['VOICE_CHARGE', 'home'],
     ['CANCEL_CONFIRM', 'keep'],
   ]
   for (const [screen, row] of anchored) {

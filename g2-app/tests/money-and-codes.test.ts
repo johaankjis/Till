@@ -118,6 +118,7 @@ describe('runtime config, ws/wss derivation, and origin-scoped session storage',
       apiBaseUrl: 'http://127.0.0.1:8000',
       wsUrl: 'ws://127.0.0.1:8000/ws',
       previewMode: true,
+      voiceSimMode: false,
       isLoopback: true,
       isInsecureRemote: false,
     })

@@ -15,6 +15,9 @@ Mock payments and mock Telegram only, with OPTIONAL live Deepgram + Claude voice
   ``low``. Allowed models: ``claude-opus-5-5`` and ``claude-haiku-5-5``.
 * Key files must be regular files (not symlinks) owned by the current user with mode 0600.
   They are read once and never logged, echoed or placed in an error.
+* Every live Claude parse is reserved (worst case) and settled against the persistent spend
+  ledger ``~/.till/voice-bench-ledger.json`` with the same US$5.00 total cap as
+  ``app.voice_bench``; a parse that would exceed it is refused with a safe voice error.
 * The server binds 127.0.0.1 only. Voice only pre-fills the New Charge form; every order still
   needs Prepare -> confirm card -> explicit Send.
 
@@ -136,9 +139,12 @@ def build_app(args, *, environ=None):
     voice = {}
     if live:
         from .charge_parser import ClaudeChargeParser
+        from .voice_bench import LedgeredChargeParser
         deepgram_key = read_private_key_file(args.deepgram_key_file, "Deepgram key")
         claude_key = read_private_key_file(args.claude_key_file, "Anthropic key")
-        voice = {"voice_parser": ClaudeChargeParser(claude_key, args.claude_model, effort=args.parser_effort),
+        # Every live parse spends against the persistent US$5.00 ledger shared with app.voice_bench.
+        parser = LedgeredChargeParser(ClaudeChargeParser(claude_key, args.claude_model, effort=args.parser_effort))
+        voice = {"voice_parser": parser,
                  "voice_stt_factory": KeytermDeepgramFactory(deepgram_key), "verified_live_voice": True}
         del deepgram_key, claude_key
     try:

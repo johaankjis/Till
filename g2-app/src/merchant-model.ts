@@ -25,6 +25,7 @@ import {
   type CustomerRosterEntry,
   type OrderReconciliation,
   type OrderSnapshot,
+  type VoiceProposalMessage,
 } from './types'
 
 export type MerchantRoute =
@@ -42,7 +43,7 @@ export type MerchantRoute =
   | 'HISTORY_DETAIL'
   | 'DAILY_SUMMARY'
   | 'SETTINGS_STATUS'
-  | 'VOICE_SHORTCUT'
+  | 'VOICE_CHARGE'
 
 export type MerchantGuardScreen =
   | 'BOOT_CONNECTING'
@@ -67,7 +68,7 @@ export const MERCHANT_ROUTES: readonly MerchantRoute[] = Object.freeze([
   'HISTORY_DETAIL',
   'DAILY_SUMMARY',
   'SETTINGS_STATUS',
-  'VOICE_SHORTCUT',
+  'VOICE_CHARGE',
 ])
 
 export const MERCHANT_GUARD_SCREENS: readonly MerchantGuardScreen[] = Object.freeze([
@@ -318,6 +319,240 @@ export interface MerchantNavState {
   readonly settingsPage: 1 | 2
   readonly awaitingPrepare: boolean
   readonly notice: string | null
+  /** M8 VOICE_CHARGE state (docs/58 §2); transient, never sent anywhere. */
+  readonly voice: VoiceChargeState
+  /** M8: which hub fields the last `[Use in New Charge ->]` filled (display only; cleared off-hub). */
+  readonly voiceFilled: VoiceFilled | null
+}
+
+// ---------------------------------------------------------------------------
+// M8 VOICE_CHARGE (docs/58 + manager decisions in docs/59)
+// ---------------------------------------------------------------------------
+
+/**
+ * Stored voice phase. `ACTIVE` means a store voice session is running; its STARTING /
+ * LISTENING / PROCESSING sub-state comes from `flow.voice.phase`. `IDLE` renders as READY or
+ * NOT_CONFIGURED depending on the mic gate.
+ */
+export type VoiceChargePhase = 'IDLE' | 'ACTIVE' | 'PROPOSAL' | 'AMBIGUITY' | 'REFUSED' | 'ERROR'
+
+export type VoiceChargeSubstate =
+  | 'NOT_CONFIGURED'
+  | 'READY'
+  | 'STARTING'
+  | 'LISTENING'
+  | 'PROCESSING'
+  | 'PROPOSAL_COMPLETE'
+  | 'PROPOSAL_PARTIAL'
+  | 'AMBIGUITY'
+  | 'REFUSED'
+  | 'VOICE_ERROR'
+
+export const VOICE_CHARGE_SUBSTATES: readonly VoiceChargeSubstate[] = Object.freeze([
+  'NOT_CONFIGURED',
+  'READY',
+  'STARTING',
+  'LISTENING',
+  'PROCESSING',
+  'PROPOSAL_COMPLETE',
+  'PROPOSAL_PARTIAL',
+  'AMBIGUITY',
+  'REFUSED',
+  'VOICE_ERROR',
+])
+
+/** The values a voice result is merged onto: hub selection or the prior proposal. */
+export interface VoiceBase {
+  readonly customer: SelectedCustomer | null
+  readonly amountNano: string | null
+}
+
+/**
+ * A merged proposal (manager decision 4): a field the voice result STATES overwrites; a field
+ * it does not state keeps the base value. `customerSet` / `amountSet` record which fields any
+ * utterance of this chain stated (cumulative across Speak Again), so the lens and `Use` know
+ * exactly what voice changed.
+ */
+export interface VoiceProposalView {
+  readonly voiceId: string
+  readonly transcript: string
+  readonly customer: SelectedCustomer | null
+  readonly amountNano: string | null
+  readonly customerSet: boolean
+  readonly amountSet: boolean
+  /** Fields stated by the LATEST utterance only (what this result changed). */
+  readonly customerStated: boolean
+  readonly amountStated: boolean
+  /** The prior proposal's values when this result came from Speak Again, else `null`. */
+  readonly previous: VoiceBase | null
+  /** 2..5 roster entries when the spoken name was ambiguous (AMBIGUITY), else empty. */
+  readonly candidates: readonly CustomerRosterEntry[]
+  readonly message: string | null
+  readonly simulation: boolean
+}
+
+export type VoiceErrorKind = 'format' | 'mic' | 'service' | 'limit' | 'no_speech' | 'watcher' | 'other'
+
+export interface VoiceChargeState {
+  readonly phase: VoiceChargePhase
+  /** Merge base captured when the current run started (hub selection or prior proposal). */
+  readonly base: VoiceBase | null
+  /** The current merged proposal; kept across REFUSED/ERROR so Speak Again merges onto it. */
+  readonly proposal: VoiceProposalView | null
+  /** Whether the CURRENT/last run is a simulated one (companion preview only). */
+  readonly simulation: boolean
+  readonly refusal: { readonly transcript: string; readonly message: string } | null
+  readonly error: { readonly kind: VoiceErrorKind; readonly message: string } | null
+}
+
+export interface VoiceFilled {
+  readonly customer: boolean
+  readonly amount: boolean
+  readonly simulation: boolean
+}
+
+export const IDLE_VOICE_CHARGE: VoiceChargeState = Object.freeze({
+  phase: 'IDLE',
+  base: null,
+  proposal: null,
+  simulation: false,
+  refusal: null,
+  error: null,
+})
+
+/** Max candidates a proposal may carry (docs/57 §1); more is refused as unusable. */
+export const MAX_VOICE_CANDIDATES = 5
+
+export interface VoiceGate {
+  /** The live mic may open (every gate of manager decision 6). */
+  readonly configured: boolean
+  /** Short lens reason when not configured (<= 28 chars). */
+  readonly reason: string
+}
+
+/**
+ * Manager decision 6: the mic may open only with the backend `voice_proposal` capability,
+ * `voice.live_configured === true`, the explicit `?voice=sim` kit flag (which sets both native
+ * gate flags for that session), and an attached native audio bridge. Pure (no side effects).
+ */
+export function voiceGate(
+  flow: Pick<TillFlowState, 'snapshot' | 'nativeVoiceGate'>,
+  nativeAudioAttached: boolean,
+): VoiceGate {
+  const caps = flow.snapshot?.capabilities
+  if (!Array.isArray(caps) || !caps.includes('voice_proposal')) {
+    return { configured: false, reason: 'Backend has no voice form' }
+  }
+  if (flow.snapshot?.voice?.live_configured !== true) {
+    return { configured: false, reason: 'Backend voice is offline' }
+  }
+  if (!flow.nativeVoiceGate.verifiedFormatGate || !flow.nativeVoiceGate.liveBackendConfigured) {
+    return { configured: false, reason: 'Needs ?voice=sim kit flag' }
+  }
+  if (!nativeAudioAttached) {
+    return { configured: false, reason: 'No glasses mic bridge' }
+  }
+  return { configured: true, reason: 'ok' }
+}
+
+/** Hub selection as a merge base (an invalid amount counts as no current value). */
+export function selectionAsBase(selection: ChargeSelection): VoiceBase {
+  return {
+    customer: selection.customer,
+    amountNano: isValidNanoString(selection.amountNano) ? selection.amountNano : null,
+  }
+}
+
+/** The merged values of a proposal as the base for Speak Again. */
+export function proposalAsBase(proposal: VoiceProposalView): VoiceBase {
+  return { customer: proposal.customer, amountNano: proposal.amountNano }
+}
+
+export type VoiceProposalOutcome =
+  | { readonly kind: 'proposal'; readonly proposal: VoiceProposalView }
+  | { readonly kind: 'refused'; readonly message: string }
+
+/**
+ * Validates a `voice_proposal` against the CURRENT roster and the 20 GRAM limit and merges it
+ * onto `base` (manager decision 4). Anything the client cannot verify becomes a refusal that
+ * leaves the hub unchanged. Pure.
+ */
+export function mergeVoiceProposal(
+  message: VoiceProposalMessage,
+  base: VoiceBase,
+  prior: VoiceProposalView | null,
+  roster: readonly CustomerRosterEntry[] | null,
+): VoiceProposalOutcome {
+  const known = (entry: CustomerRosterEntry): CustomerRosterEntry | null => {
+    if (roster === null) return null
+    const match = roster.find(c => c.customer_id === entry.customer_id && c.username === entry.username)
+    return match && lensHandle(match.username) !== null ? match : null
+  }
+  const refusalMessage = message.message && message.message.trim().length > 0
+    ? message.message.trim()
+    : 'Could not understand the charge'
+  let customer: CustomerRosterEntry | null = null
+  if (message.customer !== null) {
+    customer = known(message.customer)
+    if (customer === null) return { kind: 'refused', message: "Customer is not one of this seller's customers" }
+  }
+  let amountNano: string | null = null
+  if (message.amount_nano !== null) {
+    if (!isValidNanoString(message.amount_nano)) return { kind: 'refused', message: 'Could not understand the amount' }
+    const nano = BigInt(message.amount_nano)
+    if (nano <= 0n) return { kind: 'refused', message: 'Amount must be greater than zero' }
+    if (nano > BigInt(MAX_ORDER_NANO)) return { kind: 'refused', message: 'Amount exceeds the voice charge limit' }
+    if ((gramLabel(message.amount_nano)?.length ?? 99) > 28) {
+      return { kind: 'refused', message: 'Could not understand the amount' }
+    }
+    amountNano = nano.toString(10)
+  }
+  const ids = new Set<number>()
+  const candidates: CustomerRosterEntry[] = []
+  for (const raw of message.candidates) {
+    const entry = known(raw)
+    if (entry === null || ids.has(entry.customer_id)) {
+      return { kind: 'refused', message: "Customer is not one of this seller's customers" }
+    }
+    ids.add(entry.customer_id)
+    candidates.push({ customer_id: entry.customer_id, username: entry.username })
+  }
+  if (candidates.length > MAX_VOICE_CANDIDATES || (customer !== null && candidates.length > 0)) {
+    return { kind: 'refused', message: 'Could not understand the charge' }
+  }
+  if (customer === null && amountNano === null && candidates.length === 0) {
+    return { kind: 'refused', message: refusalMessage }
+  }
+  // A single candidate is still a pick: the seller confirms it explicitly.
+  const proposal: VoiceProposalView = {
+    voiceId: message.voice_id,
+    transcript: message.transcript,
+    customer: customer !== null ? { customerId: customer.customer_id, username: customer.username } : base.customer,
+    amountNano: amountNano ?? base.amountNano,
+    // `prior` is passed only when `base` is that prior proposal (Speak Again): a field an
+    // earlier utterance stated and this one did not is still a voice value.
+    customerSet: customer !== null || prior?.customerSet === true,
+    amountSet: amountNano !== null || prior?.amountSet === true,
+    customerStated: customer !== null,
+    amountStated: amountNano !== null,
+    previous: prior !== null ? { customer: prior.customer, amountNano: prior.amountNano } : null,
+    candidates,
+    message: message.message,
+    simulation: message.simulation,
+  }
+  return { kind: 'proposal', proposal }
+}
+
+/** Which voice fields `Use` writes: stated ones take the proposal value, the rest keep the hub. */
+export function applyProposalToSelection(proposal: VoiceProposalView, selection: ChargeSelection): ChargeSelection {
+  return {
+    customer: proposal.customerSet ? proposal.customer : selection.customer,
+    amountNano: proposal.amountSet && proposal.amountNano !== null ? proposal.amountNano : selection.amountNano,
+  }
+}
+
+export function voiceCandidateRowId(customerId: number): string {
+  return `candidate:${customerId}`
 }
 
 export interface MerchantRow {
@@ -349,6 +584,8 @@ export function initialNavState(): MerchantNavState {
     settingsPage: 1,
     awaitingPrepare: false,
     notice: null,
+    voice: IDLE_VOICE_CHARGE,
+    voiceFilled: null,
   }
 }
 
@@ -565,6 +802,8 @@ export function draftTag(draftId: string | null | undefined): string | null {
 export interface RowContext {
   readonly nav: MerchantNavState
   readonly flow: TillFlowState
+  /** M8: a native audio bridge is attached to the store (mic gate input). */
+  readonly nativeAudioAttached?: boolean
 }
 
 function row(id: string, ...labels: string[]): MerchantRow {
@@ -599,7 +838,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('history', 'History'),
         row('summary', 'Today Summary'),
         row('status', 'System Status'),
-        row('voice', 'Voice Shortcut'),
+        row('voice', 'Voice Charge'),
       ]
     case 'NEW_CHARGE_HUB':
       return [
@@ -722,8 +961,74 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('sync', 'Request Snapshot'),
         row('home', '< Back Home'),
       ]
-    case 'VOICE_SHORTCUT':
+    case 'VOICE_CHARGE':
+      return voiceChargeRows(ctx)
+  }
+}
+
+/**
+ * The VOICE_CHARGE sub-state (docs/58 §2). `nativeAudioAttached` comes from the store; the
+ * gate only decides READY vs NOT_CONFIGURED: results of a simulated run render either way.
+ */
+export function voiceChargeSubstate(ctx: RowContext): VoiceChargeSubstate {
+  const { nav, flow } = ctx
+  const v = nav.voice
+  switch (v.phase) {
+    case 'ACTIVE':
+      if (flow.voice === null) return v.proposal ? proposalSubstate(v.proposal) : 'READY'
+      if (flow.voice.phase === 'starting') return 'STARTING'
+      if (flow.voice.phase === 'listening') return 'LISTENING'
+      return 'PROCESSING'
+    case 'PROPOSAL':
+      return v.proposal ? proposalSubstate(v.proposal) : 'READY'
+    case 'AMBIGUITY':
+      return 'AMBIGUITY'
+    case 'REFUSED':
+      return 'REFUSED'
+    case 'ERROR':
+      return 'VOICE_ERROR'
+    case 'IDLE':
+      return voiceGate(flow, ctx.nativeAudioAttached === true).configured ? 'READY' : 'NOT_CONFIGURED'
+  }
+}
+
+function proposalSubstate(p: VoiceProposalView): VoiceChargeSubstate {
+  if (p.candidates.length > 0) return 'AMBIGUITY'
+  return p.customer !== null && p.amountNano !== null ? 'PROPOSAL_COMPLETE' : 'PROPOSAL_PARTIAL'
+}
+
+function voiceChargeRows(ctx: RowContext): MerchantRow[] {
+  const sub = voiceChargeSubstate(ctx)
+  // Speak Again needs the live mic; a simulated run is restarted from the companion only.
+  const canSpeak = voiceGate(ctx.flow, ctx.nativeAudioAttached === true).configured
+  const again = canSpeak ? [row('again', 'Speak Again')] : []
+  const previous = ctx.nav.voice.proposal && ctx.nav.voice.proposal.candidates.length === 0
+    ? [row('previous', 'Back to Proposal')]
+    : []
+  switch (sub) {
+    case 'NOT_CONFIGURED':
       return [row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+    case 'READY':
+      return [row('listen', 'Start Listening'), row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+    case 'STARTING':
+    case 'PROCESSING':
+      return [row('cancel', 'Cancel'), row('home', '< Back Home')]
+    case 'LISTENING':
+      return [row('stop', 'Stop Listening'), row('cancel', 'Cancel Voice')]
+    case 'PROPOSAL_COMPLETE':
+    case 'PROPOSAL_PARTIAL':
+      return [row('use', 'Use in New Charge ->', 'Use in New Charge'), ...again, row('home', '< Back Home')]
+    case 'AMBIGUITY':
+      return [
+        ...(ctx.nav.voice.proposal?.candidates ?? []).map(c =>
+          row(voiceCandidateRowId(c.customer_id), 'Use Customer ->', 'Use Customer'),
+        ),
+        ...again,
+        row('home', '< Back Home'),
+      ]
+    case 'REFUSED':
+    case 'VOICE_ERROR':
+      return [...again, ...previous, row('new', 'Go to + New Charge'), row('home', '< Back Home')]
   }
 }
 
@@ -783,8 +1088,21 @@ export function defaultFocusId(screen: MerchantScreenId, ctx: RowContext): strin
       return 'orders'
     case 'SETTINGS_STATUS':
       return isWatcherHealthy(flow) ? 'page' : 'sync'
-    case 'VOICE_SHORTCUT':
-      return 'new'
+    case 'VOICE_CHARGE': {
+      const rows = computeRows(screen, ctx)
+      const sub = voiceChargeSubstate(ctx)
+      const preferred =
+        sub === 'READY' ? 'listen'
+          : sub === 'LISTENING' ? 'stop'
+            : sub === 'STARTING' || sub === 'PROCESSING' ? 'cancel'
+              : sub === 'PROPOSAL_COMPLETE' || sub === 'PROPOSAL_PARTIAL' ? 'use'
+                : sub === 'VOICE_ERROR' && (nav.voice.error?.kind === 'format' || nav.voice.error?.kind === 'watcher' || nav.voice.error?.kind === 'limit')
+                  ? 'new'
+                  : sub === 'REFUSED' || sub === 'VOICE_ERROR' ? 'again'
+                    : sub === 'AMBIGUITY' ? rows[0]?.id ?? 'home'
+                      : 'new'
+      return rows.some(r => r.id === preferred) ? preferred : rows[0]?.id ?? null
+    }
     default:
       return 'retry'
   }

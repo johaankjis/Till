@@ -10,11 +10,13 @@
  * - Default charge input mode is M2 hardcoded `prepare_charge` for regression/demo safety.
  * - Default runtime (no `?preview=1`): waits for the real Even Hub native bridge only. If unavailable,
  *   reports unavailability honestly without installing any mock transport or claiming hardware.
- *   Native microphone capture remains gated OFF by default until physical G2 PCM cadence is verified
- *   and an explicitly configured live voice backend is configured.
+ *   M8 (docs/59): the glasses VOICE_CHARGE mic opens only with the explicit `?voice=sim` simulator
+ *   kit flag AND a backend advertising `voice_proposal` with `voice.live_configured === true`.
+ *   Voice only fills the New Charge form; no physical-G2 or Phone mic path is enabled.
  * - Explicit `?preview=1`: installs the clearly labelled mock native transport so the real
  *   `@evenrealities/even_hub_sdk@0.0.16` runs in a desktop browser with simulated tap/scroll/exit
- *   controls, explicit voice simulation selector/text/optional labelled simulated PCM frames,
+ *   controls, a companion-only simulated voice run (`listen_start {simulation:true}`) shown on the
+ *   glasses VOICE_CHARGE screen labelled SIM, optional labelled simulated PCM frames,
  *   and authenticated `/demo/*` mock controls (zero hidden auto-payment timers).
  */
 
@@ -24,7 +26,7 @@ import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
 import type { TillFlowState } from './flow-state'
 import { MerchantApp, type MerchantAppState } from './merchant-nav'
-import { DEFAULT_MERCHANT_GATES, backendCapabilities, fullCustomerRoster } from './merchant-model'
+import { DEFAULT_MERCHANT_GATES, backendCapabilities, fullCustomerRoster, voiceGate } from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
 import {
@@ -42,7 +44,7 @@ import {
   saveAnimationsPreference,
   saveSession,
 } from './storage'
-import type { ChargeInputMode, DemoMessageEntry, StoredSession } from './types'
+import type { DemoMessageEntry, StoredSession } from './types'
 import { createSimulatedPcmFrame, SIMULATED_PCM_LABEL } from './voice-audio'
 import { TillWsClient } from './ws-client'
 
@@ -95,7 +97,7 @@ async function bootstrap(): Promise<void> {
   const btnDoubleTap = byId<HTMLButtonElement>('btn-double-tap')
 
   const voicePreviewPanel = byId<HTMLElement>('voice-preview-panel')
-  const inputModeSelect = byId<HTMLSelectElement>('input-mode-select')
+  const btnRunSimVoice = byId<HTMLButtonElement>('btn-run-sim-voice')
   const voiceSimControls = byId<HTMLDivElement>('voice-sim-controls')
   const simVoiceTextInput = byId<HTMLInputElement>('sim-voice-text')
   const btnSendSimPcm = byId<HTMLButtonElement>('btn-send-sim-pcm')
@@ -200,6 +202,7 @@ async function bootstrap(): Promise<void> {
       onVoiceTranscript: msg => app.handleVoiceTranscript(msg),
       onVoiceProcessing: msg => app.handleVoiceProcessing(msg),
       onVoiceMetrics: msg => app.handleVoiceMetrics(msg),
+      onVoiceProposal: msg => app.handleVoiceProposal(msg),
       onConfirmDraft: draft => app.handleConfirmDraft(draft),
       onServerError: err => app.handleServerError(err),
       onOrdersPage: page => app.handleOrdersPage(page),
@@ -224,6 +227,9 @@ async function bootstrap(): Promise<void> {
     sendCommand: cmd => wsClient.sendCommand(cmd),
     sendBinaryAudio: pcm => wsClient.sendBinaryAudio(pcm),
     initialInputMode: 'hardcoded_m2',
+    // M8 kit flag: only an explicit `?voice=sim` sets the native gate for this session. The mic
+    // also needs the backend `voice_proposal` capability and `voice.live_configured === true`.
+    nativeVoiceGate: { verifiedFormatGate: config.voiceSimMode, liveBackendConfigured: config.voiceSimMode },
     animationsEnabled: initialAnimationsEnabled,
     reducedMotion: initialReducedMotion,
     gates,
@@ -431,6 +437,25 @@ async function bootstrap(): Promise<void> {
     return Number.isInteger(value) ? `${value}ms` : `${value.toFixed(1)}ms`
   }
 
+  /** Full (non-lens) voice details for the companion: transcript, raw message, candidates. */
+  function voiceCompanionLines(appState: MerchantAppState): string {
+    const v = appState.nav.voice
+    const lines: string[] = []
+    if (v.proposal) {
+      const p = v.proposal
+      lines.push(
+        `Voice proposal${p.simulation ? ' [SIMULATED]' : ''}: customer=${p.customer ? `@${p.customer.username}` : 'none'}` +
+          `${p.customerSet ? ' (voice)' : ' (kept)'} amount=${p.amountNano ? formatGram(p.amountNano, { includeAsset: true }) : 'none'}` +
+          `${p.amountSet ? ' (voice)' : ' (kept)'}` +
+          (p.candidates.length > 0 ? ` candidates=${p.candidates.map(c => `@${c.username}`).join(', ')}` : ''),
+        `Heard: ${p.transcript}`,
+      )
+    }
+    if (v.refusal) lines.push(`Voice refused: ${v.refusal.message} | Heard: ${v.refusal.transcript}`)
+    if (v.error) lines.push(`Voice error (${v.error.kind}): ${v.error.message}`)
+    return lines.length > 0 ? `\n${lines.join('\n')}` : ''
+  }
+
   function capabilityText(appState: MerchantAppState): string {
     const caps = backendCapabilities(appState.flow)
     const on = Object.entries(caps)
@@ -496,12 +521,15 @@ async function bootstrap(): Promise<void> {
       `Last event: ${state.lastEventLabel}`,
     ].join('\n')
 
+    const gate = voiceGate(state, flow.hasNativeAudioHooks())
     nativeVoiceStatus.textContent =
-      `Native G2 mic gate: verifiedFormatGate=${state.nativeVoiceGate.verifiedFormatGate}, ` +
-      `liveBackendConfigured=${state.nativeVoiceGate.liveBackendConfigured}, ` +
+      `Voice mic gate (M8): ${gate.configured ? 'OPEN' : `closed (${gate.reason})`} | ` +
+      `kit flag ?voice=sim=${config.voiceSimMode}, ` +
+      `voice_proposal capability=${state.snapshot?.capabilities?.includes('voice_proposal') === true}, ` +
       `backendVoiceLive=${state.backendVoiceCapability === 'live_configured'}, ` +
       `nativeBridge=${sdkTransportKind === 'native_connected'} ` +
-      `(physical G2 PCM cadence unverified; live voice capability is off by default)`
+      `(simulator only; physical G2 mic is not enabled in M8)` +
+      voiceCompanionLines(appState)
 
     if (state.lastVoiceMetrics) {
       const m = state.lastVoiceMetrics
@@ -573,11 +601,10 @@ async function bootstrap(): Promise<void> {
         demoCodeInput.value = state.selectedOrderCode
       }
 
-      setVisible(voiceSimControls, state.inputMode === 'voice_simulation')
+      setVisible(voiceSimControls, true)
+      btnRunSimVoice.disabled = controlsDisabled || state.voice !== null || state.connection !== 'authenticated'
       btnSendSimPcm.disabled =
-        controlsDisabled ||
-        state.inputMode !== 'voice_simulation' ||
-        state.voice?.phase !== 'listening'
+        controlsDisabled || state.voice?.phase !== 'listening' || state.voice.requestedSimulation !== true
 
       if (state.voice) {
         voiceStatusBox.textContent = [
@@ -585,12 +612,9 @@ async function bootstrap(): Promise<void> {
           `Transcript (${state.voice.isFinalTranscript ? 'final' : 'partial'}): ${state.voice.transcriptText || '(none yet)'}`,
           `Simulated PCM sent: ${state.voice.audioFramesSent} frames / ${state.voice.audioBytesSent} bytes (${SIMULATED_PCM_LABEL})`,
         ].join('\n')
-      } else if (state.inputMode === 'voice_simulation') {
-        voiceStatusBox.textContent =
-          `Ready for simulated voice preview: Tap sends listen_start (simulation:true, simulation_text="${state.simulationText}"), waits for listening ACK, then next Tap sends listen_stop.`
       } else {
         voiceStatusBox.textContent =
-          'M7B merchant navigation: charges start from New Charge -> Prepare Draft and need an explicit Send on the confirm card.'
+          `Simulated run: [Run Simulated Voice on Glasses] sends listen_start (simulation:true, simulation_text="${state.simulationText}") and opens VOICE_CHARGE; Click [Stop Listening] on the glasses to finish. The result only fills the New Charge form.`
       }
     }
 
@@ -703,8 +727,8 @@ async function bootstrap(): Promise<void> {
     modeBanner.className = 'banner warn'
     modeBanner.textContent = MOCK_TRANSPORT_LABEL
     setVisible(previewLensCard, true)
-    // M7B: simulated voice is not routed through the merchant screens (Voice Shortcut is a gate).
-    setVisible(voicePreviewPanel, false)
+    // M8: the offline simulated voice run is reachable from this companion panel only.
+    setVisible(voicePreviewPanel, true)
     setVisible(demoPanel, true)
 
     mockTransport = installMockNativeTransport(window as unknown as Record<string, unknown>, {
@@ -865,14 +889,12 @@ async function bootstrap(): Promise<void> {
 
   // Preview-only mock demo & voice simulation controls (strictly user-initiated; zero auto-payment timers).
   if (config.previewMode) {
-    inputModeSelect.value = flow.getState().inputMode
     simVoiceTextInput.value = flow.getState().simulationText
 
-    inputModeSelect.addEventListener('change', () => {
-      const selected = inputModeSelect.value
-      const mode: ChargeInputMode =
-        selected === 'voice_simulation' ? 'voice_simulation' : 'hardcoded_m2'
-      flow.setInputMode(mode)
+    btnRunSimVoice.addEventListener('click', () => {
+      flow.setSimulationText(simVoiceTextInput.value)
+      const result = app.startSimulatedVoice(simVoiceTextInput.value)
+      if (!result.started) voiceStatusBox.textContent = `Simulated run not started: ${result.reason}`
     })
 
     simVoiceTextInput.addEventListener('input', () => {
@@ -885,17 +907,13 @@ async function bootstrap(): Promise<void> {
         if (text) {
           simVoiceTextInput.value = text
           flow.setSimulationText(text)
-          if (flow.getState().inputMode !== 'voice_simulation') {
-            inputModeSelect.value = 'voice_simulation'
-            flow.setInputMode('voice_simulation')
-          }
         }
       })
     }
 
     btnSendSimPcm.addEventListener('click', () => {
       const simFrame = createSimulatedPcmFrame()
-      flow.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
+      app.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' })
     })
 
     for (const presetBtn of document.querySelectorAll<HTMLButtonElement>('.demo-preset')) {

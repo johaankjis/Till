@@ -59,8 +59,19 @@ import {
   orderRef,
   resolveFocusIndex,
   resolveQueueOrder,
+  IDLE_VOICE_CHARGE,
+  applyProposalToSelection,
+  fullCustomerRoster,
+  mergeVoiceProposal,
+  proposalAsBase,
+  selectionAsBase,
+  voiceChargeSubstate,
   type BlockReason,
   type DetailContext,
+  type RowContext,
+  type VoiceChargeState,
+  type VoiceChargeSubstate,
+  type VoiceErrorKind,
   type MerchantGateFlags,
   type MerchantNavState,
   type MerchantRoute,
@@ -81,6 +92,7 @@ import type {
   SnapshotMessage,
   TranscriptMessage,
   VoiceMetricsMessage,
+  VoiceProposalMessage,
 } from './types'
 import type { TimerScheduler, WsDisconnectMeta } from './ws-client'
 
@@ -123,7 +135,42 @@ const MENU_BLOCKED_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScre
   'GUARD_UNPAIRED',
   'GUARD_ORIGIN',
   'GUARD_OFFLINE',
+  'VOICE_CHARGE',
 ])
+
+/** M8 mic format check (manager decision 6): this many first native frames must be exactly 3200 B. */
+export const VOICE_FORMAT_CHECK_FRAMES = 5
+/** 100 ms of s16le mono PCM at 16 kHz (evenhub-simulator README). */
+export const VOICE_SIM_FRAME_BYTES = 3200
+export const MIC_FORMAT_ERROR = 'Mic format error'
+
+/** Hub sub-screens that keep the "voice filled" display while the seller completes the form. */
+const HUB_FORM_ROUTES: ReadonlySet<MerchantRoute> = new Set<MerchantRoute>([
+  'NEW_CHARGE_HUB',
+  'CUSTOMER_SELECT',
+  'AMOUNT_PRESET',
+  'AMOUNT_CUSTOM',
+])
+
+/** Seller-safe classification of a voice failure (drives lens copy and default focus). */
+export function classifyVoiceError(message: string): VoiceErrorKind {
+  const m = message.toLowerCase()
+  if (m.includes('format')) return 'format'
+  if (m.includes('spend limit')) return 'limit'
+  if (m.includes('no speech')) return 'no_speech'
+  if (m.includes('microphone') || m.startsWith('mic ') || m.includes('g2 bridge') || m.includes('audio bridge')) return 'mic'
+  if (
+    m.includes('parser') ||
+    m.includes('speech') ||
+    m.includes('unavailable') ||
+    m.includes('timed out') ||
+    m.includes('transcri') ||
+    m.includes('interrupted')
+  ) {
+    return 'service'
+  }
+  return 'other'
+}
 
 export class MerchantApp {
   readonly store: TillFlowStore
@@ -140,6 +187,8 @@ export class MerchantApp {
   private lastSeenCelebrationCode: string | null = null
   private celebrationTimer: ReturnType<typeof setTimeout> | null = null
   private lastTimedText: string | null = null
+  private lastVoiceSubstate: VoiceChargeSubstate | null = null
+  private formatCheck: { voiceId: string; frames: number } | null = null
 
   constructor(options: MerchantAppOptions) {
     const { onChange, onRetryConnection, gates, ...storeOptions } = options
@@ -189,8 +238,12 @@ export class MerchantApp {
     }
   }
 
+  private ctx(flow: TillFlowState): RowContext {
+    return { nav: this.nav, flow, nativeAudioAttached: this.store.hasNativeAudioHooks() }
+  }
+
   private rowsFor(screen: MerchantScreenId, flow: TillFlowState): MerchantRow[] {
-    return computeRows(screen, { nav: this.nav, flow })
+    return computeRows(screen, this.ctx(flow))
   }
 
   private focusIndexFor(screen: MerchantScreenId, rows: readonly MerchantRow[]): number {
@@ -211,6 +264,7 @@ export class MerchantApp {
       focusIndex,
       nowMs: this.store.getServerNowMs(),
       gates: this.gates,
+      nativeAudioAttached: this.store.hasNativeAudioHooks(),
     })
     return {
       flow,
@@ -268,6 +322,21 @@ export class MerchantApp {
   /** Navigates to `route` and applies its docs48 default focus (or an explicit focus id). */
   private go(route: MerchantRoute, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
     const leavingHub = this.nav.route === 'NEW_CHARGE_HUB' && route !== 'NEW_CHARGE_HUB'
+    if (this.nav.route === 'VOICE_CHARGE' && route !== 'VOICE_CHARGE') {
+      // Leaving voice: close the mic and drop any running session first (discard_draft).
+      if (this.store.getState().voice !== null) {
+        this.batchDepth += 1
+        try {
+          this.store.cancelMerchantVoice()
+        } finally {
+          this.batchDepth -= 1
+        }
+      }
+      if (patch.voice === undefined) this.setNav({ voice: IDLE_VOICE_CHARGE })
+    }
+    if (!HUB_FORM_ROUTES.has(route) && patch.voiceFilled === undefined && this.nav.voiceFilled !== null) {
+      this.setNav({ voiceFilled: null })
+    }
     if (route !== 'HISTORY_LIST' && route !== 'HISTORY_DETAIL' && this.nav.history !== EMPTY_HISTORY_PAGING) {
       // Leaving history drops loaded pages and any outstanding request: a late reply is ignored.
       this.setNav({ history: EMPTY_HISTORY_PAGING })
@@ -283,10 +352,12 @@ export class MerchantApp {
       // Anchor the queue to a concrete order code so newer orders never move it.
       this.setNav({ queueCode: resolveQueueOrder(this.nav, flow)?.code ?? null })
     }
-    const target = focusId ?? defaultFocusId(route, { nav: this.nav, flow })
+    const target = focusId ?? defaultFocusId(route, this.ctx(flow))
     const rows = this.rowsFor(route, flow)
     const idx = resolveFocusIndex(rows, target, 0)
     this.setNav({ focusId: rows[idx]?.id ?? null, focusIndexHint: idx })
+    // The voice sub-state just received its default focus; later re-focus only on a change.
+    this.lastVoiceSubstate = route === 'VOICE_CHARGE' ? voiceChargeSubstate(this.ctx(flow)) : null
     if (route !== 'PAID_CELEBRATION') this.clearCelebrationTimer()
   }
 
@@ -308,11 +379,56 @@ export class MerchantApp {
     })
   }
 
+  /**
+   * M8: keeps VOICE_CHARGE consistent with the store's voice session. A session that ended
+   * without a proposal (server/mic/format error, watcher, disconnect) becomes VOICE_ERROR, or
+   * READY/the retained proposal after a disconnect. A new sub-state gets its default focus.
+   */
+  private syncVoice(flow: TillFlowState, connected: boolean, healthy: boolean): void {
+    const v = this.nav.voice
+    if (v.phase === 'ACTIVE' && flow.voice === null) {
+      if (!connected) {
+        this.setNav({ voice: this.restoredVoice(v), notice: 'Disconnected: speak again' })
+      } else {
+        const message = !healthy
+          ? 'Charges paused: watcher'
+          : (this.store.getVoiceErrorMessage() ?? 'Voice interrupted; speak again')
+        const kind: VoiceErrorKind = !healthy ? 'watcher' : classifyVoiceError(message)
+        this.setNav({ voice: { ...v, phase: 'ERROR', refusal: null, error: { kind, message } } })
+      }
+    }
+    if (this.nav.route !== 'VOICE_CHARGE') {
+      this.lastVoiceSubstate = null
+      return
+    }
+    const sub = voiceChargeSubstate(this.ctx(flow))
+    if (sub !== this.lastVoiceSubstate) {
+      this.lastVoiceSubstate = sub
+      const rows = this.rowsFor('VOICE_CHARGE', flow)
+      const idx = resolveFocusIndex(rows, defaultFocusId('VOICE_CHARGE', this.ctx(flow)), 0)
+      this.setNav({ focusId: rows[idx]?.id ?? null, focusIndexHint: idx })
+    }
+  }
+
+  /** The screen to return to when a run ends without a result: the retained proposal, else READY. */
+  private restoredVoice(v: VoiceChargeState): VoiceChargeState {
+    if (v.proposal === null) return IDLE_VOICE_CHARGE
+    return {
+      ...v,
+      phase: v.proposal.candidates.length > 0 ? 'AMBIGUITY' : 'PROPOSAL',
+      base: null,
+      simulation: v.proposal.simulation,
+      refusal: null,
+      error: null,
+    }
+  }
+
   private reconcile(): void {
     if (this.exited) return
     const flow = this.store.getState()
     const connected = flow.connection === 'authenticated' && flow.snapshot !== null
     const healthy = connected && flow.snapshot?.watcher.status === 'healthy'
+    this.syncVoice(flow, connected, healthy)
 
     if (!connected) {
       if (this.hydrated) this.resyncAfterReconnect = true
@@ -591,6 +707,69 @@ export class MerchantApp {
     this.batch(() => this.store.handleVoiceMetrics(message))
   }
 
+  /**
+   * M8 `voice_proposal`: applied only to the run on screen (same voice_id, store-verified).
+   * It never prepares, confirms or changes the hub: it only becomes a proposal screen. Late,
+   * stale or unsolicited frames are ignored.
+   */
+  handleVoiceProposal(message: VoiceProposalMessage): void {
+    if (this.exited) return
+    const v = this.nav.voice
+    if (this.nav.route !== 'VOICE_CHARGE' || v.phase !== 'ACTIVE') return
+    this.batch(() => {
+      if (!this.store.handleVoiceProposal(message)) return
+      const flow = this.store.getState()
+      const base = v.base ?? selectionAsBase(this.nav.selection)
+      const prior = v.base !== null && v.proposal !== null ? v.proposal : null
+      const outcome = mergeVoiceProposal(message, base, prior, fullCustomerRoster(flow))
+      const simulation = message.simulation || v.simulation
+      if (outcome.kind === 'refused') {
+        this.setNav({
+          voice: {
+            ...v,
+            phase: 'REFUSED',
+            base: null,
+            simulation,
+            refusal: { transcript: message.transcript, message: outcome.message },
+            error: null,
+          },
+        })
+        return
+      }
+      this.setNav({
+        voice: {
+          phase: outcome.proposal.candidates.length > 0 ? 'AMBIGUITY' : 'PROPOSAL',
+          base: null,
+          proposal: { ...outcome.proposal, simulation },
+          simulation,
+          refusal: null,
+          error: null,
+        },
+      })
+    })
+  }
+
+  /**
+   * Companion `?preview=1` panel only (manager decision 7): runs the offline simulated voice
+   * path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE screen. No mic
+   * opens; the result is labelled simulated and still only fills the form.
+   */
+  startSimulatedVoice(text?: string): { started: boolean; reason: string } {
+    if (this.exited) return { started: false, reason: 'Exited' }
+    const flow = this.store.getState()
+    const screen = this.effectiveScreen(flow)
+    if (screen !== 'HOME_DASHBOARD' && screen !== 'NEW_CHARGE_HUB' && screen !== 'VOICE_CHARGE') {
+      return { started: false, reason: 'Open Home or Voice Charge first' }
+    }
+    if (flow.voice !== null) return { started: false, reason: 'Voice already active' }
+    let result = { started: false, reason: 'Voice start not sent' }
+    this.batch(() => {
+      if (this.nav.route !== 'VOICE_CHARGE') this.go('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
+      result = this.startVoiceRun(true, text)
+    })
+    return result
+  }
+
   // -------------------------------------------------------------------------
   // TillG2FlowTarget (native gestures)
   // -------------------------------------------------------------------------
@@ -650,8 +829,10 @@ export class MerchantApp {
             history: 'HISTORY_LIST',
             summary: 'DAILY_SUMMARY',
             status: 'SETTINGS_STATUS',
-            voice: 'VOICE_SHORTCUT',
+            voice: 'VOICE_CHARGE',
           } as Record<string, MerchantRoute>)[rowId],
+          undefined,
+          rowId === 'voice' ? { voice: IDLE_VOICE_CHARGE } : {},
         )
       case 'NEW_CHARGE_HUB':
         if (rowId === 'prepare') return this.prepareDraft(flow)
@@ -662,7 +843,10 @@ export class MerchantApp {
         return this.activateCustomer(rowId, flow)
       case 'AMOUNT_PRESET':
         if (rowId.startsWith('preset:')) {
-          this.setNav({ selection: { ...this.nav.selection, amountNano: rowId.slice('preset:'.length) } })
+          this.setNav({
+            selection: { ...this.nav.selection, amountNano: rowId.slice('preset:'.length) },
+            voiceFilled: this.manualFill('amount'),
+          })
           return this.navigate('NEW_CHARGE_HUB', 'prepare')
         }
         if (rowId === 'custom') return this.openStepper()
@@ -710,9 +894,91 @@ export class MerchantApp {
           return
         }
         return this.navigate('HOME_DASHBOARD')
-      case 'VOICE_SHORTCUT':
-        return this.navigate(rowId === 'new' ? 'NEW_CHARGE_HUB' : 'HOME_DASHBOARD')
+      case 'VOICE_CHARGE':
+        return this.activateVoice(rowId, flow)
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // M8 VOICE_CHARGE (docs/58, docs/59). Voice NEVER sends prepare_charge or confirm.
+  // -------------------------------------------------------------------------
+
+  private activateVoice(rowId: string, flow: TillFlowState): void {
+    const v = this.nav.voice
+    switch (rowId) {
+      case 'listen':
+      case 'again':
+        this.batch(() => {
+          this.startVoiceRun(false)
+        })
+        return
+      case 'stop':
+        this.batch(() => this.store.stopMerchantVoice())
+        return
+      case 'cancel':
+        this.batch(() => {
+          this.setNav({ voice: this.restoredVoice(v) })
+          this.store.cancelMerchantVoice()
+        })
+        return
+      case 'previous':
+        if (!v.proposal) return
+        this.batch(() => this.setNav({ voice: this.restoredVoice(v) }))
+        return
+      case 'use':
+        if (!v.proposal || v.phase !== 'PROPOSAL') return
+        return this.useVoiceSelection(applyProposalToSelection(v.proposal, this.nav.selection), v.proposal.customerSet, v.proposal.amountSet, v.simulation)
+      case 'new':
+        return this.batch(() => this.go('NEW_CHARGE_HUB', undefined, { voice: IDLE_VOICE_CHARGE }))
+      case 'home':
+        return this.batch(() => this.go('HOME_DASHBOARD', undefined, { voice: IDLE_VOICE_CHARGE }))
+    }
+    if (rowId.startsWith('candidate:') && v.phase === 'AMBIGUITY' && v.proposal) {
+      const id = Number(rowId.slice('candidate:'.length))
+      const entry = v.proposal.candidates.find(c => c.customer_id === id)
+      // The pick must still be one of this seller's customers in the CURRENT snapshot.
+      const current = fullCustomerRoster(flow)?.find(c => c.customer_id === id && c.username === entry?.username)
+      if (!entry || !current) {
+        this.setNav({ notice: 'Customer no longer listed' })
+        this.emit()
+        return
+      }
+      const picked = { ...v.proposal, customer: { customerId: entry.customer_id, username: entry.username }, customerSet: true }
+      this.useVoiceSelection(applyProposalToSelection(picked, this.nav.selection), true, picked.amountSet, v.simulation)
+    }
+  }
+
+  /**
+   * `[Use in New Charge ->]` / candidate pick: writes ONLY `nav.selection` and lands on the hub
+   * (Prepare when both fields are present, else the missing field). Sends nothing.
+   */
+  private useVoiceSelection(selection: MerchantNavState['selection'], customer: boolean, amount: boolean, simulation: boolean): void {
+    this.batch(() => {
+      this.setNav({ selection })
+      const flow = this.store.getState()
+      const roster = customerRoster(flow)
+      const needsCustomer = selection.customer === null && roster !== null && roster.length > 1
+      const focus = needsCustomer ? 'customer' : !isValidNanoString(selection.amountNano) ? 'amount' : 'prepare'
+      this.go('NEW_CHARGE_HUB', focus, {
+        voice: IDLE_VOICE_CHARGE,
+        voiceFilled: { customer, amount, simulation },
+      })
+    })
+  }
+
+  /** Starts a native (or companion-simulated) run, merging onto the retained proposal or the hub. */
+  private startVoiceRun(simulation: boolean, text?: string): { started: boolean; reason: string } {
+    const v = this.nav.voice
+    const prior = v.proposal
+    const base = prior ? proposalAsBase(prior) : selectionAsBase(this.nav.selection)
+    this.formatCheck = null
+    const result = this.store.startMerchantVoice({ simulation, simulationText: text })
+    if (!result.started) {
+      this.setNav({ notice: result.reason })
+      return result
+    }
+    this.setNav({ voice: { ...v, phase: 'ACTIVE', base, simulation, refusal: null, error: null }, notice: null })
+    return result
   }
 
   private navigate(route: MerchantRoute | undefined, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
@@ -790,7 +1056,7 @@ export class MerchantApp {
       return
     }
     if (rowId === 'server') {
-      this.setNav({ selection: { ...this.nav.selection, customer: null } })
+      this.setNav({ selection: { ...this.nav.selection, customer: null }, voiceFilled: this.manualFill('customer') })
       return this.navigate('NEW_CHARGE_HUB', 'prepare')
     }
     if (rowId === 'more') return // informational: customers beyond 20 are in the companion
@@ -799,8 +1065,17 @@ export class MerchantApp {
     if (!entry) return
     this.setNav({
       selection: { ...this.nav.selection, customer: { customerId: entry.customer_id, username: entry.username } },
+      voiceFilled: this.manualFill('customer'),
     })
     this.navigate('NEW_CHARGE_HUB', 'prepare')
+  }
+
+  /** A manual pick replaces that voice-filled field (display only); `null` once nothing is voice. */
+  private manualFill(field: 'customer' | 'amount'): MerchantNavState['voiceFilled'] {
+    const filled = this.nav.voiceFilled
+    if (!filled) return null
+    const next = { ...filled, [field]: false }
+    return next.customer || next.amount ? next : null
   }
 
   /** Opens the custom editor in edit mode, ALWAYS at the coarse stage (no persisted step). */
@@ -829,7 +1104,7 @@ export class MerchantApp {
       return this.navigate('AMOUNT_CUSTOM', 'adjust')
     }
     if (rowId === 'use') {
-      this.setNav({ selection: { ...this.nav.selection, amountNano: stepper.valueNano } })
+      this.setNav({ selection: { ...this.nav.selection, amountNano: stepper.valueNano }, voiceFilled: this.manualFill('amount') })
       return this.navigate('NEW_CHARGE_HUB', 'prepare')
     }
     this.navigate('AMOUNT_PRESET')
@@ -943,8 +1218,10 @@ export class MerchantApp {
   handleDoubleTapExit(): void {
     this.clearCelebrationTimer()
     this.batch(() => {
+      // Closes the mic first and discards transient voice state (never navigation).
       this.store.handleDoubleTapExit()
-      this.setNav({ awaitingPrepare: false })
+      this.formatCheck = null
+      this.setNav({ awaitingPrepare: false, voice: IDLE_VOICE_CHARGE })
     })
   }
 
@@ -987,7 +1264,7 @@ export class MerchantApp {
       case 'HISTORY_LIST':
       case 'DAILY_SUMMARY':
       case 'SETTINGS_STATUS':
-      case 'VOICE_SHORTCUT':
+      case 'VOICE_CHARGE':
         return this.navigate('HOME_DASHBOARD', undefined, { celebration: null })
       default:
         return // Home and guard screens: no-op
@@ -1014,7 +1291,28 @@ export class MerchantApp {
 
   // Voice/audio passthrough required by the native controller (mic stays gated off).
   sendVoiceAudioFrame(pcm: Uint8Array, options?: { source?: 'simulated' | 'native' }): SendVoiceAudioResult {
-    return this.store.sendVoiceAudioFrame(pcm, options)
+    const voice = this.store.getState().voice
+    if (options?.source === 'native' && voice && !voice.requestedSimulation && voice.phase === 'listening' && voice.voiceId) {
+      // Manager decision 6: frames must be even-length s16le and the first frames exactly
+      // 3200 B (100 ms at 16 kHz mono); anything else stops capture ("Mic format error").
+      if (this.formatCheck?.voiceId !== voice.voiceId) this.formatCheck = { voiceId: voice.voiceId, frames: 0 }
+      const check = this.formatCheck
+      const bad =
+        !(pcm instanceof Uint8Array) ||
+        pcm.byteLength === 0 ||
+        pcm.byteLength % 2 !== 0 ||
+        (check.frames < VOICE_FORMAT_CHECK_FRAMES && pcm.byteLength !== VOICE_SIM_FRAME_BYTES)
+      if (bad) {
+        this.batch(() => this.store.handleNativeAudioFailure(MIC_FORMAT_ERROR))
+        return { sentBytes: 0, framesSent: 0, stopped: true, rejectedReason: MIC_FORMAT_ERROR }
+      }
+      check.frames += 1
+    }
+    let result: SendVoiceAudioResult = { sentBytes: 0, framesSent: 0, stopped: false }
+    this.batch(() => {
+      result = this.store.sendVoiceAudioFrame(pcm, options)
+    })
+    return result
   }
 
   attachNativeAudioHooks(hooks: NativeAudioHooks | null): void {

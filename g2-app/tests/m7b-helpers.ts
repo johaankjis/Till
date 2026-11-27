@@ -199,7 +199,7 @@ export const MERCHANT_ROUTE_SCREENS = [
   'HISTORY_DETAIL',
   'DAILY_SUMMARY',
   'SETTINGS_STATUS',
-  'VOICE_SHORTCUT',
+  'VOICE_CHARGE',
 ] as const satisfies readonly MerchantScreenId[]
 
 export const GUARD_SCREENS = [
@@ -285,7 +285,7 @@ export function driveTo(h: Harness, screen: MerchantScreenId): void {
       return open(h, 'summary')
     case 'SETTINGS_STATUS':
       return open(h, 'status')
-    case 'VOICE_SHORTCUT':
+    case 'VOICE_CHARGE':
       return open(h, 'voice')
   }
 }

@@ -51,6 +51,7 @@ import {
   type TranscriptMessage,
   type VoiceMetricsMessage,
   type VoicePhase,
+  type VoiceProposalMessage,
 } from './types'
 import {
   pcmByteLengthToDurationMs,
@@ -539,6 +540,11 @@ export class TillFlowStore {
     this.nativeAudioHooks = hooks
   }
 
+  /** M8 mic gate input: a native audio bridge (real Even Hub SDK) is attached. */
+  hasNativeAudioHooks(): boolean {
+    return this.nativeAudioHooks !== null
+  }
+
   private isEffectiveAllMotionEnabled(): boolean {
     return this.animationsEnabled && !this.reducedMotion
   }
@@ -719,6 +725,85 @@ export class TillFlowStore {
       }
     }
     return { allowed: true, reason: 'ok' }
+  }
+
+  /**
+   * M8 merchant live-mic gate (docs/58 §1.2, manager decision 6): every native gate above PLUS
+   * the backend's `voice_proposal` capability (a pre-M8 backend would answer voice with a
+   * `confirm` draft, which the merchant navigator refuses). The `?voice=sim` kit flag is what
+   * sets `verifiedFormatGate` + `liveBackendConfigured` for one simulator session.
+   */
+  canStartMerchantVoice(): { allowed: boolean; reason: string } {
+    if (!Array.isArray(this.snapshot?.capabilities) || !this.snapshot.capabilities.includes('voice_proposal')) {
+      return { allowed: false, reason: 'Backend has no voice form' }
+    }
+    return this.canStartNativeVoice()
+  }
+
+  /**
+   * M8 merchant voice start (only in merchant navigation mode). `simulation: true` is the
+   * offline `listen_start {simulation:true, simulation_text}` path (companion `?preview=1` only;
+   * it never opens a microphone). Native starts are refused unless every mic gate passes.
+   * Never sends `prepare_charge` or `confirm`.
+   */
+  startMerchantVoice(params: { simulation: boolean; simulationText?: string }): { started: boolean; reason: string } {
+    if (!this.merchantNavigation || this.exited) return { started: false, reason: 'Voice unavailable' }
+    if (this.voice !== null) return { started: false, reason: 'Voice already active' }
+    if (params.simulation) {
+      if (!this.isHealthyForNewCharge()) return { started: false, reason: 'Charges paused: not ready' }
+      if (!Array.isArray(this.snapshot?.capabilities) || !this.snapshot.capabilities.includes('voice_proposal')) {
+        return { started: false, reason: 'Backend has no voice form' }
+      }
+      const text = (params.simulationText ?? this.simulationText).trim().slice(0, MAX_TRANSCRIPT_CHARS)
+      if (text.length === 0) return { started: false, reason: 'Enter simulated speech text' }
+      this.startVoiceListen({ simulation: true, simulationText: text })
+    } else {
+      const gate = this.canStartMerchantVoice()
+      if (!gate.allowed) return { started: false, reason: gate.reason }
+      this.startVoiceListen({ simulation: false })
+    }
+    const started = this.voice !== null
+    return { started, reason: started ? 'ok' : 'Voice start not sent' }
+  }
+
+  /** M8: explicit stop (Click `[Stop Listening]`): closes the mic first, then `listen_stop`. */
+  stopMerchantVoice(): void {
+    if (!this.merchantNavigation) return
+    this.stopListeningInternal('tap')
+  }
+
+  /** M8: Cancel / Back during a voice run: closes the mic, sends `discard_draft`, drops the session. */
+  cancelMerchantVoice(): void {
+    if (!this.merchantNavigation) return
+    this.abortVoiceSession('cancel', this.connection === 'authenticated')
+    this.voiceError = null
+    this.lastEventLabel = 'voice:cancelled'
+    this.emit()
+  }
+
+  /** Seller-safe text of the most recent voice failure (cleared on a new listen), or `null`. */
+  getVoiceErrorMessage(): string | null {
+    return this.voiceError?.message ?? null
+  }
+
+  /**
+   * M8 `voice_proposal`: accepted ONLY for the active voice session (same `voice_id`, after the
+   * `listening` ACK). Ends the session (mic already closed on `processing`; closed again here).
+   * Never creates a draft, never sends anything. Returns whether the frame was accepted.
+   */
+  handleVoiceProposal(message: VoiceProposalMessage): boolean {
+    if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
+      return false
+    }
+    this.cancelMotionSequence()
+    this.stopNativeCaptureIfActive('proposal')
+    this.clearVoiceTimers()
+    this.lastAcceptedVoiceId = message.voice_id
+    this.voice = null
+    this.voiceError = null
+    this.lastEventLabel = `voice:proposal(${message.voice_id})`
+    this.emit()
+    return true
   }
 
   setInputMode(mode: ChargeInputMode): void {
@@ -1121,6 +1206,15 @@ export class TillFlowStore {
     this.scheduleVoiceMaxDurationTimer(message.voice_id)
 
     if (!this.voice.requestedSimulation) {
+      // M8 defence in depth: re-check every mic gate at the moment the mic would open.
+      const gate = this.merchantNavigation ? this.canStartMerchantVoice() : this.canStartNativeVoice()
+      if (!gate.allowed) {
+        this.abortVoiceSession('gate_closed', this.connection === 'authenticated')
+        this.setVoiceError(gate.reason)
+        this.lastEventLabel = 'voice:blocked(native_gate)'
+        this.emit()
+        return
+      }
       this.voice.nativeMicActive = true
       this.nativeAudioHooks?.startCapture(message.voice_id)
     }

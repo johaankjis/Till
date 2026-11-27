@@ -5,12 +5,13 @@
  * WebSocket routes with this frontend and the repository's locked Python venv is available.
  * Skipped by default so offline `npm test` and M2 `TILL_RUN_INTEGRATION=1` remain unaffected.
  *
- * Exercises:
+ * Exercises (M8 protocol, docs/57-59):
  * - Real localhost HTTP `/pair` + `/ws` WebSocket with offline simulated voice adapters
  * - `listen_start` (`simulation: true`, `simulation_text`) -> `listening` ACK -> labelled binary PCM
- *   -> `listen_stop` -> `transcript` + `processing` + voice-scoped `confirm` -> existing M2 `confirm`
- *   -> `WAITING` -> mock payment -> `PAID`
- * - Voice error repeat recovery (e.g., > 20 GRAM rejected -> `PROBLEM` -> dismiss -> repeat valid charge -> `discard_draft`)
+ *   -> `listen_stop` -> `transcript` + `processing` + `voice_proposal` (NO confirm draft) ->
+ *   [Use in New Charge ->] fills the hub -> explicit [Prepare Draft ->] -> confirm card (Discard
+ *   focused) -> Down -> [Send Request] -> order -> mock payment -> PAID
+ * - Refusals (> 20 GRAM, "send it") leave the hub unchanged and create nothing
  *
  * External integrations (STT, parser, Telegram, chain, native SDK transport) remain simulated.
  */
@@ -21,10 +22,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:net'
 import { pairWithBackend, submitDemoTransaction } from '../src/api'
-import { TillFlowStore } from '../src/flow-state'
+import { MerchantApp } from '../src/merchant-nav'
+import { click, down, open, type Harness } from './m7b-helpers'
 import { createSimulatedPcmFrame } from '../src/voice-audio'
 import { TillWsClient, type WebSocketLike } from '../src/ws-client'
-import type { StoredSession } from '../src/types'
+import type { ClientCommandMessage, StoredSession } from '../src/types'
 
 const enabled = process.env.TILL_RUN_M3_INTEGRATION === '1'
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -40,7 +42,7 @@ async function until(predicate: () => boolean, label: string, timeout = 8000): P
 describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket (offline simulated adapters)', () => {
   let dir: string, api: string, child: ChildProcess, session: StoredSession
   let client: TillWsClient | null = null
-  let flow: TillFlowStore | null = null
+  let merchant: MerchantApp | null = null
   const sockets: WebSocket[] = []
 
   beforeAll(async () => {
@@ -114,7 +116,7 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
 
   afterAll(async () => {
     client?.disconnect()
-    flow?.dispose()
+    merchant?.dispose()
     for (const socket of sockets) {
       try {
         socket.close()
@@ -133,7 +135,9 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
     if (dir) rmSync(dir, { recursive: true, force: true })
   })
 
-  it('runs simulated voice -> binary PCM -> confirm -> WAITING -> PAID and voice error repeat recovery', async () => {
+  it('M8: simulated voice -> voice_proposal -> Use fills the hub -> only Prepare + Down + Send creates the order -> PAID; refusals leave the hub unchanged', async () => {
+    const sent: ClientCommandMessage[] = []
+    let app: MerchantApp | null = null
     client = new TillWsClient({
       wsUrl: api.replace('http:', 'ws:') + '/ws',
       reconnectBaseDelayMs: 1000,
@@ -143,75 +147,104 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
         return socket as unknown as WebSocketLike
       },
       callbacks: {
-        onConnecting: () => flow!.setConnecting(),
-        onAuthenticating: () => flow!.setAuthenticating(),
-        onAuthenticatedSnapshot: (snapshot, first) => flow!.applySnapshot(snapshot, first),
-        onVoiceListening: msg => flow!.handleVoiceListening(msg),
-        onVoiceTranscript: msg => flow!.handleVoiceTranscript(msg),
-        onVoiceProcessing: msg => flow!.handleVoiceProcessing(msg),
-        onVoiceMetrics: msg => flow!.handleVoiceMetrics(msg),
-        onConfirmDraft: draft => flow!.handleConfirmDraft(draft),
-        onServerError: error => flow!.handleServerError(error),
-        onDisconnected: reason => flow!.handleDisconnected(reason),
-        onAuthRejected: reason => flow!.handleAuthRejected(reason),
+        onConnecting: () => app!.setConnecting(),
+        onAuthenticating: () => app!.setAuthenticating(),
+        onAuthenticatedSnapshot: (snapshot, first) => app!.applySnapshot(snapshot, first),
+        onVoiceListening: msg => app!.handleVoiceListening(msg),
+        onVoiceTranscript: msg => app!.handleVoiceTranscript(msg),
+        onVoiceProcessing: msg => app!.handleVoiceProcessing(msg),
+        onVoiceMetrics: msg => app!.handleVoiceMetrics(msg),
+        onVoiceProposal: msg => app!.handleVoiceProposal(msg),
+        onConfirmDraft: draft => app!.handleConfirmDraft(draft),
+        onServerError: error => app!.handleServerError(error),
+        onDisconnected: reason => app!.handleDisconnected(reason),
+        onAuthRejected: reason => app!.handleAuthRejected(reason),
       },
     })
-    flow = new TillFlowStore({
-      sendCommand: command => client!.sendCommand(command),
+    app = new MerchantApp({
+      sendCommand: command => {
+        const ok = client!.sendCommand(command)
+        if (ok) sent.push(command)
+        return ok
+      },
       sendBinaryAudio: pcm => client!.sendBinaryAudio(pcm),
     })
+    merchant = app
+    const h = { app } as Harness
+    const state = () => app!.getState()
+    const financial = () => sent.filter(c => c.type === 'prepare_charge' || c.type === 'confirm')
 
     client.connect(session)
-    await until(() => flow!.getState().screen === 'IDLE', 'authenticated IDLE')
+    await until(() => state().merchantScreen === 'HOME_DASHBOARD' && state().flow.snapshot !== null, 'merchant home')
+    expect(state().flow.snapshot?.capabilities).toContain('voice_proposal')
 
-    // 1) Simulated voice flow: "Twelve gram to at Alex"
-    flow.setInputMode('voice_simulation')
-    flow.setSimulationText('Twelve gram to at Alex')
-    flow.handleTap()
-    await until(() => flow!.getState().voice?.phase === 'listening', 'listening ACK')
+    // The glasses Voice screen: no keys / no kit flag -> not configured, no mic (V-0).
+    open(h, 'voice')
+    expect(state().lensView.regions.primary.split('\n')[0]).toBe('Voice not configured')
 
+    // 1) Companion-only simulated run: "Twelve gram to at Alex".
+    expect(app.startSimulatedVoice('Twelve gram to at Alex').started).toBe(true)
+    await until(() => state().flow.voice?.phase === 'listening', 'listening ACK')
     const simFrame = createSimulatedPcmFrame()
-    expect(flow.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' }).sentBytes).toBe(
-      simFrame.pcm.byteLength,
-    )
+    expect(app.sendVoiceAudioFrame(simFrame.pcm, { source: 'simulated' }).sentBytes).toBe(simFrame.pcm.byteLength)
+    expect(state().lensView.focusedRowId).toBe('stop')
+    click(h) // [Stop Listening] -> listen_stop
+    await until(() => state().nav.voice.phase === 'PROPOSAL', 'voice proposal')
+    const p = state().nav.voice.proposal!
+    expect(p.customer?.username).toBe('alex')
+    expect(p.amountNano).toBe('12000000000')
+    expect(p.simulation).toBe(true)
+    expect(state().lensView.regions.status).toBe('SIM VOICE | SET BOTH')
+    expect(screen()).toBe('VOICE_CHARGE') // a proposal screen, never a confirm card
+    expect(financial()).toEqual([])
 
-    flow.handleTap() // listen_stop
-    await until(() => flow!.getState().screen === 'CONFIRM', 'voice confirm draft')
-    expect(flow.getState().draft?.amount_nano).toBe('12000000000')
-    expect(flow.getState().draft?.customer).toBe('alex')
-    expect(flow.getState().draft?.simulation).toBe(true)
+    click(h) // [Use in New Charge ->]: form prefilled, nothing sent
+    expect(screen()).toBe('NEW_CHARGE_HUB')
+    expect(state().lensView.focusedRowId).toBe('prepare')
+    expect(state().nav.selection.amountNano).toBe('12000000000')
+    expect(state().nav.selection.customer?.username).toBe('alex')
+    expect(financial()).toEqual([])
 
-    // Existing explicit M2 confirmation creates persisted order
-    flow.handleTap()
-    await until(() => flow!.getState().screen === 'WAITING', 'confirmed voice order WAITING')
-    const code = flow.getState().selectedOrderCode!
+    click(h) // explicit [Prepare Draft ->]
+    expect(financial()).toEqual([{ type: 'prepare_charge', customer_id: p.customer!.customerId, amount_nano: '12000000000' }])
+    await until(() => screen() === 'CONFIRM_CHARGE', 'confirm card')
+    expect(state().lensView.focusedRowId).toBe('discard')
+    expect(financial().some(c => c.type === 'confirm')).toBe(false)
+    await delay(50)
+    down(h)
+    click(h) // [Send Request]
+    expect(financial().filter(c => c.type === 'confirm')).toHaveLength(1)
+    await until(() => state().flow.openOrders.length === 1, 'order created')
+    const code = state().flow.openOrders[0].code
+    expect(state().flow.openOrders[0].amount_nano).toBe('12000000000')
     await submitDemoTransaction(api, session.token, { code, amount_nano: '12000000000' })
-    await until(() => flow!.getState().screen === 'PAID', 'voice order PAID')
+    await until(() => state().flow.recentTerminalOrders.some(o => o.code === code && o.status === 'paid'), 'voice order PAID')
 
-    // Dismiss PAID celebration back to IDLE
-    flow.handleTap()
-    await until(() => flow!.getState().screen === 'IDLE', 'back to IDLE')
+    // 2) Refusals (">20 GRAM", "send it") leave the hub unchanged and create nothing.
+    await until(() => state().flow.openOrders.length === 0, 'queue empty')
+    if (screen() === 'PAID_CELEBRATION') open(h, 'done')
+    else if (screen() !== 'HOME_DASHBOARD') open(h, 'home')
+    expect(screen()).toBe('HOME_DASHBOARD')
+    const hubBefore = state().nav.selection
+    for (const said of ['25 gram to at Alex', 'send it']) {
+      expect(app.startSimulatedVoice(said).started).toBe(true)
+      await until(() => state().flow.voice?.phase === 'listening', `listening ACK for ${said}`)
+      click(h)
+      await until(
+        () => state().nav.voice.phase === 'REFUSED' || state().nav.voice.phase === 'ERROR',
+        `refusal for ${said}`,
+      )
+      expect(state().nav.selection).toEqual(hubBefore)
+      open(h, 'home')
+    }
+    const before = financial().length
+    await delay(100)
+    expect(financial().length).toBe(before)
+    expect(state().flow.openOrders).toHaveLength(0)
+    expect(state().flow.recentTerminalOrders.filter(o => o.status === 'paid')).toHaveLength(1)
 
-    // 2) Voice error (>20 GRAM) -> dismiss -> repeat valid utterance -> discard_draft
-    flow.setSimulationText('25 gram to at Alex')
-    flow.handleTap()
-    await until(() => flow!.getState().voice?.phase === 'listening', 'listening ACK for invalid')
-    flow.handleTap()
-    await until(() => flow!.getState().screen === 'PROBLEM', 'voice error on >20 GRAM')
-    expect(flow.getState().lensText).toContain('Voice error')
-
-    flow.handleTap() // dismiss voice error
-    await until(() => flow!.getState().screen === 'IDLE', 'recovered to IDLE')
-
-    flow.setSimulationText('Three point five gram to at Alex')
-    flow.handleTap()
-    await until(() => flow!.getState().voice?.phase === 'listening', 'listening ACK for repeat')
-    flow.handleTap()
-    await until(() => flow!.getState().screen === 'CONFIRM', 'repeat confirm draft')
-    expect(flow.getState().draft?.amount_nano).toBe('3500000000')
-
-    flow.discardDraft()
-    expect(flow.getState().screen).toBe('IDLE')
-    expect(flow.getState().draft).toBeNull()
+    function screen() {
+      return state().merchantScreen
+    }
   })
 })

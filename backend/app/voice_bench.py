@@ -194,6 +194,82 @@ class SpendLedger:
             self._lock_fd = None
 
 
+class LedgeredChargeParser:
+    """Live voice-kit parser that spends against the same persistent ledger and total cap.
+
+    Wraps a ``ClaudeChargeParser`` (docs/59): before each live request the worst case (request
+    bytes + tool overhead as input, plus ``max_tokens`` output) is checked against the ledger's
+    remaining total cap (US$5.00 shared with ``app.voice_bench``) and reserved *before* sending;
+    afterwards it is settled from the returned usage (a request without usage stays charged at
+    its worst case). When the cap would be exceeded, or the ledger is unreadable or held by a
+    benchmark run, the parse is refused with a seller-safe ``VoiceError`` and nothing is sent.
+    The ledger is opened per operation (no await while it is held), so it never stays locked.
+    """
+
+    simulation = False
+
+    def __init__(self, parser, ledger_path=None, cap_usd: float = TOTAL_CAP_USD):
+        if getattr(parser, "simulation", True) is not False or parser.model not in PRICES_PER_MTOK:
+            raise ValueError("A ledgered parser needs a live, priced charge parser")
+        self._parser = parser
+        self.model = parser.model
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else None
+        self.cap_usd = cap_usd
+
+    def __repr__(self) -> str:  # never expose the key
+        return f"LedgeredChargeParser({self._parser!r})"
+
+    @property
+    def last_usage(self):
+        return self._parser.last_usage
+
+    def _ledger(self) -> SpendLedger:
+        return SpendLedger(self.ledger_path if self.ledger_path is not None else DEFAULT_LEDGER, self.cap_usd)
+
+    async def parse(self, transcript: str, customers: list[dict]) -> dict[str, Any]:
+        from .charge_parser import mentions_other_currency, validate_transcript
+        text = validate_transcript(transcript)
+        if mentions_other_currency(text):
+            # Deterministic refusal inside the parser; no request is sent, nothing is reserved.
+            return await self._parser.parse(transcript, customers)
+        try:
+            worst = cost_nano_usd(self.model, len(self._parser.encoded_request(transcript, customers))
+                                  + TOOL_OVERHEAD_TOKENS, self._parser.max_tokens)
+            ledger = self._ledger()
+        except BenchRefused:
+            raise VoiceError("Voice spend limit unavailable") from None
+        try:
+            if worst > ledger.remaining:
+                raise VoiceError("Voice spend limit reached")
+            index = ledger.reserve(self.model, worst)  # persisted before anything is sent
+        finally:
+            ledger.close()
+        usage = None
+        try:
+            result = await self._parser.parse_detailed(transcript, customers)
+            usage = result.usage
+            return result.proposal
+        except VoiceError:
+            usage = self._parser.last_usage
+            raise
+        finally:
+            actual = None
+            if usage is not None:
+                try:
+                    actual = cost_nano_usd(self.model, usage["input_tokens"], usage["output_tokens"])
+                except (BenchRefused, KeyError, TypeError):
+                    actual = usage = None
+            try:
+                ledger = self._ledger()
+            except BenchRefused:
+                ledger = None  # the reservation stays charged at its worst case
+            if ledger is not None:
+                try:
+                    ledger.settle(index, actual, usage)
+                finally:
+                    ledger.close()
+
+
 @dataclass
 class Budget:
     run_cap: int
