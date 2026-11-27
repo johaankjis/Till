@@ -93,6 +93,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 58 | [M8 voice interaction design](58-m8-voice-interaction-design.md) | VOICE_CHARGE state machine, 28/34-character lens wireframes, rows/focus/gestures, correction merge, hub prefill, accidental-confirm analysis, failure copy, V-0..V-12 acceptance map |
 | 59 | [M8 frontend voice notes](59-m8-frontend-voice-notes.md) | VOICE_CHARGE implemented: mic gate (`?voice=sim` + `voice_proposal` + `live_configured` + bridge), 3200 B format check, merge rule (partial never erases), ambiguity pick, refusals, companion-only simulated runs, kit parser spend ledger; deviations from doc 58 and test evidence |
 | 60 | [M8 integration and review](60-m8-integration-and-review.md) | Integrated commits, manager decisions, Argon review of d6df273 (approved; reliability note), regressions, kit rehearsal; live AI not yet run |
+| 61 | [M8B plan and contract](61-m8b-openrouter-voice-and-navigation-plan.md) | M8 offline acceptance PASS; verified OpenRouter/Gemini facts (transcription is upload-only); provider abstraction; voice_navigate contract C-1..C-8; spend; benchmark; work split |
 
 ## References
 
