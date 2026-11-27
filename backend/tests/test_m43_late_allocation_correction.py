@@ -257,7 +257,7 @@ class TestStage2Fixture:
     def test_current_release_refuses_the_v3_file_without_offline_migration(self, tmp_path):
         path = load_v3(tmp_path / "v3.db")
         before = content(path)
-        with pytest.raises(db.SchemaError, match="offline audited migration to v5"):
+        with pytest.raises(db.SchemaError, match="offline audited migration to v6"):
             OrderEngine(path)
         assert content(path) == before
 
@@ -288,11 +288,11 @@ class TestMigration:
         before = content(path)
         plan_v3 = plan_of(path)  # read-only planning also works on the stopped v3 backup copy
         out = quiet_migrate(path)
-        assert out.startswith("Schema v5 ready") and "reconciliation layer migrated_v3" in out \
+        assert out.startswith("Schema v6 ready") and "reconciliation layer migrated_v3" in out \
             and "correction layer migrated_v3" in out
         assert "Now: 1 payment(s), 1 order(s) and 1 checkpoint(s)" in out and "0 allocation correction(s)" in out
         after = content(path)
-        assert after["user_version"] == 5
+        assert after["user_version"] == 6
         for table, data in before.items():
             if table == "till_schema_meta":
                 assert set(data) < set(after[table])
@@ -340,7 +340,7 @@ class TestMigration:
             quiet_migrate(path)
         assert content(path) == before
         quiet_migrate(path)  # the unchanged previous schema migrates cleanly afterwards
-        assert content(path)["user_version"] == 5
+        assert content(path)["user_version"] == 6
 
     def test_hard_crash_mid_migration_then_reopen(self, tmp_path):
         path = load_v3(tmp_path / "v3.db")
@@ -354,11 +354,11 @@ class TestMigration:
         assert done.returncode == 9
         assert content(path) == before
         quiet_migrate(path)
-        assert content(path)["user_version"] == 5
+        assert content(path)["user_version"] == 6
 
     def test_fresh_database_is_created_as_v5(self, tmp_path):
         with OrderEngine(tmp_path / "fresh.db") as engine, engine.transaction() as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
             assert conn.execute("SELECT origin, from_schema_version FROM allocation_correction_schema_origin"
                                 ).fetchone()[:] == ("created_v5", 0)
             assert conn.execute("SELECT origin, to_schema_version FROM reconciliation_schema_origin"
@@ -384,7 +384,7 @@ class TestMigration:
         elif tamper == "dropped_v5_guard":
             conn.execute("DROP TRIGGER allocation_corrections_settle")
         else:
-            conn.execute("PRAGMA user_version = 6")
+            conn.execute("PRAGMA user_version = 7")
         conn.close()
         with pytest.raises(db.SchemaError):
             OrderEngine(path)
@@ -1104,5 +1104,5 @@ class TestOfflineCli:
         from app import main as main_module
         routes = [line for line in inspect.getsource(main_module).splitlines() if "@app." in line]
         assert not [r for r in routes if "correction" in r.lower()]
-        assert 'choices=["provision", "pair", "revoke", "migrate"]' in (BACKEND / "app" / "cli.py").read_text()
+        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"]' in (BACKEND / "app" / "cli.py").read_text()
         assert "allocation_correction" not in (BACKEND / "app" / "watcher.py").read_text()

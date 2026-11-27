@@ -98,6 +98,84 @@ def _readonly_mock_precheck(database) -> None:
         raise RuntimeError("Refusing fixtures: mock-only; the database is not the provisioned synthetic mock seller")
 
 
+def require_mock_database(database) -> None:
+    """Public read-only precheck for the M9 mock-only operator commands (no write before it)."""
+    _readonly_mock_precheck(database)
+
+
+#: M9 two-merchant fixture (docs/72 §9): synthetic, unowned second receiver.
+SYNTHETIC_RECEIVER_2 = "0:" + "2" * 64
+#: Synthetic Telegram ids (never real accounts) for the shared and merchant-2-only customers.
+FIXTURE_TELEGRAM_IDS = {"alex": 1001, "maria_santos": 1006, "lina_k": 1009}
+
+
+def write_key_file(path, key: str) -> None:
+    """Write a merchant key to a NEW file with mode 0600 (refuses an existing path)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (key + "\n").encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def telegram_start(engine, payload: str, telegram_id: int, username: str | None) -> dict:
+    """Run the REAL ``BotAdapter.handle_update`` with a synthetic private-chat ``/start <payload>``
+    update (mock databases only; the caller checks). No message is sent."""
+    import asyncio
+    from .telegram import BotAdapter, MockTelegramTransport
+    sender = {"id": telegram_id, "is_bot": False, "first_name": "Synthetic"}
+    if username:
+        sender["username"] = username
+    update = {"update_id": 1, "message": {"message_id": 1, "text": f"/start {payload}", "from": sender,
+                                          "chat": {"id": telegram_id, "type": "private"}}}
+    return asyncio.run(BotAdapter(MockTelegramTransport(), "http://127.0.0.1:8000").handle_update(engine, update))
+
+
+def add_two_merchants(database, *, key_file=None, engine_factory=None) -> dict[str, Any]:
+    """Mock-only, idempotent ``python -m app.demo_fixtures --two-merchants`` (docs/72 §9).
+
+    Keeps merchant 1 and its roster (adds the demo roster as ``add_demo_customers`` does, plus
+    ``maria_santos`` through the legacy ``s_1`` start), and adds merchant 2, "Noor Bakery
+    (SIMULATION)", Europe/London, receiver ``SYNTHETIC_RECEIVER_2``, created with its profile,
+    console key, ``simulation_empty`` boundary and checkpoint in one transaction. Merchant 2's
+    members join through the real ``telegram-start`` path with merchant 2's slug: the shared
+    ``alex`` and ``maria_santos`` and the merchant-2-only ``lina_k``. The key is returned only when
+    merchant 2 is created by this call (or written 0600 to ``key_file``); a re-run creates nothing.
+    """
+    from . import merchant_contracts as mc
+    from . import merchants
+    from .orders import OrderEngine
+    _readonly_mock_precheck(database)
+    key = None
+    with (engine_factory or OrderEngine)(database) as engine:
+        require_mock_seller(engine)
+        for telegram_id, username in DEMO_CUSTOMERS:
+            engine.upsert_customer(1, telegram_id, telegram_id, username)
+        ids = FIXTURE_TELEGRAM_IDS
+        telegram_start(engine, mc.LEGACY_ONBOARDING_PAYLOAD, ids["maria_santos"], "maria_santos")
+        existing = [m for m in engine.merchants() if m["wallet_address"] == SYNTHETIC_RECEIVER_2]
+        if existing:
+            merchant = existing[0]
+        else:
+            if key_file is not None and os.path.lexists(key_file):
+                raise RuntimeError("Refusing fixtures: the key file already exists; choose a new path")
+            key = merchants.new_key()
+            merchant = engine.register_merchant(mc.FIXTURE_MERCHANT_2_NAME, SYNTHETIC_RECEIVER_2,
+                                                mc.FIXTURE_MERCHANT_2_TIMEZONE, key_hash=merchants.key_hash(key))
+            if key_file is not None:
+                write_key_file(key_file, key)
+        payload = merchants.onboarding_payload(merchant["onboarding_slug"])
+        for username in mc.FIXTURE_SHARED_CUSTOMERS + mc.FIXTURE_MERCHANT_2_ONLY:
+            result = telegram_start(engine, payload, ids[username], username)
+            if result["action"] != "upserted" or result["seller_id"] != merchant["id"]:
+                raise RuntimeError("Refusing fixtures: merchant 2 onboarding did not resolve")
+        return {"merchant": merchant, "merchant_key": None if key_file is not None else key,
+                "key_file": None if key is None else key_file,
+                "rosters": {1: engine.customer_roster(1), merchant["id"]: engine.customer_roster(merchant["id"])}}
+
+
 def add_demo_customers(database, engine_factory=None) -> list[dict[str, Any]]:
     """Mock-only, idempotent: register the demo roster to seller 1 (``python -m app.demo_fixtures``).
 

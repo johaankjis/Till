@@ -150,7 +150,7 @@ def test_capability_and_snapshot_voice_fields(tmp_path):
         with TestClient(app) as client:
             with opened(client, code) as (ws, conn, snapshot):
                 assert snapshot['voice'] == expected
-                assert snapshot['capabilities'][-3:] == ['voice_proposal', 'voice_navigate', 'assistant']
+                assert snapshot['capabilities'][-4:] == ['voice_proposal', 'voice_navigate', 'assistant', 'merchants']  # M9
     assert 'voice_navigate' in CAPABILITIES
 
 

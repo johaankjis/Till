@@ -33,31 +33,65 @@ def _save(path, value):
 
 
 class PersistentMockChain:
+    """Multi-account persisted mock chain (M9, docs/72 §7): one fabricated history per receiving account.
+
+    File format (version 1, backward compatible both ways): ``account``/``rows`` keep the PRIMARY
+    account's history exactly as the single-account format always did (so an existing file loads as
+    that account's history, and an older binary still reads its own receiver); ``accounts`` maps every
+    OTHER receiving account to its rows. Only explicitly registered accounts (``add_account``) accept
+    payments.
+    """
+
     simulated = True
     history_provider = "till-mock-chain"
     history_endpoint = "mock:till-persistent-mock-chain"
 
-    def __init__(self, path, account):
+    def __init__(self, path, account, accounts=()):
         self.path = Path(path)
         self.account = account
+        self.accounts = [account]
         self._client = MockChainClient()
-        if self.path.exists():
-            state = _load(self.path)
-            if state.get("account") != account:
-                raise ValueError("Mock history belongs to a different receiver")
-            self._restore(state.get("rows"))
+        state = _load(self.path) if self.path.exists() else None
+        if state is not None and state.get("account") != account:
+            raise ValueError("Mock history belongs to a different receiver")
+        others = {} if state is None else state.get("accounts", {})
+        if not isinstance(others, dict) or len(others) > 1000 or account in others:
+            raise ValueError("Invalid mock account histories")
+        self._stored = {account: [] if state is None else state.get("rows")}
+        self._stored.update(others)
+        for extra in accounts:
+            self.add_account(extra)
+        self._restore_all()
 
-    def _restore(self, rows):
+    def add_account(self, account):
+        """Watch another receiving account (a merchant registered in simulation)."""
+        if account not in self.accounts:
+            self.accounts.append(account)
+            self._stored.setdefault(account, [])
+            self._restore_one(account, self._stored[account])
+
+    def _restore_all(self):
+        self._client = MockChainClient()
+        for account in self.accounts:
+            self._restore_one(account, self._stored.get(account, []))
+
+    def _restore_one(self, account, rows):
         if not isinstance(rows, list) or len(rows) > 10000:
             raise ValueError("Invalid or excessive mock history")
-        self._client = MockChainClient()
+        if self._client.history(account):
+            raise ValueError("Mock history restored twice")
         for row in rows:
-            if not isinstance(row, dict) or row.get("mock") is not True or row.get("account") != self.account:
+            if not isinstance(row, dict) or row.get("mock") is not True or row.get("account") != account:
                 raise ValueError("Invalid mock transaction provenance")
-            reproduced = self._client.append_payment(self.account, int(row["in_msg"]["value"]),
+            reproduced = self._client.append_payment(account, int(row["in_msg"]["value"]),
                 row["in_msg"]["message_content"]["decoded"].get("comment"), chain_time=row["now"])
             if reproduced != row:
                 raise ValueError("Mock history identity/contents changed; checkpoint recovery blocked")
+
+    def _restore(self, rows):
+        """Single-account compatibility: restore the primary account's history."""
+        self._stored[self.account] = rows
+        self._restore_all()
 
     def fetch_page(self, account, limit=20, end_lt=None):
         return self._client.fetch_page(account, limit, end_lt)
@@ -71,19 +105,31 @@ class PersistentMockChain:
     def history(self, account):
         return self._client.history(account)
 
+    def _state(self):
+        state = {"account": self.account, "rows": self.history(self.account)}
+        # Histories of accounts not watched in this process (e.g. a suspended merchant) are kept as loaded.
+        others = {a: (self.history(a) if a in self.accounts else rows)
+                  for a, rows in sorted(self._stored.items()) if a != self.account}
+        others.update({a: self.history(a) for a in self.accounts if a != self.account})
+        if others:
+            state["accounts"] = others
+        return state
+
     def append_payment(self, account, amount_nano, comment, chain_time=None):
-        if account != self.account:
+        if account not in self.accounts:
             raise ValueError("Wrong synthetic receiver")
-        previous = self.history(account)
-        if len(previous) >= 10000:
+        previous = {a: self.history(a) for a in self.accounts}
+        if len(previous[account]) >= 10000:
             raise ValueError("Mock demo history bound reached")
         row = self._client.append_payment(account, amount_nano, comment, chain_time)
         try:
             # Persist raw history BEFORE the watcher can commit its SQLite checkpoint.
-            _save(self.path, {"account": account, "rows": self.history(account)})
+            _save(self.path, self._state())
         except Exception:
-            self._restore(previous)
+            self._stored.update(previous)
+            self._restore_all()
             raise
+        self._stored[account] = self.history(account)
         return row
 
 

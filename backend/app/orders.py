@@ -69,7 +69,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import allocation_correction, boundary, db, history, journal
+from . import allocation_correction, boundary, db, history, journal, merchants
 from .contracts import Checkpoint, DomainError, PaymentObservation
 
 __all__ = [
@@ -256,11 +256,23 @@ def _domain(fn: Callable[[], Any], message: str | None = None) -> Any:
         raise DomainError(message or str(exc)) from exc
 
 
-def _business_bounds(now: datetime) -> tuple[date, str, str]:
-    local_day = now.astimezone(DUBAI).date()
-    start = datetime.combine(local_day, time(0), DUBAI).astimezone(timezone.utc)
-    end = datetime.combine(local_day + timedelta(days=1), time(0), DUBAI).astimezone(timezone.utc)
+def _business_bounds(now: datetime, tz: tzinfo = DUBAI) -> tuple[date, str, str]:
+    """The business day containing ``now`` in ``tz`` (M9: the merchant's time zone) as UTC bounds.
+
+    Midnight is resolved with the zone's rules (``fold=0``); on a DST gap day the day may be 23 h
+    and on a fall-back day 25 h, which is the local calendar day."""
+    local_day = now.astimezone(tz).date()
+    start = datetime.combine(local_day, time(0), tz).astimezone(timezone.utc)
+    end = datetime.combine(local_day + timedelta(days=1), time(0), tz).astimezone(timezone.utc)
     return local_day, db.format_ts(start), db.format_ts(end)
+
+
+def merchant_zone(conn: Any, seller_id: int) -> tuple[str, tzinfo]:
+    """``(name, tzinfo)`` of a seller's business time zone (M9, docs/72 §4)."""
+    row = conn.execute("SELECT timezone FROM merchant_profiles WHERE seller_id = ?", (seller_id,)).fetchone()
+    if row is None or row[0] == TIMEZONE_NAME:
+        return TIMEZONE_NAME, DUBAI
+    return row[0], merchants.zone(row[0])
 
 
 @dataclass(frozen=True)
@@ -538,6 +550,7 @@ class OrderEngine:
                 conn.execute(
                     "INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
                     "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, address, self._now_ts()))
+                self._insert_profile(conn, sid, db.MERCHANT_DEFAULT_TIMEZONE)
             return self._serialize_seller(
                 conn.execute("SELECT * FROM sellers WHERE id = ?", (sid,)).fetchone())
 
@@ -583,6 +596,154 @@ class OrderEngine:
                 "seller_id": row["seller_id"],
                 "joined_at": row["joined_at"],
             }
+
+    # -- merchants (M9, docs/72) --------------------------------------------
+
+    def _insert_profile(self, conn: Any, sid: int, tz_name: str, status: str = merchants.STATUS_ACTIVE) -> None:
+        now = self._now_ts()
+        conn.execute("INSERT INTO merchant_profiles (seller_id, timezone, onboarding_slug, status, created_at, "
+                     "updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                     (sid, merchants.validate_timezone(tz_name), merchants.unused_slug(conn), status, now, now))
+
+    _PROFILE_SQL = ("SELECT s.id, s.display_name, s.wallet_address, s.created_at, p.timezone, p.status, "
+                    "p.onboarding_slug FROM sellers s JOIN merchant_profiles p ON p.seller_id = s.id ")
+
+    @_locked
+    def register_merchant(self, display_name: object, wallet_address: object, timezone_name: object, *,
+                          key_hash: str | None = None) -> dict[str, Any]:
+        """Create a simulation merchant in ONE transaction (docs/72 §3): seller, active profile,
+        optional console-key hash, ``simulation_empty`` boundary and the null checkpoint.
+
+        Wallet key material is refused before anything else and never echoed. A wallet already used by
+        any seller gives ``wallet_in_use`` (409). The caller decides that simulation mode applies."""
+        address = merchants.validate_wallet(wallet_address)
+        name = merchants.validate_display_name(display_name)
+        tz_name = merchants.validate_timezone(timezone_name)
+        if key_hash is not None and (not isinstance(key_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", key_hash)):
+            raise ValueError("key_hash must be SHA-256 hex")
+        with self._tx.transaction() as conn:
+            if conn.execute("SELECT 1 FROM sellers WHERE wallet_address = ?", (address,)).fetchone():
+                raise merchants.MerchantError("wallet_in_use", merchants.MSG_WALLET_IN_USE, 409)
+            sid = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM sellers").fetchone()[0]
+            now = self._now_ts()
+            conn.execute("INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
+                         "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, address, now))
+            self._insert_profile(conn, sid, tz_name)
+            if key_hash is not None:
+                conn.execute("INSERT INTO merchant_credentials (seller_id, key_hash, created_at) VALUES (?, ?, ?)",
+                             (sid, key_hash, now))
+            self._fault("after_merchant_profile")
+            try:
+                self._insert_boundary(conn, sid, address, boundary.SIMULATION_EMPTY, None, (),
+                                      boundary.build_disclosure([]), None, None, None, now)
+                conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
+                             "VALUES (?, NULL, NULL, ?)", (sid, now))
+            except sqlite3.IntegrityError as exc:
+                raise DomainError(f"Initial boundary refused: {exc}") from None
+            return self._merchant(conn, sid)
+
+    def _merchant(self, conn: Any, sid: int) -> dict[str, Any]:
+        row = conn.execute(self._PROFILE_SQL + "WHERE s.id = ?", (sid,)).fetchone()
+        if row is None:
+            raise DomainError("Unknown merchant")
+        return dict(row)
+
+    @_locked
+    def merchant(self, seller_id: int) -> dict[str, Any]:
+        """Joined seller + profile row (``id, display_name, wallet_address, created_at, timezone, status,
+        onboarding_slug``); format with :func:`app.merchants.profile_dict`."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return self._merchant(conn, sid)
+
+    @_locked
+    def merchants(self) -> list[dict[str, Any]]:
+        with self._tx.transaction() as conn:
+            return [dict(r) for r in conn.execute(self._PROFILE_SQL + "ORDER BY s.id")]
+
+    @_locked
+    def active_merchant_ids(self) -> list[int]:
+        with self._tx.transaction() as conn:
+            return [r[0] for r in conn.execute("SELECT seller_id FROM merchant_profiles WHERE status = 'active' "
+                                               "ORDER BY seller_id")]
+
+    @_locked
+    def merchant_is_active(self, seller_id: int) -> bool:
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT status FROM merchant_profiles WHERE seller_id = ?", (sid,)).fetchone()
+            return row is not None and row[0] == merchants.STATUS_ACTIVE
+
+    @_locked
+    def merchant_by_slug(self, slug: object) -> int | None:
+        """The ACTIVE merchant whose onboarding slug this is, else ``None`` (never enumerable)."""
+        if not merchants.is_slug(slug):
+            return None
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT seller_id FROM merchant_profiles WHERE onboarding_slug = ? "
+                               "AND status = 'active'", (slug,)).fetchone()
+            return None if row is None else row[0]
+
+    @_locked
+    def merchant_for_key_hash(self, digest: str) -> tuple[int, str] | None:
+        """``(seller_id, status)`` of the merchant whose console-key hash this is, else ``None``."""
+        with self._tx.transaction() as conn:
+            row = conn.execute("SELECT c.seller_id, p.status FROM merchant_credentials c JOIN merchant_profiles p "
+                               "ON p.seller_id = c.seller_id WHERE c.key_hash = ?", (digest,)).fetchone()
+            return None if row is None else (row[0], row[1])
+
+    @_locked
+    def set_merchant_key(self, seller_id: int, digest: str) -> None:
+        """Install (first time) or rotate a merchant console-key hash; the old hash stops working."""
+        sid = self._seller_id(seller_id)
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("key hash must be SHA-256 hex")
+        with self._tx.transaction() as conn:
+            self._merchant(conn, sid)
+            now = self._now_ts()
+            if conn.execute("SELECT 1 FROM merchant_credentials WHERE seller_id = ?", (sid,)).fetchone():
+                conn.execute("UPDATE merchant_credentials SET key_hash = ?, rotated_at = ? WHERE seller_id = ?",
+                             (digest, now, sid))
+            else:
+                conn.execute("INSERT INTO merchant_credentials (seller_id, key_hash, created_at) VALUES (?, ?, ?)",
+                             (sid, digest, now))
+
+    @_locked
+    def update_merchant(self, seller_id: int, *, display_name: object = None,
+                        timezone_name: object = None) -> dict[str, Any]:
+        """Edit the display name and/or time zone (both validated). The wallet is immutable."""
+        sid = self._seller_id(seller_id)
+        name = None if display_name is None else merchants.validate_display_name(display_name)
+        tz_name = None if timezone_name is None else merchants.validate_timezone(timezone_name)
+        with self._tx.transaction() as conn:
+            self._merchant(conn, sid)
+            if name is not None:
+                conn.execute("UPDATE sellers SET display_name = ? WHERE id = ? AND display_name IS NOT ?",
+                             (name, sid, name))
+            if tz_name is not None:
+                conn.execute("UPDATE merchant_profiles SET timezone = ?, updated_at = ? WHERE seller_id = ?",
+                             (tz_name, self._now_ts(), sid))
+            return self._merchant(conn, sid)
+
+    @_locked
+    def set_merchant_status(self, seller_id: int, status: str) -> dict[str, Any]:
+        """Operator/test seam: ``active`` or ``suspended``. A suspended merchant is denied everywhere."""
+        sid = self._seller_id(seller_id)
+        if status not in (merchants.STATUS_ACTIVE, merchants.STATUS_SUSPENDED):
+            raise DomainError("Invalid merchant status")
+        with self._tx.transaction() as conn:
+            self._merchant(conn, sid)
+            conn.execute("UPDATE merchant_profiles SET status = ?, updated_at = ? WHERE seller_id = ?",
+                         (status, self._now_ts(), sid))
+            return self._merchant(conn, sid)
+
+    @_locked
+    def order_message_ids(self, seller_id: int) -> set[int]:
+        """Telegram message ids of this seller's order requests (``/demo/messages`` scoping)."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return {r[0] for r in conn.execute("SELECT telegram_message_id FROM orders WHERE seller_id = ? "
+                                               "AND telegram_message_id IS NOT NULL", (sid,))}
 
     # -- orders -----------------------------------------------------------
 
@@ -762,6 +923,7 @@ class OrderEngine:
                 now = self._now_ts()
                 conn.execute("INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
                              "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, receiver, now))
+                self._insert_profile(conn, sid, db.MERCHANT_DEFAULT_TIMEZONE)
                 self._fault("after_seller")
                 boundary_id = self._insert_boundary(
                     conn, sid, receiver, verified.kind, verified.head, verified.rows, verified.disclosure,
@@ -1184,13 +1346,14 @@ class OrderEngine:
     # -- seller views -----------------------------------------------------
 
     def _today(self, conn: Any, sid: int, now: datetime) -> dict[str, Any]:
-        business_date, start, end = _business_bounds(now)
+        tz_name, tz = merchant_zone(conn, sid)
+        business_date, start, end = _business_bounds(now, tz)
         amounts = [r[0] for r in conn.execute(
             "SELECT amount_nano FROM orders WHERE seller_id = ? AND status = 'paid' "
             "AND paid_at >= ? AND paid_at < ?", (sid, start, end))]
         return {
             "business_date": business_date.isoformat(),
-            "timezone": TIMEZONE_NAME,
+            "timezone": tz_name,
             "count": len(amounts),
             "total_nano": str(sum(amounts)),
         }
@@ -1210,7 +1373,8 @@ class OrderEngine:
             now_ts = self._now_ts()
             now = db.parse_ts(now_ts)
             self._expire_due(conn, now_ts, seller_id=sid)
-            business_date, start, end = _business_bounds(now)
+            tz_name, tz = merchant_zone(conn, sid)
+            business_date, start, end = _business_bounds(now, tz)
             received = self._received_map(conn, sid)
 
             open_rows = conn.execute(
@@ -1279,7 +1443,7 @@ class OrderEngine:
                 "type": "snapshot",
                 "server_time": now_ts,
                 "business_date": business_date.isoformat(),
-                "timezone": TIMEZONE_NAME,
+                "timezone": tz_name,
                 "today": {"count": today["count"], "total_nano": today["total_nano"]},
                 "open_orders": [order(r) for r in open_rows],
                 "recent_terminal_orders": [order(r) for r in terminal_rows],

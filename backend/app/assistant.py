@@ -26,6 +26,7 @@ from typing import Any
 
 from .assistant_contracts import (CLARIFY_REASONS, CONTEXT_TTL_S, MAX_CANDIDATES, MAX_HEARD_CHARS,
                                   MAX_QUESTION_CHARS, QUERY_KINDS)
+from .merchant_contracts import CORRECTION_WORDS
 from .charge_parser import (MSG_INTENT, MSG_NEED_AMOUNT, MSG_NEED_CUSTOMER, MSG_PICK, decimal_to_nano,
                             nano_to_decimal, normalize_customers, refusal, validate_transcript)
 from .voice_contracts import MAX_ORDER_NANO, MAX_TRANSCRIPT_CHARS, VoiceError
@@ -284,6 +285,35 @@ def unrecognized_name_slot(transcript: str, resolver: "CustomerResolver") -> str
                 or (nxt.endswith("s") and nxt[:-1] in known)):
             continue
         return nxt
+    return None
+
+
+#: S-1 (docs/72 §8): unit words allowed in a pure amount correction (GRAM is the only asset).
+_UNIT_WORDS = frozenset({"gram", "grams", "g"})
+
+
+def _correction_token(word: str) -> bool:
+    return word in CORRECTION_WORDS or word in NUMBER_WORDS or word in _UNIT_WORDS or word.isdigit()
+
+
+def is_pure_correction(transcript: str) -> bool:
+    """S-1 (docs/72 §8, model-independent): every normalized token is correction vocabulary --
+    ``CORRECTION_WORDS``, number words, digits (a decimal point normalizes to a space) or a unit.
+    Only such an utterance may become an amount-only proposal that the client merges onto the
+    customer it shows. ``bill`` and ``invoice`` are deliberately not vocabulary (they double as names)."""
+    words = normalize(transcript).split()
+    return bool(words) and all(_correction_token(w) for w in words)
+
+
+def name_like_token(transcript: str) -> str | None:
+    """The first word that could be a spoken name: not correction vocabulary, not a filler or pronoun,
+    not an action or navigation word, alphabetic and at least two letters. Used only to word an
+    UNKNOWN_CUSTOMER clarification; it never picks a customer."""
+    for word in CustomerResolver._norm(transcript).split():
+        if _correction_token(word) or word in _NOT_A_NAME or word in ACTION_WORDS or word in _NAV_VOCAB \
+                or not word.isalpha() or len(word) < 2:
+            continue
+        return word
     return None
 
 
@@ -568,6 +598,15 @@ def _decide_charge(output: dict, text: str, resolver: CustomerResolver, context:
     if customer is not None and amount is not None:
         return _proposal(customer, amount)
     if customer is None and amount is not None:
+        if not is_pure_correction(text):
+            # S-1 (docs/72 §8): anything but a pure correction with no resolved customer is a
+            # clarification that keeps the amount; it never inherits the shown or pending customer.
+            context.pending_amount = amount
+            heard = name_like_token(text)
+            if heard is not None:
+                _, close = resolver.resolve(heard)
+                return clarify("UNKNOWN_CUSTOMER", heard=heard, candidates=close, amount=amount)
+            return clarify("MISSING_CUSTOMER", amount=amount)
         if pending_customer is not None and pending_customer["customer_id"] in resolver.by_id:
             return _proposal(pending_customer, amount)  # answers "How much GRAM for Alex?"
         if context.client_customer is not None:
