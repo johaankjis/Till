@@ -63,10 +63,15 @@ def validate_display_name(value: Any) -> str:
     return name
 
 
+#: Zones usable without a system/tzdata time-zone database: the pre-M9 fixed zone (Dubai has had no DST
+#: since the 1970s) and UTC. Only used when ``zoneinfo.available_timezones()`` is empty.
+_FALLBACK_ZONES = {"Asia/Dubai": (4, "Asia/Dubai"), "UTC": (0, "UTC")}
+
+
 @functools.lru_cache(maxsize=1)
 def _zones() -> frozenset[str]:
     import zoneinfo
-    return frozenset(zoneinfo.available_timezones())
+    return frozenset(zoneinfo.available_timezones()) or frozenset(_FALLBACK_ZONES)
 
 
 def is_valid_timezone(value: Any) -> bool:
@@ -81,9 +86,17 @@ def validate_timezone(value: Any) -> str:
 
 
 def zone(name: str):
-    """``ZoneInfo`` for a stored (already validated) name."""
-    from zoneinfo import ZoneInfo
-    return ZoneInfo(name)
+    """``ZoneInfo`` for a stored (already validated) name; a fixed offset for the fallback zones when the
+    host has no time-zone database."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        if name not in _FALLBACK_ZONES:
+            raise
+        from datetime import timedelta, timezone
+        hours, label = _FALLBACK_ZONES[name]
+        return timezone(timedelta(hours=hours), label)
 
 
 def validate_wallet(value: Any) -> str:

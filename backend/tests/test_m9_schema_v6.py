@@ -422,3 +422,17 @@ def test_no_credential_or_key_material_in_the_database_dump(tmp_path):
     assert key not in dump and key[len(mc.MERCHANT_KEY_PREFIX):] not in dump
     assert merchants.key_hash(key) in dump
     assert os.path.exists(tmp_path / "k.db")
+
+
+def test_hosts_without_a_time_zone_database_still_accept_the_migrated_zone():
+    import zoneinfo
+    merchants._zones.cache_clear()
+    try:
+        with patch.object(zoneinfo, "available_timezones", return_value=set()):
+            merchants._zones.cache_clear()
+            assert merchants.is_valid_timezone("Asia/Dubai") and merchants.is_valid_timezone("UTC")
+            assert not merchants.is_valid_timezone("Europe/London")
+        with patch.object(zoneinfo, "ZoneInfo", side_effect=zoneinfo.ZoneInfoNotFoundError("none")):
+            assert merchants.zone("Asia/Dubai").utcoffset(None).total_seconds() == 4 * 3600
+    finally:
+        merchants._zones.cache_clear()
