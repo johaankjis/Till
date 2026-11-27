@@ -188,6 +188,8 @@ export interface BackendCapabilities {
   readonly voiceNavigate: boolean
   /** M8C (docs/67 §3.1): `assistant` capability; Ask Till runs and `assistant_*` frames. */
   readonly assistant: boolean
+  /** M9 (docs/72 §5): multi-merchant backend (`merchants` capability, snapshot `merchant`). */
+  readonly merchants: boolean
 }
 
 /**
@@ -204,6 +206,7 @@ export function backendCapabilities(flow: Pick<TillFlowState, 'snapshot'>): Back
     getOrder: has('get_order'),
     voiceNavigate: has('voice_navigate'),
     assistant: has('assistant'),
+    merchants: has('merchants'),
   }
 }
 

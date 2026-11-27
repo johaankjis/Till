@@ -600,6 +600,36 @@ export class MerchantApp {
     this.batch(() => this.store.setUnpaired(message))
   }
 
+  /**
+   * M9 (docs/72 §8): the FULL session reset for "Switch merchant" and the defensive
+   * merchant-change rule. Beyond `setUnpaired` (store transient state) this also returns the
+   * navigator to its initial state: route/focus, hub selection, history paging and detail
+   * caches, Ask Till context/answer/clarification state, the pending cancel/confirm/block
+   * contexts and every internal reconciliation cache. Nothing from the previous merchant can
+   * render afterwards.
+   */
+  resetSessionToUnpaired(message?: string): void {
+    this.batch(() => {
+      // M8C (docs/67 §3.3): the reset navigates away from every screen; when it leaves an
+      // Ask Till run the server context is cleared exactly when `go()` would have.
+      if (this.nav.route === 'VOICE_CHARGE' && backendCapabilities(this.store.getState()).assistant) {
+        this.sendRawCommand({ type: 'assistant_reset' })
+      }
+      this.nav = initialNavState()
+      this.hydrated = false
+      this.resyncAfterReconnect = false
+      this.lastSeenCelebrationCode = null
+      this.lastVoiceSubstate = null
+      this.lastTimedText = null
+      this.formatCheck = null
+      this.historyRefsKey = null
+      this.historyRefsBase = null
+      this.historyRefs = null
+      this.clearCelebrationTimer()
+      this.store.resetAllSessionState(message)
+    })
+  }
+
   setConnecting(): void {
     this.batch(() => this.store.setConnecting())
   }
@@ -621,6 +651,14 @@ export class MerchantApp {
   }
 
   applySnapshot(snapshot: SnapshotMessage, isFirstOnConnection: boolean): void {
+    // M9 defensive rule (docs/72 §8): a snapshot whose merchant.id differs from the one the
+    // current client state was built on triggers the SAME full reset as switching merchants,
+    // BEFORE anything from it renders. A first merchant (baseline null) is adopted additively.
+    const incomingMerchantId = snapshot.merchant?.id ?? null
+    const baselineMerchantId = this.store.getSessionMerchantId()
+    if (incomingMerchantId !== null && baselineMerchantId !== null && incomingMerchantId !== baselineMerchantId) {
+      this.resetSessionToUnpaired('Merchant changed; session state cleared')
+    }
     const resync = isFirstOnConnection && this.resyncAfterReconnect
     this.batch(() => {
       this.store.applySnapshot(snapshot, isFirstOnConnection)

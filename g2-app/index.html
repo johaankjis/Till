@@ -470,6 +470,130 @@
         </div>
       </section>
 
+      <section id="merchant-panel" class="card" aria-label="Merchant registration and merchant key console">
+        <h2>Merchant (M9 Multi-Merchant Console)</h2>
+        <div id="merchant-warning" class="banner warn" role="alert">
+          <!-- Set from the manager-owned KEY_MATERIAL_MESSAGE constant by main.ts; permanently visible. -->
+        </div>
+
+        <form id="merchant-register-form" class="row" autocomplete="off">
+          <input
+            id="merchant-name-input"
+            type="text"
+            maxlength="64"
+            placeholder="Merchant display name (1-64 chars)"
+            aria-label="Merchant display name"
+            style="flex: 1; min-width: 180px;"
+          />
+          <input
+            id="merchant-wallet-input"
+            type="text"
+            placeholder="TON receiving wallet address (raw or friendly)"
+            aria-label="TON receiving wallet address"
+            style="flex: 1.5; min-width: 220px;"
+          />
+          <input
+            id="merchant-tz-input"
+            type="text"
+            maxlength="64"
+            placeholder="Timezone (IANA, e.g. Asia/Dubai)"
+            aria-label="Merchant timezone"
+            style="flex: 1; min-width: 160px;"
+          />
+          <button id="btn-merchant-register" class="primary" type="submit">Register Merchant</button>
+        </form>
+        <div class="muted">
+          Simulation mode only. Seed-phrase-like or bare private-key input is refused before anything is
+          sent. Registering a merchant creates a seller profile and prints the merchant key exactly once.
+        </div>
+        <div id="merchant-register-feedback" class="feedback" role="status" aria-live="polite">
+          Register a merchant, or paste a merchant key below to issue a glasses pairing code.
+        </div>
+
+        <div id="merchant-key-box" class="list-item hidden" aria-label="One-time merchant key">
+          <div id="merchant-key-warning" class="banner err">
+            MERCHANT KEY — SHOWN ONCE. Copy it now and store it safely. After "I have saved it" it is
+            gone forever; a lost key must be replaced by the operator (rotation).
+          </div>
+          <div class="row">
+            <code id="merchant-key-text" class="mono" style="word-break: break-all;"></code>
+          </div>
+          <div class="row">
+            <button id="btn-copy-merchant-key" type="button">Copy Key</button>
+            <button id="btn-merchant-key-saved" class="primary" type="button">I have saved it</button>
+          </div>
+        </div>
+
+        <form id="merchant-use-key-form" class="row" autocomplete="off">
+          <input
+            id="merchant-key-input"
+            type="password"
+            autocomplete="off"
+            placeholder="Merchant key (till_mk_...)"
+            aria-label="Merchant key (masked)"
+            style="flex: 1; min-width: 240px;"
+          />
+          <button id="btn-merchant-use-key" class="primary" type="submit">Use Merchant Key</button>
+          <button id="btn-merchant-lock" class="hidden" type="button">Forget Key</button>
+        </form>
+        <div class="muted">
+          The merchant key is masked and cleared immediately on submit, held in memory only for this page
+          (never in localStorage/sessionStorage, the URL, or logs), and used only for the
+          <code>/merchant/*</code> console routes — never for the glasses session socket.
+        </div>
+        <div id="merchant-console-feedback" class="feedback" role="status" aria-live="polite">
+          A merchant key unlocks: the profile and onboarding link, profile edits, and glasses pairing codes.
+        </div>
+
+        <div id="merchant-profile-box" class="list-item hidden">
+          <div id="merchant-profile-text" class="mono pre-wrap"></div>
+          <div class="row" style="margin-top: 6px;">
+            <a id="merchant-onboarding-link" href="#" class="hidden" target="_blank" rel="noopener noreferrer">Open Telegram onboarding link</a>
+          </div>
+        </div>
+
+        <form id="merchant-edit-form" class="row hidden" autocomplete="off">
+          <input
+            id="merchant-edit-name-input"
+            type="text"
+            maxlength="64"
+            placeholder="New display name (optional)"
+            aria-label="New display name"
+            style="flex: 1; min-width: 180px;"
+          />
+          <input
+            id="merchant-edit-tz-input"
+            type="text"
+            maxlength="64"
+            placeholder="New timezone (optional)"
+            aria-label="New timezone"
+            style="flex: 1; min-width: 160px;"
+          />
+          <button id="btn-merchant-save-profile" type="submit">Save Profile</button>
+        </form>
+
+        <div id="merchant-code-box" class="list-item hidden">
+          <div class="row">
+            <button id="btn-merchant-issue-code" type="button">Issue Glasses Pairing Code</button>
+            <button id="btn-merchant-pair-here" type="button" disabled>Pair THIS Companion Now</button>
+          </div>
+          <div id="merchant-code-text" class="mono pre-wrap" style="margin-top: 6px;"></div>
+          <div class="muted">
+            Enter the shown 6-digit code on the glasses companion pairing form of the OTHER device, or
+            pair this companion immediately. One open code per merchant; expires in 5 minutes.
+          </div>
+        </div>
+
+        <div class="row" style="margin-top: 4px;">
+          <button id="btn-switch-merchant" class="danger" type="button">Switch Merchant (Logout &amp; Reset)</button>
+        </div>
+        <div class="muted">
+          "Switch merchant" logs this session out (<code>POST /session/logout</code>), deletes the stored
+          token, closes the socket, and clears ALL session state (snapshot, drafts, Ask Till context,
+          history caches, voice state) back to Unpaired.
+        </div>
+      </section>
+
       <section class="card">
         <h2>Authoritative State &amp; Snapshot</h2>
         <div id="state-summary" class="mono pre-wrap"></div>

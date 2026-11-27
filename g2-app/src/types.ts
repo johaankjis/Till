@@ -10,6 +10,7 @@
  * single protocol unions.
  */
 
+import type { MerchantSummary } from './merchant-contract'
 import type {
   AssistantAnswerMessage,
   AssistantClarifyMessage,
@@ -23,6 +24,7 @@ export type {
   CaptureStatsMessage,
   EndpointConfig,
 } from './assistant-contract'
+export type { MerchantSummary } from './merchant-contract'
 
 export const MAX_TRANSCRIPT_CHARS = 500
 export const MAX_AUDIO_FRAME_BYTES = 64000
@@ -154,6 +156,8 @@ export type BackendCapability =
   | 'voice_navigate'
   /** M8C: assistant answers/clarifications (`assistant_answer`, `assistant_clarify`); docs/67 §3.1. */
   | 'assistant'
+  /** M9 (docs/72 §5): multi-merchant backend; the snapshot carries `merchant`. */
+  | 'merchants'
   | (string & {})
 
 export type VoiceStackId =
@@ -220,6 +224,11 @@ export interface SnapshotMessage {
   customers?: CustomerRosterEntry[]
   /** M7C capability marker; absent on pre-M7C backends. */
   capabilities?: BackendCapability[]
+  /**
+   * M9 (docs/72 §5): summary of the session's merchant. Absent on pre-M9 servers; strictly
+   * parsed (a malformed object is dropped, docs/72 §8). Identity display only.
+   */
+  merchant?: MerchantSummary
 }
 
 export interface ListeningMessage {
@@ -361,6 +370,14 @@ export type ClientWireMessage = { type: 'authenticate'; token: string } | Client
 export interface PairResponse {
   session_token: string
   expires_at: string
+}
+
+/**
+ * M9 (docs/72 §5): `POST /pair` plus the optional `merchant` summary. Older servers omit
+ * `merchant` (the companion then derives identity from the snapshot, or shows none).
+ */
+export interface PairedSession extends StoredSession {
+  merchant?: MerchantSummary
 }
 
 export interface StoredSession {
