@@ -14,6 +14,25 @@
 import { isValidNanoString } from './money'
 import { isSessionExpired } from './storage'
 import {
+  CLARIFY_REASONS,
+  MAX_CANDIDATES,
+  MAX_HEARD_CHARS,
+  MAX_ITEMS,
+  MAX_LINE_CHARS,
+  MAX_LINES,
+  MAX_QUESTION_CHARS,
+  MAX_TITLE_CHARS,
+  QUERY_KINDS,
+  type AssistantAnswerMessage,
+  type AssistantClarifyMessage,
+  type AssistantCandidate,
+  type AssistantItem,
+  type CaptureStatsMessage,
+  type ClarifyReason,
+  type EndpointConfig,
+  type QueryKind,
+} from './assistant-contract'
+import {
   MAX_TRANSCRIPT_CHARS,
   type ClientCommandMessage,
   type ConfirmDraftMessage,
@@ -78,6 +97,12 @@ export interface TillWsClientCallbacks {
   onVoiceProposal?(message: VoiceProposalMessage): void
   /** M8B: a finished voice interaction requests a top-level screen jump (never a draft or order). */
   onVoiceNavigate?(message: VoiceNavigateMessage): void
+  /** M8C (docs/67 §3.2): a finished assistant query run (read-only answer, never a draft or order). */
+  onAssistantAnswer?(message: AssistantAnswerMessage): void
+  /** M8C (docs/67 §3.2): the run needs seller input (pick list / repeat); never keeps an unknown customer. */
+  onAssistantClarify?(message: AssistantClarifyMessage): void
+  /** M8C (docs/67 §3.6): per-run capture diagnostics (companion only; never on the lens). */
+  onCaptureStats?(message: CaptureStatsMessage): void
   /** M7C (c) `orders_page` (read-only history page). */
   onOrdersPage?(message: OrdersPageMessage): void
   /** M7C (d) `order_detail` (read-only detail + reconciliation provenance). */
@@ -181,6 +206,157 @@ function parseRosterEntry(raw: unknown): CustomerRosterEntry | null | undefined 
   return { customer_id: entry.customer_id, username: entry.username }
 }
 
+// ---------------------------------------------------------------------------
+// M8C (docs/67 §3.1-§3.2): assistant frames and the endpointer config.
+// Everything here is strict: a frame that is malformed or over the §3.2 budget
+// is dropped (returns null) and never reaches the state machine.
+// ---------------------------------------------------------------------------
+
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/
+
+function isPrintableAscii(value: unknown, maxChars: number): value is string {
+  return typeof value === 'string' && value.length <= maxChars && PRINTABLE_ASCII_RE.test(value)
+}
+
+/**
+ * M8C (docs/67 §3.1): `{silence_ms, no_speech_ms, max_ms, mode: "rms-adaptive"}`.
+ * Anything malformed is dropped (the snapshot/ACK keeps its other fields).
+ */
+export function parseEndpointConfig(value: unknown): EndpointConfig | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const e = value as Record<string, unknown>
+  const positiveInt = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+  if (!positiveInt(e.silence_ms) || !positiveInt(e.no_speech_ms) || !positiveInt(e.max_ms)) {
+    return null
+  }
+  if (e.mode !== 'rms-adaptive') return null
+  return {
+    silence_ms: e.silence_ms,
+    no_speech_ms: e.no_speech_ms,
+    max_ms: e.max_ms,
+    mode: 'rms-adaptive',
+  }
+}
+
+/** One read-only answer item `{code, customer, amount_nano, status, at}` (docs/67 §3.2). */
+function parseAssistantItem(raw: unknown): AssistantItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const it = raw as Record<string, unknown>
+  if (
+    !isPrintableAscii(it.code, 64) ||
+    !isPrintableAscii(it.customer, 64) ||
+    !isPrintableAscii(it.status, 32) ||
+    !isPrintableAscii(it.at, 40) ||
+    typeof it.amount_nano !== 'string' ||
+    !isValidNanoString(it.amount_nano)
+  ) {
+    return null
+  }
+  return {
+    code: it.code,
+    customer: it.customer,
+    amount_nano: it.amount_nano,
+    status: it.status,
+    at: it.at,
+  }
+}
+
+/**
+ * M8C `assistant_answer` (docs/67 §3.2): strict shape + budget check.
+ * `title <= 24`, `lines <= 4` of `<= 44` printable-ASCII chars, `items <= 20`;
+ * anything else is dropped as malformed or over budget.
+ */
+export function parseAssistantAnswer(record: Record<string, unknown>): AssistantAnswerMessage | null {
+  if (
+    !isNonEmptyString(record.voice_id) ||
+    typeof record.transcript !== 'string' ||
+    typeof record.simulation !== 'boolean' ||
+    typeof record.query !== 'string' ||
+    !QUERY_KINDS.includes(record.query as QueryKind) ||
+    !isPrintableAscii(record.title, MAX_TITLE_CHARS) ||
+    !Array.isArray(record.lines) ||
+    record.lines.length > MAX_LINES ||
+    !record.lines.every((line: unknown) => isPrintableAscii(line, MAX_LINE_CHARS)) ||
+    !Array.isArray(record.items) ||
+    record.items.length > MAX_ITEMS
+  ) {
+    return null
+  }
+  const items: AssistantItem[] = []
+  for (const raw of record.items) {
+    const item = parseAssistantItem(raw)
+    if (item === null) return null
+    items.push(item)
+  }
+  return {
+    type: 'assistant_answer',
+    voice_id: record.voice_id,
+    transcript: record.transcript.slice(0, MAX_TRANSCRIPT_CHARS),
+    query: record.query as QueryKind,
+    title: record.title,
+    lines: [...record.lines as string[]],
+    items,
+    simulation: record.simulation,
+  }
+}
+
+/**
+ * M8C `assistant_clarify` (docs/67 §3.2): strict shape + budget check.
+ * `question <= 44`, `heard` sanitized ASCII `<= 32` or null, `candidates <= 5`
+ * roster-style entries.
+ */
+export function parseAssistantClarify(record: Record<string, unknown>): AssistantClarifyMessage | null {
+  if (
+    !isNonEmptyString(record.voice_id) ||
+    typeof record.transcript !== 'string' ||
+    typeof record.simulation !== 'boolean' ||
+    typeof record.reason !== 'string' ||
+    !CLARIFY_REASONS.includes(record.reason as ClarifyReason) ||
+    !isPrintableAscii(record.question, MAX_QUESTION_CHARS) ||
+    !Array.isArray(record.candidates) ||
+    record.candidates.length > MAX_CANDIDATES
+  ) {
+    return null
+  }
+  if (record.heard !== null && !isPrintableAscii(record.heard, MAX_HEARD_CHARS)) {
+    return null
+  }
+  const candidates: AssistantCandidate[] = []
+  const seen = new Set<number>()
+  for (const raw of record.candidates) {
+    const entry = parseRosterEntry(raw)
+    if (!entry || seen.has(entry.customer_id)) return null
+    seen.add(entry.customer_id)
+    candidates.push({ customer_id: entry.customer_id, username: entry.username })
+  }
+  return {
+    type: 'assistant_clarify',
+    voice_id: record.voice_id,
+    transcript: record.transcript.slice(0, MAX_TRANSCRIPT_CHARS),
+    reason: record.reason as ClarifyReason,
+    question: record.question,
+    heard: record.heard as string | null,
+    candidates,
+    simulation: record.simulation,
+  }
+}
+
+/**
+ * M8C `capture_stats` (docs/67 §3.2/§3.6): `{voice_id, stats: {<name>: number}}`.
+ * Non-numeric entries are dropped (like `voice_metrics`); a missing/non-object
+ * `stats` or a missing `voice_id` drops the whole frame.
+ */
+export function parseCaptureStats(record: Record<string, unknown>): CaptureStatsMessage | null {
+  if (!isNonEmptyString(record.voice_id)) return null
+  if (!record.stats || typeof record.stats !== 'object' || Array.isArray(record.stats)) return null
+  const stats: Record<string, number> = {}
+  for (const [key, val] of Object.entries(record.stats as Record<string, unknown>)) {
+    if (typeof val === 'number' && Number.isFinite(val)) stats[key] = val
+  }
+  return { type: 'capture_stats', voice_id: record.voice_id, stats }
+}
+
 /**
  * M8 `voice_proposal` (docs/57 §1). Shape-checked only; the merchant navigator re-validates the
  * customer/candidates against the CURRENT roster and the amount against the 20 GRAM limit.
@@ -281,6 +457,17 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
     ) {
       return null
     }
+    // M8C (docs/67 §3.1): `voice.endpoint` is strictly validated; a malformed object is
+    // dropped (the field is removed, the rest of the snapshot stays authoritative).
+    const voice = record.voice as Record<string, unknown> | undefined
+    if (voice && 'endpoint' in voice) {
+      const endpoint = parseEndpointConfig(voice.endpoint)
+      if (endpoint !== null) {
+        voice.endpoint = endpoint
+      } else {
+        delete voice.endpoint
+      }
+    }
     return record as unknown as SnapshotMessage
   }
 
@@ -288,11 +475,15 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
     if (!isNonEmptyString(record.voice_id) || typeof record.simulation !== 'boolean') {
       return null
     }
-    return {
+    const msg: ListeningMessage = {
       type: 'listening',
       voice_id: record.voice_id,
       simulation: record.simulation,
     }
+    // M8C (docs/67 §3.1): the ACK may carry the same `endpoint` object; malformed -> omitted.
+    const endpoint = parseEndpointConfig(record.endpoint)
+    if (endpoint !== null) msg.endpoint = endpoint
+    return msg
   }
 
   if (record.type === 'transcript') {
@@ -353,6 +544,18 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
 
   if (record.type === 'voice_navigate') {
     return parseVoiceNavigate(record)
+  }
+
+  if (record.type === 'assistant_answer') {
+    return parseAssistantAnswer(record)
+  }
+
+  if (record.type === 'assistant_clarify') {
+    return parseAssistantClarify(record)
+  }
+
+  if (record.type === 'capture_stats') {
+    return parseCaptureStats(record)
   }
 
   if (record.type === 'confirm') {
@@ -594,6 +797,24 @@ export class TillWsClient {
       if (msg.type === 'voice_navigate') {
         if (!this.authenticated) return
         this.callbacks.onVoiceNavigate?.(msg)
+        return
+      }
+
+      if (msg.type === 'assistant_answer') {
+        if (!this.authenticated) return
+        this.callbacks.onAssistantAnswer?.(msg)
+        return
+      }
+
+      if (msg.type === 'assistant_clarify') {
+        if (!this.authenticated) return
+        this.callbacks.onAssistantClarify?.(msg)
+        return
+      }
+
+      if (msg.type === 'capture_stats') {
+        if (!this.authenticated) return
+        this.callbacks.onCaptureStats?.(msg)
         return
       }
 

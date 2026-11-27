@@ -38,6 +38,7 @@ import {
   cancelCardRenderable,
   customerRoster,
   draftTag,
+  endpointSilenceMs,
   evaluateConfirmTerms,
   gramLabel,
   gramNumber,
@@ -46,8 +47,10 @@ import {
   orderRef,
   resolveQueueOrder,
   rosterOverflow,
+  silenceLine,
   voiceChargeSubstate,
   voiceGate,
+  type AssistantAnswerView,
   type MerchantGateFlags,
   type VoiceChargeSubstate,
   type VoiceProposalView,
@@ -1105,28 +1108,46 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const customer = nav.selection.customer
       const amount = gramLabel(nav.selection.amountNano)
       const hasVoiceNav = backendCapabilities(flow).voiceNavigate
+      // M8C (docs/67 §3.7): with the assistant capability, Ready shows the configured
+      // silence, e.g. `Stops after 0.7s quiet`, while focus sits on [Start Listening].
+      const hasAssistant = backendCapabilities(flow).assistant
+      const silence = silenceLine(endpointSilenceMs(flow, nav.voiceEndpoint))
       return {
-        status: [b.normal('status', ['VOICE CHARGE | READY'])],
+        status: [b.normal('status', [hasAssistant ? 'ASK TILL | READY' : 'VOICE CHARGE | READY'])],
         primary:
-          customer !== null
-            ? [
-                b.handle('primary[0]', customer.username),
-                b.normal('primary[1]', [
-                  amount ? `Hub: ${amount} | tap: speak` : null,
-                  amount ? `Hub: ${amount}` : null,
-                  hasVoiceNav ? 'Tap to speak charge or jump' : 'Tap to speak a charge',
-                ]),
-              ]
-            : hasVoiceNav
+          hasAssistant
+            ? customer !== null
               ? [
-                  b.normal('primary[0]', ['Tap to speak charge or jump']),
-                  b.normal('primary[1]', ['E.g. Alex 2G or show today']),
+                  b.handle('primary[0]', customer.username),
+                  b.normal('primary[1]', [
+                    amount ? `Hub: ${amount} | tap: ask` : null,
+                    amount ? `Hub: ${amount}` : null,
+                    'Ask a charge or today info',
+                  ]),
                 ]
               : [
-                  b.normal('primary[0]', ['Tap to speak a charge']),
-                  b.normal('primary[1]', ['Say customer and GRAM amt']),
-                ],
-        l2Override: notice,
+                  b.normal('primary[0]', ['Ask a charge or today info', 'Tap to ask Till a question']),
+                  b.normal('primary[1]', ['E.g. how much did I make?']),
+                ]
+            : customer !== null
+              ? [
+                  b.handle('primary[0]', customer.username),
+                  b.normal('primary[1]', [
+                    amount ? `Hub: ${amount} | tap: speak` : null,
+                    amount ? `Hub: ${amount}` : null,
+                    hasVoiceNav ? 'Tap to speak charge or jump' : 'Tap to speak a charge',
+                  ]),
+                ]
+              : hasVoiceNav
+                ? [
+                    b.normal('primary[0]', ['Tap to speak charge or jump']),
+                    b.normal('primary[1]', ['E.g. Alex 2G or show today']),
+                  ]
+                : [
+                    b.normal('primary[0]', ['Tap to speak a charge']),
+                    b.normal('primary[1]', ['Say customer and GRAM amt']),
+                  ],
+        l2Override: notice ?? (hasAssistant && focused === 'listen' ? [silence] : null),
       }
     }
     case 'STARTING':
@@ -1146,6 +1167,11 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         'Listening... tap to stop',
       )
       const hasText = cleanTranscript(text).length > 0
+      // M8C (docs/67 §3.5/§3.7): the backend is the ONLY automatic stop; with the assistant
+      // capability the lens states the configured silence instead of the M8 frontend value.
+      const stopHint = backendCapabilities(flow).assistant
+        ? [silenceLine(endpointSilenceMs(flow, nav.voiceEndpoint))]
+        : ['1.5s silence auto-stops']
       return {
         status: [
           b.normal('status', [
@@ -1153,7 +1179,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
           ]),
         ],
         primary: [b.normal('primary[0]', [p0]), b.normal('primary[1]', [p1])],
-        l2Override: notice ?? (focused === 'stop' ? ['1.5s silence auto-stops'] : null),
+        l2Override: notice ?? (focused === 'stop' ? stopHint : null),
       }
     }
     case 'PROCESSING': {
@@ -1243,6 +1269,115 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         ],
         primary: [b.normal('primary[0]', [copy.line1]), b.normal('primary[1]', [heard, copy.line2])],
         l2Override: notice ?? (focused === 'again' || focused === 'new' ? ['Hub unchanged'] : null),
+      }
+    }
+    case 'ANSWER': {
+      // M8C (docs/67 §5): the title and up to 4 lines render EXACTLY as sent (page 0..1 of
+      // the row ring hold two lines each), then one row per 2-item read-only page follows;
+      // Down pages, Click on a page does nothing, and nothing here is ever actionable.
+      const a = v.answer
+      if (a === null) {
+        return {
+          status: [b.normal('status', ['ASK TILL | ANSWER'])],
+          primary: [b.normal('primary[0]', ['Answer unavailable'])],
+          l2Override: notice,
+        }
+      }
+      const linesPages = Math.max(1, Math.ceil(a.lines.length / 2))
+      const itemPages = Math.ceil(a.items.length / 2)
+      const page = focused !== null && focused.startsWith('page:') ? Number(focused.slice('page:'.length)) : 0
+      const heard = heardLine(a.transcript)
+      const itemLine = (item: AssistantAnswerView['items'][number] | undefined, role: string): LensLine => {
+        if (item === undefined) return normalLine('')
+        const handle = lensHandle(item.customer)
+        const gram = gramNumber(item.amount_nano)
+        const status = toAsciiSafe(item.status).trim().toUpperCase()
+        return b.normal(role, [
+          handle !== null && gram !== null && status.length > 0 ? `${handle} ${gram} ${status}` : null,
+          handle !== null && gram !== null ? `${handle} ${gram}` : null,
+          handle !== null ? handle : null,
+          'Item: see companion',
+        ])
+      }
+      if (page < linesPages) {
+        const l0 = a.lines[page * 2]
+        const l1 = a.lines[page * 2 + 1]
+        // Lines render exactly as sent; a missing (or empty) line renders as a blank
+        // lens line instead of a placeholder, so answers never record spurious violations.
+        const lineOr = (value: string | undefined): LensLine =>
+          value !== undefined && value.length > 0 ? b.normal('primary', [value]) : normalLine('')
+        return {
+          status: [b.normal('status', [a.title, 'ASK TILL | ANSWER'])],
+          primary: [lineOr(l0), lineOr(l1)],
+          l2Override: notice ?? (focused === 'again' ? [heard] : null),
+        }
+      }
+      const itemPage = Math.min(itemPages - 1, Math.max(0, page - linesPages))
+      const i0 = a.items[itemPage * 2]
+      const i1 = a.items[itemPage * 2 + 1]
+      return {
+        status: [
+          b.normal('status', [
+            itemPages > 0 ? `ASK TILL | LIST ${itemPage + 1}/${itemPages}` : null,
+            'ASK TILL | LIST',
+          ]),
+        ],
+        primary: [itemLine(i0, 'primary[0]'), itemLine(i1, 'primary[1]')],
+        l2Override: notice ?? (focused === 'again' ? [heard] : null),
+      }
+    }
+    case 'CLARIFY': {
+      // M8C (docs/67 §3.4 rule 2, §5): the candidates as a pick list (reusing the two-line
+      // handle window), or the question with Speak Again when there is nothing to pick.
+      const c = v.clarify
+      if (c === null) {
+        return {
+          status: [b.normal('status', ['ASK TILL | CLARIFY'])],
+          primary: [b.normal('primary[0]', ['Say a customer name'])],
+          l2Override: notice,
+        }
+      }
+      const amount = gramNumber(c.amountNano)
+      const heard = heardLine(c.transcript)
+      if (c.candidates.length === 0) {
+        const [q0, q1] = splitAt(toAsciiSafe(c.question).replace(/\s+/g, ' ').trim(), LENS_LINE)
+        return {
+          status: [b.normal('status', ['ASK TILL | CLARIFY'])],
+          primary: [
+            b.normal('primary[0]', [q0.length > 0 ? q0 : 'Say a customer name']),
+            b.normal('primary[1]', [q1.length > 0 ? q1 : heard, heard, 'Tap [Speak Again]']),
+          ],
+          l2Override: notice ?? (focused === 'again' ? [heard, 'Tap: speak again'] : null),
+        }
+      }
+      const n = rows.length
+      const pos = `(${focusIndex + 1}/${n})`
+      const lineFor = (idx: number, prefix: '> ' | '  ', role: string): LensLine => {
+        const r = rows[idx]
+        if (!r) return normalLine('')
+        if (r.id === 'again') return b.normal(role, [`${prefix}[Speak Again]`])
+        if (r.id === 'home') return b.normal(role, [`${prefix}[< Back Home]`])
+        const id = Number(r.id.slice('candidate:'.length))
+        const entry = c.candidates.find(x => x.customer_id === id)
+        return b.handle(role, entry?.username ?? null, prefix)
+      }
+      const head = sim ? 'SIM PICK' : 'PICK CUSTOMER'
+      return {
+        status: [
+          b.normal('status', [
+            amount !== null ? `${head} ${pos} | ${amount}G` : null,
+            `${head} ${pos}`,
+            `PICK ${pos}`,
+          ]),
+        ],
+        primary: [lineFor(focusIndex, '> ', 'primary[0]'), lineFor((focusIndex + 1) % n, '  ', 'primary[1]')],
+        l2Override:
+          notice ??
+          (focused?.startsWith('candidate:')
+            ? [amount !== null ? `Amount: ${amount} GRAM` : 'Tap: use this customer', 'Tap: use this customer']
+            : focused === 'again'
+              ? [heard, 'Tap: speak again']
+              : null),
       }
     }
     case 'VOICE_ERROR': {

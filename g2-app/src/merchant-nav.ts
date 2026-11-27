@@ -39,6 +39,7 @@ import {
 } from './flow-state'
 import { buildMerchantLensView, type MerchantLensViewModel } from './merchant-lens'
 import {
+  ASSISTANT_LONG_PRESS_BLOCKED_SCREENS,
   CLAMPED_FOCUS_SCREENS,
   DEFAULT_MERCHANT_GATES,
   EMPTY_HISTORY_PAGING,
@@ -55,12 +56,12 @@ import {
   evaluateConfirmTerms,
   initialNavState,
   findSnapshotOrder,
+  isAnswerPageRowId,
   orderRowId,
   orderRef,
   resolveFocusIndex,
   resolveQueueOrder,
   IDLE_VOICE_CHARGE,
-  VOICE_ENTRY_SCREENS,
   VOICE_NAVIGATE_ROUTE_MAP,
   applyProposalToSelection,
   fullCustomerRoster,
@@ -69,6 +70,8 @@ import {
   selectionAsBase,
   voiceChargeSubstate,
   voiceNavigateAckLabel,
+  type AssistantAnswerView,
+  type AssistantClarifyView,
   type BlockReason,
   type DetailContext,
   type RowContext,
@@ -81,11 +84,18 @@ import {
   type MerchantRow,
   type MerchantScreenId,
 } from './merchant-model'
+import { ASSISTANT_LONG_PRESS_ENABLED } from './assistant-contract'
 import { computeDisplayRefs } from './codes'
 import { isValidNanoString } from './money'
 import type {
+  AssistantAnswerMessage,
+  AssistantClarifyMessage,
+  CaptureStatsMessage,
+  ClientCommandMessage,
   ConfirmDraftMessage,
+  CustomerRosterEntry,
   FrontendScreen,
+  ListenStartCommand,
   ListeningMessage,
   OrderDetailMessage,
   OrderSnapshot,
@@ -184,6 +194,8 @@ export class MerchantApp {
   private readonly gates: MerchantGateFlags
   private readonly scheduler: TimerScheduler
   private readonly celebrationDurationMs: number
+  /** The caller's command sink; `forwardStoreCommand` wraps it for the M8C assistant fields. */
+  private readonly sendRawCommand: (command: ClientCommandMessage) => boolean
   private batchDepth = 0
   private exited = false
   private hydrated = false
@@ -198,6 +210,7 @@ export class MerchantApp {
     const { onChange, onRetryConnection, gates, ...storeOptions } = options
     this.onChange = onChange
     this.onRetryConnection = onRetryConnection
+    this.sendRawCommand = storeOptions.sendCommand
     this.gates = { ...DEFAULT_MERCHANT_GATES, ...(gates ?? {}) }
     this.scheduler = options.scheduler ?? {
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
@@ -208,6 +221,9 @@ export class MerchantApp {
     this.store = new TillFlowStore({
       ...storeOptions,
       merchantNavigation: true,
+      // M8C (docs/67 §3.1): the ONLY place `listen_start` gains `assistant: true` + the
+      // context Ask Till currently shows, and only while the snapshot advertises `assistant`.
+      sendCommand: command => this.forwardStoreCommand(command),
       onChange: () => {
         if (this.batchDepth === 0) {
           this.reconcile()
@@ -215,6 +231,37 @@ export class MerchantApp {
         }
       },
     })
+  }
+
+  /**
+   * M8C (docs/67 §3.1): `listen_start` is sent with `assistant: true` and the Ask Till
+   * `context` (shown customer and amount) ONLY when the CURRENT snapshot advertises the
+   * `assistant` capability; every other command, and every `listen_start` without the
+   * capability, is forwarded byte-for-byte (M8B behaviour unchanged).
+   */
+  private forwardStoreCommand(command: ClientCommandMessage): boolean {
+    if (command.type === 'listen_start' && backendCapabilities(this.store.getState()).assistant) {
+      const context = this.askTillContext()
+      const assistantStart: ListenStartCommand = { ...command, assistant: true, context }
+      return this.sendRawCommand(assistantStart)
+    }
+    return this.sendRawCommand(command)
+  }
+
+  /** The customer and amount the Ask Till screen currently shows (docs/67 §3.1 context). */
+  private askTillContext(): { customer_id: number | null; amount_nano: string | null } {
+    const v = this.nav.voice
+    const isClarify = v.phase === 'CLARIFY' && v.clarify !== null
+    const customer = isClarify
+      ? null // docs/67 §3.4 rule 2: an unknown customer is cleared, never kept.
+      : v.proposal?.customer ?? this.nav.selection.customer
+    const amountRaw = isClarify
+      ? v.clarify?.amountNano ?? null
+      : v.proposal?.amountNano ?? this.nav.selection.amountNano
+    return {
+      customer_id: customer?.customerId ?? null,
+      amount_nano: amountRaw !== null && isValidNanoString(amountRaw) ? amountRaw : null,
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -337,6 +384,10 @@ export class MerchantApp {
         }
       }
       if (patch.voice === undefined) this.setNav({ voice: IDLE_VOICE_CHARGE })
+      // M8C (docs/67 §3.3): leaving Ask Till clears the server-side assistant context.
+      if (backendCapabilities(this.store.getState()).assistant) {
+        this.sendRawCommand({ type: 'assistant_reset' })
+      }
     }
     if (!HUB_FORM_ROUTES.has(route) && patch.voiceFilled === undefined && this.nav.voiceFilled !== null) {
       this.setNav({ voiceFilled: null })
@@ -416,11 +467,16 @@ export class MerchantApp {
 
   /** The screen to return to when a run ends without a result: the retained proposal, else READY. */
   private restoredVoice(v: VoiceChargeState): VoiceChargeState {
+    // M8C: an accepted answer or clarification is local read-only state; keep it inspectable.
+    if (v.answer !== null) return { ...v, phase: 'ANSWER', base: null, refusal: null, error: null }
+    if (v.clarify !== null) return { ...v, phase: 'CLARIFY', base: null, refusal: null, error: null }
     if (v.proposal === null) return IDLE_VOICE_CHARGE
     return {
       ...v,
       phase: v.proposal.candidates.length > 0 ? 'AMBIGUITY' : 'PROPOSAL',
       base: null,
+      answer: null,
+      clarify: null,
       simulation: v.proposal.simulation,
       refusal: null,
       error: null,
@@ -700,6 +756,8 @@ export class MerchantApp {
 
   // Voice frames: the live mic stays gated; simulated voice is not routed through M7B screens.
   handleVoiceListening(message: ListeningMessage): void {
+    // M8C (docs/67 §3.1): the ACK's `endpoint` overrides the snapshot for the silence hint.
+    if (message.endpoint !== undefined) this.setNav({ voiceEndpoint: message.endpoint })
     this.batch(() => this.store.handleVoiceListening(message))
   }
 
@@ -739,6 +797,10 @@ export class MerchantApp {
             ...v,
             phase: 'REFUSED',
             base: null,
+            // M8C: a refusal replaces an old ANSWER/CLARIFY view; the M8 rule that a prior
+            // (non-ambiguous) proposal is RETAINED for [Back to Proposal] is unchanged.
+            answer: null,
+            clarify: null,
             simulation,
             refusal: { transcript: message.transcript, message: outcome.message },
             error: null,
@@ -751,6 +813,8 @@ export class MerchantApp {
           phase: outcome.proposal.candidates.length > 0 ? 'AMBIGUITY' : 'PROPOSAL',
           base: null,
           proposal: { ...outcome.proposal, simulation },
+          answer: null,
+          clarify: null,
           simulation,
           refusal: null,
           error: null,
@@ -795,6 +859,115 @@ export class MerchantApp {
   }
 
   /**
+   * M8C `assistant_answer` (docs/67 §3.2, §5):
+   * - Applied ONLY when the backend advertises `assistant`, the route is still the Ask Till
+   *   screen (VOICE_CHARGE), the run is the one on screen (`phase === 'ACTIVE'`), and the
+   *   store accepts its `voice_id` for the active session; anything else is stale and dropped.
+   * - Becomes the read-only ANSWER state (title + lines exactly as sent; Down pages items).
+   * - Never emits `prepare_charge`, `confirm`, `cancel`, or `discard_draft`.
+   */
+  handleAssistantAnswer(message: AssistantAnswerMessage): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    if (!backendCapabilities(flow).assistant) return
+    const v = this.nav.voice
+    if (this.nav.route !== 'VOICE_CHARGE' || v.phase !== 'ACTIVE') return
+    let accepted = false
+    this.batch(() => {
+      if (!this.store.handleAssistantAnswer(message)) return
+      accepted = true
+      const answer: AssistantAnswerView = {
+        voiceId: message.voice_id,
+        query: message.query,
+        title: message.title,
+        lines: [...message.lines],
+        items: message.items.map(item => ({ ...item })),
+        transcript: message.transcript,
+        simulation: message.simulation || v.simulation,
+      }
+      this.setNav({
+        voice: {
+          phase: 'ANSWER',
+          base: null,
+          proposal: null,
+          answer,
+          clarify: null,
+          simulation: answer.simulation,
+          refusal: null,
+          error: null,
+        },
+      })
+    })
+    if (accepted) {
+      this.store.recordVoiceResultVisible(message.voice_id)
+    }
+  }
+
+  /**
+   * M8C `assistant_clarify` (docs/67 §3.2, §3.4 rule 2, §5):
+   * - Same acceptance rules as `handleAssistantAnswer` (capability, route, active run, voice_id).
+   * - Replaces the screen with a clarification: the candidates as a pick list plus Speak Again
+   *   and Back. Any customer previously shown for that proposal is CLEARED, never kept; a
+   *   stated amount may be kept (the amount Ask Till showed when the run started), but the
+   *   proposal stays incomplete until a roster customer is picked.
+   * - Candidates are re-validated against the CURRENT roster; unknown ones are dropped.
+   * - Never emits `prepare_charge`, `confirm`, `cancel`, or `discard_draft`.
+   */
+  handleAssistantClarify(message: AssistantClarifyMessage): void {
+    if (this.exited) return
+    const flow = this.store.getState()
+    if (!backendCapabilities(flow).assistant) return
+    const v = this.nav.voice
+    if (this.nav.route !== 'VOICE_CHARGE' || v.phase !== 'ACTIVE') return
+    let accepted = false
+    this.batch(() => {
+      if (!this.store.handleAssistantClarify(message)) return
+      accepted = true
+      const roster = fullCustomerRoster(flow)
+      const candidates = roster === null
+        ? []
+        : message.candidates.filter(
+            c => roster.some(r => r.customer_id === c.customer_id && r.username === c.username),
+          )
+      const keptAmount = v.base !== null && isValidNanoString(v.base.amountNano) ? v.base.amountNano : null
+      const clarify: AssistantClarifyView = {
+        voiceId: message.voice_id,
+        reason: message.reason,
+        question: message.question,
+        heard: message.heard,
+        candidates,
+        amountNano: keptAmount,
+        transcript: message.transcript,
+        simulation: message.simulation || v.simulation,
+      }
+      this.setNav({
+        voice: {
+          phase: 'CLARIFY',
+          base: null,
+          proposal: null, // the previously shown customer is cleared, never kept
+          answer: null,
+          clarify,
+          simulation: clarify.simulation,
+          refusal: null,
+          error: null,
+        },
+      })
+    })
+    if (accepted) {
+      this.store.recordVoiceResultVisible(message.voice_id)
+    }
+  }
+
+  /**
+   * M8C `capture_stats` (docs/67 §3.6): per-run diagnostics for the companion only.
+   * The store accepts it for the active or last accepted run; everything else is stale.
+   */
+  handleCaptureStats(message: CaptureStatsMessage): void {
+    if (this.exited) return
+    this.batch(() => this.store.handleCaptureStats(message))
+  }
+
+  /**
    * M8B latency helper: records when the host/controller committed the rendered voice result to
    * the display (updates `flow.lastVoiceMetrics.clientDeltaMs` and `eosToVisibleMs`).
    */
@@ -804,20 +977,19 @@ export class MerchantApp {
 
   /**
    * Companion `?preview=1` panel only (manager decision 7): runs the offline simulated voice
-   * path (`listen_start {simulation:true, simulation_text}`) on the VOICE_CHARGE screen. No mic
-   * opens; the result is labelled simulated and only fills the form or (M8B, backend
-   * `voice_navigate` capability) jumps to one of the six top-level screens. The result always
-   * comes from the connected backend; the client never fabricates a snapshot or a capability.
+   * path (`listen_start {simulation:true, simulation_text}`) on the Ask Till screen. No mic
+   * opens; the result is labelled simulated and only fills the form, answers, clarifies, or
+   * (backend `voice_navigate` capability) jumps to one of the six top-level screens. The
+   * result always comes from the connected backend; the client never fabricates a snapshot,
+   * a capability, or a result. M8C: reachable from Home and Ask Till only (the M8B voice
+   * rows on other screens are gone).
    */
   startSimulatedVoice(text?: string): { started: boolean; reason: string } {
     if (this.exited) return { started: false, reason: 'Exited' }
     const flow = this.store.getState()
     const screen = this.effectiveScreen(flow)
-    const caps = backendCapabilities(flow)
-    const allowedFromScreen = caps.voiceNavigate
-      ? VOICE_ENTRY_SCREENS.has(screen)
-      : screen === 'HOME_DASHBOARD' || screen === 'NEW_CHARGE_HUB' || screen === 'VOICE_CHARGE'
-    if (!allowedFromScreen) return { started: false, reason: 'Open Home or Voice Charge first' }
+    const allowedFromScreen = screen === 'HOME_DASHBOARD' || screen === 'VOICE_CHARGE'
+    if (!allowedFromScreen) return { started: false, reason: 'Open Home or Ask Till first' }
     if (this.nav.route === 'NEW_CHARGE_HUB' && (this.nav.awaitingPrepare || flow.prepareInFlight)) {
       return { started: false, reason: 'Preparing draft: wait' }
     }
@@ -971,6 +1143,12 @@ export class MerchantApp {
 
   private activateVoice(rowId: string, flow: TillFlowState): void {
     const v = this.nav.voice
+    // M8C ANSWER: every `page:N` row is read-only; Click never acts (docs/67 §5).
+    if (isAnswerPageRowId(rowId) && v.phase === 'ANSWER') {
+      this.setNav({ notice: null })
+      this.emit()
+      return
+    }
     switch (rowId) {
       case 'listen':
       case 'again':
@@ -1011,6 +1189,36 @@ export class MerchantApp {
       }
       const picked = { ...v.proposal, customer: { customerId: entry.customer_id, username: entry.username }, customerSet: true }
       this.useVoiceSelection(applyProposalToSelection(picked, this.nav.selection), true, picked.amountSet, v.simulation)
+      return
+    }
+    if (rowId.startsWith('candidate:') && v.phase === 'CLARIFY' && v.clarify) {
+      const id = Number(rowId.slice('candidate:'.length))
+      const entry = v.clarify.candidates.find(c => c.customer_id === id)
+      // The pick must still be one of this seller's customers in the CURRENT snapshot.
+      const current = fullCustomerRoster(flow)?.find(c => c.customer_id === id && c.username === entry?.username)
+      if (!entry || !current) {
+        this.setNav({ notice: 'Customer no longer listed' })
+        this.emit()
+        return
+      }
+      // docs/67 §3.4 rule 2: the pick completes the customer; a kept amount may ride along,
+      // and nothing is "complete" (or sent) until the seller picks a roster customer.
+      const amount = v.clarify.amountNano
+      const pickedProposal = {
+        voiceId: v.clarify.voiceId,
+        transcript: v.clarify.transcript,
+        customer: { customerId: entry.customer_id, username: entry.username },
+        amountNano: amount,
+        customerSet: true,
+        amountSet: amount !== null,
+        customerStated: true,
+        amountStated: false,
+        previous: null,
+        candidates: [] as CustomerRosterEntry[],
+        message: null,
+        simulation: v.clarify.simulation,
+      }
+      this.useVoiceSelection(applyProposalToSelection(pickedProposal, this.nav.selection), true, amount !== null, v.clarify.simulation)
     }
   }
 
@@ -1036,14 +1244,32 @@ export class MerchantApp {
   private startVoiceRun(simulation: boolean, text?: string): { started: boolean; reason: string } {
     const v = this.nav.voice
     const prior = v.proposal
-    const base = prior ? proposalAsBase(prior) : selectionAsBase(this.nav.selection)
+    const base = prior
+      ? proposalAsBase(prior)
+      : v.clarify !== null && v.clarify.amountNano !== null
+        // M8C: a kept clarify amount survives Speak Again as the merge base.
+        ? { customer: null, amountNano: v.clarify.amountNano }
+        : selectionAsBase(this.nav.selection)
     this.formatCheck = null
     const result = this.store.startMerchantVoice({ simulation, simulationText: text })
     if (!result.started) {
       this.setNav({ notice: result.reason })
       return result
     }
-    this.setNav({ voice: { ...v, phase: 'ACTIVE', base, simulation, refusal: null, error: null }, notice: null })
+    this.setNav({
+      voice: {
+        ...v,
+        phase: 'ACTIVE',
+        base,
+        // M8C: a new run replaces any old ANSWER/CLARIFY view on the Ask Till screen.
+        answer: null,
+        clarify: null,
+        simulation,
+        refusal: null,
+        error: null,
+      },
+      notice: null,
+    })
     return result
   }
 
@@ -1338,6 +1564,24 @@ export class MerchantApp {
       default:
         return // Home and guard screens: no-op
     }
+  }
+
+  /**
+   * M8C (docs/67 §5): designed but DISABLED Ask Till long press. When the long-press input
+   * event has been verified on the simulator and `ASSISTANT_LONG_PRESS_ENABLED` becomes true,
+   * a long press on any MAIN screen opens Ask Till. It is inert while the flag stays false,
+   * and it never fires on the confirm, cancel, blocked or celebration screens, or on guard
+   * screens (`ASSISTANT_LONG_PRESS_BLOCKED_SCREENS`). Double-tap stays native exit (the
+   * bridge closes the mic first); this handler never sends anything.
+   */
+  handleAssistantLongPress(): void {
+    if (!ASSISTANT_LONG_PRESS_ENABLED || this.exited) return
+    const flow = this.store.getState()
+    const screen = this.effectiveScreen(flow)
+    if (screen !== this.nav.route) return // guard screens win
+    if (ASSISTANT_LONG_PRESS_BLOCKED_SCREENS.has(screen)) return
+    if (screen === 'VOICE_CHARGE') return // already on Ask Till
+    this.navigate('VOICE_CHARGE', undefined, { voice: IDLE_VOICE_CHARGE })
   }
 
   /** Gated accelerator (off by default): top-level jumps only; never financial. */

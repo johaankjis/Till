@@ -25,6 +25,7 @@ import {
   voiceSnapshot,
   type VoiceHarness,
 } from './m8-helpers'
+import { answerFrame, assistantSnapshot, clarifyFrame } from './m8c-helpers'
 
 const lines = (h: VoiceHarness) => {
   const v = h.app.getState().lensView
@@ -58,11 +59,11 @@ function finish(h: VoiceHarness, id: string, frame = proposal(id)): void {
 }
 
 describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
-  it('Home row 6 is [Voice Charge]; the New Charge hub keeps exactly 4 rows', () => {
+  it('Home row 1 is [Ask Till] (M8C); the New Charge hub keeps exactly 4 rows', () => {
     const h = voiceHarness()
-    expect(h.app.getState().lensView.rowIds).toEqual(['new', 'queue', 'history', 'summary', 'status', 'voice'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['voice', 'new', 'queue', 'history', 'summary', 'status'])
     focusRow(h, 'voice')
-    expect(lines(h).footer[0]).toBe('6/6 > [Voice Charge]')
+    expect(lines(h).footer[0]).toBe('1/6 > [Ask Till]')
     open(h, 'new')
     expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'home'])
   })
@@ -219,6 +220,22 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     focusRow(h, 'again')
     click(h)
     h.app.handleServerError({ type: 'error', stage: 'voice', message: 'Voice unavailable or invalid audio; use offline voice simulation' })
+    record(h)
+    // M8C: the two assistant result sub-states (ANSWER, CLARIFY) need the `assistant`
+    // capability; they are covered with an assistant-capable snapshot here so the union
+    // still equals the full VOICE_CHARGE_SUBSTATES list.
+    h = voiceHarness(assistantSnapshot())
+    listenOn(h, 'e')
+    click(h) // [Stop Listening]
+    h.app.handleVoiceProcessing(processing('e'))
+    h.app.handleAssistantAnswer(answerFrame('e', { title: 'TODAY', lines: ['3 sales', '4.5 GRAM'] }))
+    record(h)
+    focusRow(h, 'again')
+    click(h)
+    h.app.handleVoiceListening(listening('f'))
+    h.app.handleAssistantClarify(
+      clarifyFrame('f', { reason: 'UNKNOWN_CUSTOMER', question: 'Who did you mean?', candidates: [CUSTOMER('alex')] }),
+    )
     record(h)
     expect([...seen].sort()).toEqual([...VOICE_CHARGE_SUBSTATES].sort())
   })

@@ -12,7 +12,8 @@ describe('M7B closeout fixes', () => {
     })
     boot(h, snap) // setConnecting -> setAuthenticating -> first snapshot
     expect(focusOf(h)).toBe('queue')
-    expect(h.app.getState().lensView.regions.footer.split('\n')[0]).toMatch(/^2\/6 > \[Active Queue/)
+    // M8C (docs/67 §5): Ask Till is Home row 1, so Active Queue is row 3/6.
+    expect(h.app.getState().lensView.regions.footer.split('\n')[0]).toMatch(/^3\/6 > \[Active Queue/)
   })
 
   it('LOW-1: without alerts Home still focuses [+ New Charge]', () => {

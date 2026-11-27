@@ -92,10 +92,11 @@ export function bootVoice(h: Harness, snap: SnapshotMessage = voiceSnapshot()): 
   boot(h, snap)
 }
 
-export const listening = (voiceId: string, simulation = false): ListeningMessage => ({
+export const listening = (voiceId: string, simulation = false, endpoint?: ListeningMessage['endpoint']): ListeningMessage => ({
   type: 'listening',
   voice_id: voiceId,
   simulation,
+  ...(endpoint !== undefined ? { endpoint } : {}),
 })
 
 export const transcript = (voiceId: string, text: string, isFinal = false, simulation = false): TranscriptMessage => ({

@@ -20,7 +20,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderCompanionMirror } from '../src/companion-mirror'
 import {
-  VOICE_ENTRY_SCREENS,
   VOICE_NAVIGATE_ROUTE_MAP,
   voiceChargeSubstate,
   type MerchantScreenId,
@@ -269,8 +268,8 @@ describe('M8B C-1 & C-2: voice_navigate frame parsing and optional capability/sn
   })
 })
 
-describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidden screens', () => {
-  it('offers [Voice Charge] on the 6 main screens without moving any existing default focus', () => {
+describe('M8B BUILD 1 (M8C: docs/67 §5): Ask Till is the single voice entry; default focus preserved', () => {
+  it('offers [Ask Till] as Home row 1 only; no other screen has a voice row; defaults unchanged', () => {
     const h = m8bHarness(
       m8bSnapshot({
         open_orders: [order('TILL-Q00000000001', { status: 'pending' })],
@@ -278,10 +277,10 @@ describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidd
       }),
     )
 
-    // 1. HOME_DASHBOARD: default focus is 'new' (or 'queue' when alertCount > 0), row 6 is 'voice'
+    // 1. HOME_DASHBOARD: Ask Till is row 1; default focus stays 'new' (or 'queue' when alerts).
     expect(screenOf(h)).toBe('HOME_DASHBOARD')
     expect(focusOf(h)).toBe('new')
-    expect(h.app.getState().lensView.rowIds).toEqual(['new', 'queue', 'history', 'summary', 'status', 'voice'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['voice', 'new', 'queue', 'history', 'summary', 'status'])
     assertMirrorAndBudget(h)
 
     // With underpaid alert: Home default focus is 'queue'
@@ -292,24 +291,24 @@ describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidd
     )
     expect(screenOf(hAlert)).toBe('HOME_DASHBOARD')
     expect(focusOf(hAlert)).toBe('queue')
-    expect(hAlert.app.getState().lensView.rowIds).toEqual(['new', 'queue', 'history', 'summary', 'status', 'voice'])
+    expect(hAlert.app.getState().lensView.rowIds).toEqual(['voice', 'new', 'queue', 'history', 'summary', 'status'])
 
-    // 2. NEW_CHARGE_HUB: default focus is 'customer' (when no customer picked) or 'prepare' (when customer picked); 'voice' is row 4 before 'home'
+    // 2. NEW_CHARGE_HUB: default focus 'customer'; the M8B voice row is gone (4 rows).
     open(h, 'new')
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
     expect(focusOf(h)).toBe('customer')
-    expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'voice', 'home'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'home'])
     assertMirrorAndBudget(h)
 
-    // 3. ACTIVE_ORDER_QUEUE: default focus is 'new' (or 'inspect' when underpaid); 'voice' is before 'home'
+    // 3. ACTIVE_ORDER_QUEUE: default focus 'new'; no voice row.
     open(h, 'home')
     open(h, 'queue')
     expect(screenOf(h)).toBe('ACTIVE_ORDER_QUEUE')
     expect(focusOf(h)).toBe('new')
-    expect(h.app.getState().lensView.rowIds).toEqual(['new', 'cancel', 'inspect', 'voice', 'home'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['new', 'cancel', 'inspect', 'home'])
     assertMirrorAndBudget(h)
 
-    // 4. HISTORY_LIST: default focus is first order row (or 'new' when empty); 'voice' is before 'home'
+    // 4. HISTORY_LIST: default focus first order row; no voice row.
     open(h, 'home')
     open(h, 'history')
     expect(screenOf(h)).toBe('HISTORY_LIST')
@@ -319,31 +318,41 @@ describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidd
       'order:TILL-H00000000002',
       'order:TILL-Q00000000001',
       'older',
-      'voice',
       'home',
     ])
     assertMirrorAndBudget(h)
 
-    // 5. DAILY_SUMMARY: default focus is 'orders'; 'voice' is before 'home'
+    // 5. DAILY_SUMMARY: default focus 'orders'; no voice row.
     open(h, 'home')
     open(h, 'summary')
     expect(screenOf(h)).toBe('DAILY_SUMMARY')
     expect(focusOf(h)).toBe('orders')
-    expect(h.app.getState().lensView.rowIds).toEqual(['orders', 'new', 'voice', 'home'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['orders', 'new', 'home'])
     assertMirrorAndBudget(h)
 
-    // 6. SETTINGS_STATUS: default focus is 'page'; 'voice' is before 'home'
+    // 6. SETTINGS_STATUS: default focus 'page'; no voice row.
     open(h, 'home')
     open(h, 'status')
     expect(screenOf(h)).toBe('SETTINGS_STATUS')
     expect(focusOf(h)).toBe('page')
-    expect(h.app.getState().lensView.rowIds).toEqual(['page', 'sync', 'voice', 'home'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['page', 'sync', 'home'])
     assertMirrorAndBudget(h)
   })
 
-  it('reaches VOICE_CHARGE via Up + Click (2 gestures) from Hub, Queue, History, Summary, Status, and Home', () => {
+  it('reaches Ask Till from Home in 2 gestures (Up + Click) and from nowhere else', () => {
+    // From Home (default focus 'new'): Up wraps to row 1, Click opens Ask Till.
+    const hHome = m8bHarness()
+    expect(focusOf(hHome)).toBe('new')
+    up(hHome)
+    expect(focusOf(hHome)).toBe('voice')
+    click(hHome)
+    expect(screenOf(hHome)).toBe('VOICE_CHARGE')
+    expect(sub(hHome)).toBe('READY')
+    expect(lines(hHome).primary).toEqual(['Tap to speak charge or jump', 'E.g. Alex 2G or show today'])
+    assertMirrorAndBudget(hHome)
+
+    // Voice is unreachable directly from every other main screen (no voice row anywhere).
     const entryScreens: Array<[string, (h: VoiceHarness) => void]> = [
-      ['HOME_DASHBOARD', () => {}],
       ['NEW_CHARGE_HUB', h => open(h, 'new')],
       ['ACTIVE_ORDER_QUEUE', h => open(h, 'queue')],
       ['HISTORY_LIST', h => open(h, 'history')],
@@ -354,15 +363,11 @@ describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidd
       const h = m8bHarness()
       navigateTo(h)
       expect(screenOf(h), name).toBe(name)
-      focusRow(h, 'voice')
-      click(h)
-      expect(screenOf(h), `${name} -> VOICE_CHARGE`).toBe('VOICE_CHARGE')
-      expect(sub(h), `${name} -> READY`).toBe('READY')
-      expect(lines(h).primary, `${name} READY prompt`).toEqual([
-        'Tap to speak charge or jump',
-        'E.g. Alex 2G or show today',
-      ])
-      assertMirrorAndBudget(h)
+      expect(h.app.getState().lensView.rowIds, name).not.toContain('voice')
+      expect(h.app.startSimulatedVoice('go home'), name).toEqual({
+        started: false,
+        reason: 'Open Home or Ask Till first',
+      })
     }
   })
 
@@ -441,14 +446,14 @@ describe('M8B BUILD 1: voice entry rows, default focus preservation, and forbidd
     expect(h.app.getState().lensView.rowIds).not.toContain('voice')
   })
 
-  it('when voice_navigate capability is absent, behaves identically to M8 (4 rows on Hub, no voice row on Queue/History/Summary/Status)', () => {
+  it('when voice_navigate capability is absent, behaves identically to M8 (Ask Till on Home only; no voice row elsewhere)', () => {
     const h = m8bHarness(
       voiceSnapshot({
         open_orders: [order('TILL-Q00000000001', { status: 'pending' })],
         recent_terminal_orders: [order('TILL-H00000000002', { status: 'paid' })],
       }),
     )
-    expect(h.app.getState().lensView.rowIds).toEqual(['new', 'queue', 'history', 'summary', 'status', 'voice'])
+    expect(h.app.getState().lensView.rowIds).toEqual(['voice', 'new', 'queue', 'history', 'summary', 'status'])
 
     open(h, 'new')
     expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'home'])
@@ -631,19 +636,22 @@ describe('M8B C-7: voice_navigate application rules, target mapping, form preser
     }
     expect(h.app.getState().nav.selection).toEqual(savedSelection)
 
-    // Start voice from NEW_CHARGE_HUB -> navigate to TODAY -> start voice from TODAY -> navigate to STATUS -> return to NEW_CHARGE_HUB
-    open(h, 'voice')
-    click(h)
-    h.app.handleVoiceListening(listening('v-nav-1'))
-    stopToProcessing(h, 'v-nav-1')
+    // M8C: Ask Till is reached from Home only; the selection survives the hops and the runs.
+    const askTill = (id: string): void => {
+      open(h, 'home')
+      open(h, 'voice')
+      click(h)
+      h.app.handleVoiceListening(listening(id))
+      stopToProcessing(h, id)
+    }
+
+    // Home -> Ask Till -> navigate to TODAY -> Home -> Ask Till -> navigate to STATUS -> hub.
+    askTill('v-nav-1')
     h.app.handleVoiceNavigate(navigateFrame('v-nav-1', 'TODAY', { transcript: "show today's sales" }))
     expect(screenOf(h)).toBe('DAILY_SUMMARY')
     expect(h.app.getState().nav.selection).toEqual(savedSelection)
 
-    open(h, 'voice')
-    click(h)
-    h.app.handleVoiceListening(listening('v-nav-2'))
-    stopToProcessing(h, 'v-nav-2')
+    askTill('v-nav-2')
     h.app.handleVoiceNavigate(navigateFrame('v-nav-2', 'STATUS', { transcript: 'show system status' }))
     expect(screenOf(h)).toBe('SETTINGS_STATUS')
     expect(h.app.getState().nav.selection).toEqual(savedSelection)
@@ -656,31 +664,30 @@ describe('M8B C-7: voice_navigate application rules, target mapping, form preser
     expect(orderMutating(h.sent)).toEqual([])
   })
 
-  it('proves voice is unreachable from NEW_CHARGE_HUB while Prepare is pending (awaitingPrepare)', () => {
+  it('proves voice is unreachable from NEW_CHARGE_HUB (M8C: no voice row at all, with or without a pending Prepare)', () => {
     const h = m8bHarness()
     open(h, 'new')
     open(h, 'customer')
     open(h, 'customer:1001') // @alex
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
-    expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'voice', 'home'])
+    // M8C: the hub never offers a voice row, before or during a pending Prepare.
+    expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'home'])
 
-    // Click [Prepare Draft ->]: prepare_charge is in flight (awaitingPrepare = true)
-    click(h)
+    click(h) // [Prepare Draft ->]: prepare_charge is in flight (awaitingPrepare = true)
     expect(h.sent.at(-1)).toEqual({ type: 'prepare_charge', customer_id: 1001, amount_nano: '500000000' })
     expect(h.app.getState().nav.awaitingPrepare).toBe(true)
-
-    // While awaitingPrepare is true, the 'voice' row is omitted from NEW_CHARGE_HUB and simulated voice is refused
     expect(h.app.getState().lensView.rowIds).toEqual(['prepare', 'customer', 'amount', 'home'])
     expect(h.app.getState().lensView.rowIds).not.toContain('voice')
-    expect(h.app.startSimulatedVoice('go home')).toEqual({
-      started: false,
-      reason: 'Preparing draft: wait',
-    })
+    // Leaving the hub drops the pending Prepare; Ask Till is then reachable from Home.
+    open(h, 'home')
+    expect(h.app.getState().nav.awaitingPrepare).toBe(false)
+    open(h, 'voice')
+    expect(screenOf(h)).toBe('VOICE_CHARGE')
   })
 })
 
-describe('M8B BUILD 4: single-field voice_proposal corrections started from NEW_CHARGE_HUB', () => {
-  it('"Change it to five grams" started from NEW_CHARGE_HUB overwrites amount and keeps prior customer', () => {
+describe('M8B BUILD 4: single-field voice_proposal corrections started from a hub selection (M8C: via Home -> Ask Till)', () => {
+  it('"Change it to five grams" overwrites amount and keeps the prior customer picked on the hub', () => {
     const h = m8bHarness()
     open(h, 'new')
     open(h, 'customer')
@@ -691,7 +698,12 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from NEW_
       amountNano: '500000000',
     })
 
-    // Start voice directly from NEW_CHARGE_HUB
+    // M8C: start the run from Home -> Ask Till; the hub selection is the merge base.
+    open(h, 'home')
+    expect(h.app.getState().nav.selection).toEqual({
+      customer: { customerId: 1005, username: 'johaan_jis' },
+      amountNano: '500000000',
+    })
     open(h, 'voice')
     expect(screenOf(h)).toBe('VOICE_CHARGE')
     click(h)
@@ -718,7 +730,7 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from NEW_
     expect(orderMutating(h.sent)).toEqual([])
   })
 
-  it('"Actually, charge Maria" started from NEW_CHARGE_HUB overwrites customer and keeps prior amount', () => {
+  it('"Actually, charge Maria" overwrites customer and keeps the prior amount picked on the hub', () => {
     const h = m8bHarness()
     open(h, 'new')
     open(h, 'customer')
@@ -731,7 +743,8 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from NEW_
       amountNano: '2000000000',
     })
 
-    // Start voice directly from NEW_CHARGE_HUB
+    // M8C: start the run from Home -> Ask Till; the hub selection is the merge base.
+    open(h, 'home')
     open(h, 'voice')
     click(h)
     h.app.handleVoiceListening(listening('v-corr-cust'))
@@ -804,6 +817,11 @@ describe('M8B BUILD 5: eos->visible latency calculation (companion only, never o
     expect(h.app.getState().lensView.combinedText).not.toMatch(/624|eos|stt_ms|parser_ms/i)
 
     // Case B: voice_metrics arrives before async SDK render commit resolves
+    // (M8C: hop Home first — Ask Till is the only voice entry.)
+    if (screenOf(h) !== 'VOICE_CHARGE') {
+      if (screenOf(h) !== 'HOME_DASHBOARD') open(h, 'home')
+      open(h, 'voice')
+    }
     startListeningFrom(h, 'v-lat-2')
     stopToProcessing(h, 'v-lat-2')
     h.app.handleVoiceProposal(
@@ -828,8 +846,8 @@ describe('M8B BUILD 5: eos->visible latency calculation (companion only, never o
   })
 })
 
-describe('M8B renderer dump for voice entry rows and voice_navigate destinations', () => {
-  it('renders every M8B entry screen and destination acknowledgement with zero budget violations', () => {
+describe('M8B renderer dump for the Ask Till entry and voice_navigate destinations (M8C layout)', () => {
+  it('renders the M8C entry and every destination acknowledgement with zero budget violations', () => {
     const frames: string[] = []
     const dumpFrame = (title: string, h: VoiceHarness) => {
       assertMirrorAndBudget(h)
@@ -859,51 +877,35 @@ describe('M8B renderer dump for voice entry rows and voice_navigate destinations
       }),
     )
 
-    // Entry screens with [Voice Charge] focused
+    // Home with [Ask Till] focused (row 1); M8C: the only voice entry point.
     focusRow(h, 'voice')
-    dumpFrame('M8B HOME_DASHBOARD (focus Voice Charge)', h)
+    dumpFrame('M8C HOME_DASHBOARD (focus Ask Till)', h)
 
-    open(h, 'new')
-    focusRow(h, 'voice')
-    dumpFrame('M8B NEW_CHARGE_HUB (focus Voice Charge)', h)
-
-    open(h, 'home')
-    open(h, 'queue')
-    focusRow(h, 'voice')
-    dumpFrame('M8B ACTIVE_ORDER_QUEUE (focus Voice Charge)', h)
-
-    open(h, 'home')
-    open(h, 'history')
-    focusRow(h, 'voice')
-    dumpFrame('M8B HISTORY_LIST (focus Voice Charge)', h)
-
-    open(h, 'home')
-    open(h, 'summary')
-    focusRow(h, 'voice')
-    dumpFrame('M8B DAILY_SUMMARY (focus Voice Charge)', h)
-
-    open(h, 'home')
-    open(h, 'status')
-    focusRow(h, 'voice')
-    dumpFrame('M8B SETTINGS_STATUS (focus Voice Charge)', h)
-
-    // VOICE_CHARGE READY with M8B voice_navigate capability
+    // Ask Till READY with the M8B voice_navigate capability
     click(h)
-    dumpFrame('M8B VOICE_CHARGE READY (charges + navigation)', h)
+    dumpFrame('M8B VOICE_CHARGE READY (charge or navigation)', h)
 
     // All 6 voice_navigate destination screens showing VOICE -> <TARGET>
     const targets: VoiceNavigateTarget[] = ['HOME', 'TODAY', 'PENDING', 'HISTORY', 'CUSTOMERS', 'STATUS']
     for (const target of targets) {
+      // M8C: Ask Till is reachable from Home only, so hop Home between runs.
+      if (screenOf(h) !== 'VOICE_CHARGE') {
+        if (screenOf(h) === 'CUSTOMER_SELECT') open(h, 'back')
+        if (screenOf(h) !== 'HOME_DASHBOARD') open(h, 'home')
+        open(h, 'voice')
+      }
       startListeningFrom(h, `v-dump-${target}`)
       stopToProcessing(h, `v-dump-${target}`)
       h.app.handleVoiceNavigate(navigateFrame(`v-dump-${target}`, target))
       dumpFrame(`M8B Destination after voice_navigate (${target})`, h)
-      if (screenOf(h) === 'CUSTOMER_SELECT') {
-        open(h, 'back')
-      }
     }
 
-    // M8B command refusal
+    // M8B command refusal (Home first: Ask Till is the only voice entry)
+    if (screenOf(h) !== 'VOICE_CHARGE') {
+      if (screenOf(h) === 'CUSTOMER_SELECT') open(h, 'back')
+      if (screenOf(h) !== 'HOME_DASHBOARD') open(h, 'home')
+      open(h, 'voice')
+    }
     startListeningFrom(h, 'v-dump-refuse')
     stopToProcessing(h, 'v-dump-refuse')
     h.app.handleVoiceProposal(
@@ -918,7 +920,7 @@ describe('M8B renderer dump for voice entry rows and voice_navigate destinations
     if (process.env.TILL_DUMP_VOICE === '1') {
       process.stdout.write(`\n${frames.join('\n\n')}\n`)
     }
-    expect(frames).toHaveLength(14)
+    expect(frames).toHaveLength(9)
   })
 })
 
@@ -928,4 +930,3 @@ void ROSTER
 void frame3200
 void preM8Snapshot
 void transcript
-void VOICE_ENTRY_SCREENS
