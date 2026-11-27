@@ -155,6 +155,7 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
         onVoiceProcessing: msg => app!.handleVoiceProcessing(msg),
         onVoiceMetrics: msg => app!.handleVoiceMetrics(msg),
         onVoiceProposal: msg => app!.handleVoiceProposal(msg),
+        onVoiceNavigate: msg => app!.handleVoiceNavigate(msg),
         onConfirmDraft: draft => app!.handleConfirmDraft(draft),
         onServerError: error => app!.handleServerError(error),
         onDisconnected: reason => app!.handleDisconnected(reason),
@@ -242,6 +243,33 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
     expect(financial().length).toBe(before)
     expect(state().flow.openOrders).toHaveLength(0)
     expect(state().flow.recentTerminalOrders.filter(o => o.status === 'paid')).toHaveLength(1)
+
+    // 3) M8B: navigation phrases are matched by the real backend (no model) and only change the
+    //    screen; a navigation-like command that names a forbidden action is refused, never navigated.
+    expect(state().flow.snapshot?.capabilities).toContain('voice_navigate')
+    for (const [said, target, ack] of [
+      ["show today's sales", 'DAILY_SUMMARY', 'SIM VOICE -> TODAY'],
+      ['show pending payments', 'ACTIVE_ORDER_QUEUE', 'SIM VOICE -> PENDING'],
+      ['go home', 'HOME_DASHBOARD', 'SIM VOICE -> HOME'],
+    ] as const) {
+      expect(app.startSimulatedVoice(said).started, said).toBe(true)
+      await until(() => state().flow.voice?.phase === 'listening', `listening ACK for ${said}`)
+      click(h)
+      await until(() => screen() === target, `navigate for ${said}`)
+      expect(state().lensView.regions.footer).toContain(ack)
+      expect(state().nav.selection).toEqual(hubBefore)
+    }
+    expect(app.startSimulatedVoice('cancel pending payments').started).toBe(true)
+    await until(() => state().flow.voice?.phase === 'listening', 'listening ACK for cancel')
+    click(h)
+    await until(
+      () => state().nav.voice.phase === 'REFUSED' || state().nav.voice.phase === 'ERROR',
+      'refusal for cancel pending payments',
+    )
+    expect(screen()).toBe('VOICE_CHARGE')
+    await delay(100)
+    expect(financial().length).toBe(before)
+    expect(sent.some(c => c.type === 'cancel')).toBe(false)
 
     function screen() {
       return state().merchantScreen
