@@ -43,6 +43,7 @@ import {
   type ListenStartCommand,
   type ListeningMessage,
   type NativeVoiceGateConfig,
+  type MerchantSummary,
   type OrderSnapshot,
   type PaymentModeKind,
   type PrepareChargeCommand,
@@ -182,6 +183,11 @@ export interface TillFlowState {
   backendVoiceCapability: BackendVoiceCapability
   stale: boolean
   hydratedOnCurrentConnection: boolean
+  /**
+   * M9 (docs/72 §5): the session's merchant, derived from `snapshot.merchant`.
+   * `null` on pre-M9 servers and while unpaired. Identity display only.
+   */
+  merchant: MerchantSummary | null
   openOrders: OrderSnapshot[]
   recentTerminalOrders: OrderSnapshot[]
   displayRefs: ReadonlyMap<string, string>
@@ -487,6 +493,13 @@ export class TillFlowStore {
   private reconnectDelayMs: number | null = null
   private snapshot: SnapshotMessage | null = null
   private hydratedOnCurrentConnection = false
+  /**
+   * M9 (docs/72 §8): the merchant id the current client state was built on. Set from the
+   * first snapshot that carries `merchant` (or from the `/pair` response via
+   * `notePairedMerchant`); a snapshot for a DIFFERENT id must trigger the full reset
+   * (defensive rule) before anything renders. `null` while unknown/unpaired.
+   */
+  private sessionMerchantId: number | null = null
   private openOrders: OrderSnapshot[] = []
   private recentTerminalOrders: OrderSnapshot[] = []
   private displayRefs: Map<string, string> = new Map()
@@ -671,6 +684,7 @@ export class TillFlowStore {
       backendVoiceCapability: deriveBackendVoiceCapability(this.snapshot),
       stale,
       hydratedOnCurrentConnection: this.hydratedOnCurrentConnection,
+      merchant: this.snapshot?.merchant ?? null,
       openOrders: [...this.openOrders],
       recentTerminalOrders: [...this.recentTerminalOrders],
       displayRefs: new Map(this.displayRefs),
@@ -1020,6 +1034,64 @@ export class TillFlowStore {
     this.emit()
   }
 
+  /** M9 (docs/72 §8): the merchant id the current client state was built on, or `null`. */
+  getSessionMerchantId(): number | null {
+    return this.sessionMerchantId
+  }
+
+  /**
+   * M9 (docs/72 §5): records the merchant the `/pair` response bound this session to, so a
+   * mismatching first snapshot already triggers the defensive reset. Display-only baseline;
+   * the authoritative identity is always the snapshot's `merchant` field.
+   */
+  notePairedMerchant(summary: MerchantSummary | null): void {
+    this.sessionMerchantId = summary?.id ?? null
+  }
+
+  /**
+   * M9 (docs/72 §8): the FULL session reset (switch merchant / defensive merchant-change
+   * rule). Unlike `setUnpaired` (transient voice + draft state) this clears EVERYTHING the
+   * client built on the paired merchant: snapshot and order lists, selection, celebration and
+   * problem bookkeeping, history/detail caches inputs (open orders, terminal list, display
+   * refs), Ask Till answer/clarification/metrics state, client capture counters and the
+   * merchant identity baseline. The client returns to Unpaired with no stale render possible.
+   */
+  resetAllSessionState(message?: string): void {
+    this.abortVoiceSession('unpaired', false)
+    this.clearTimers()
+    this.connection = 'unpaired'
+    this.connectionMessage = message ?? null
+    this.reconnectAttempt = 0
+    this.reconnectDelayMs = null
+    this.hydratedOnCurrentConnection = false
+    this.snapshot = null
+    this.sessionMerchantId = null
+    this.openOrders = []
+    this.recentTerminalOrders = []
+    this.displayRefs = new Map()
+    this.selectedOrderCode = null
+    this.discardLocalDraftOnly()
+    this.voiceError = null
+    this.lastAcceptedVoiceId = null
+    this.lastVoiceMetrics = null
+    this.lastCaptureStats = null
+    this.lastVoiceResultId = null
+    this.lastVoiceResultReceivedAtMs = null
+    this.lastVoiceClientDeltaMs = null
+    this.clientCaptureStats = emptyClientCaptureStats()
+    this.paidView = null
+    this.celebratedPaidCodes = new Set()
+    this.previousOpenOrderCodes = new Set()
+    this.previousTerminalPaidCodes = new Set()
+    this.previousUnderpaidReceivedByCode = new Map()
+    this.dismissedProblemKeys = new Set()
+    this.selectedProblemKey = null
+    this.transientError = null
+    this.serverClockOffsetMs = 0
+    this.lastEventLabel = 'session_reset'
+    this.emit()
+  }
+
   setConnecting(): void {
     this.cancelMotionSequence()
     this.connection = this.snapshot ? 'offline' : 'connecting'
@@ -1111,6 +1183,13 @@ export class TillFlowStore {
     this.connectionMessage = null
     this.reconnectAttempt = 0
     this.reconnectDelayMs = null
+
+    // M9 (docs/72 §8): the authoritative merchant baseline. The navigator performs the
+    // defensive full reset BEFORE applying when this id differs from the one the state was
+    // built on; here the snapshot's identity simply becomes the new baseline.
+    if (snapshot.merchant) {
+      this.sessionMerchantId = snapshot.merchant.id
+    }
 
     const serverMs = Date.parse(snapshot.server_time)
     if (Number.isFinite(serverMs)) {

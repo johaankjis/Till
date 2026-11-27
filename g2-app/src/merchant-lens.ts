@@ -19,6 +19,7 @@ import {
   buildScreenStyleModel,
   fitLensLine,
   handleLine,
+  LENS_SINGLE_LINE_BUDGET,
   normalLine,
   STATIC_MOTION_STATE,
   type LensLine,
@@ -59,6 +60,7 @@ import {
   type MerchantScreenId,
 } from './merchant-model'
 import { formatGram, isValidNanoString } from './money'
+import type { MerchantSummary } from './merchant-contract'
 import type { FrontendScreen, OrderSnapshot } from './types'
 
 export interface MerchantLensInput {
@@ -218,6 +220,43 @@ function modeTag(flow: TillFlowState): string {
   return 'MODE?'
 }
 
+/**
+ * M9 (docs/72 §8): the merchant display name as a printable single-spaced lens tag that
+ * fits `budget` characters. Truncation is safe by construction: the cut is snapped to a word
+ * boundary when one fits (a single long word is hard-cut), the tag is always printable
+ * ASCII, and no ellipsis is spent — real name characters win. `null` without room or name.
+ */
+export function merchantNameTag(name: string, budget: number): string | null {
+  if (budget < 1) return null
+  const clean = toAsciiSafe(name).replace(/\s+/g, ' ').trim().toUpperCase()
+  if (clean.length === 0) return null
+  if (clean.length <= budget) return clean
+  const cut = clean.slice(0, budget)
+  const space = cut.lastIndexOf(' ')
+  if (space >= 1) return cut.slice(0, space)
+  return cut
+}
+
+/**
+ * M9 (docs/72 §8): `[TILL] <NAME> | <rest>` variants for every `[TILL] <rest>` candidate,
+ * each with the name truncated to exactly what fits. Variants are ordered by NAME length
+ * first (identity is the point of the header), then by base-candidate order; they all
+ * precede the plain candidates, so a pre-M9 snapshot renders byte-identically.
+ */
+function withMerchantName(merchant: MerchantSummary | null, candidates: readonly string[]): string[] {
+  if (merchant === null) return []
+  const variants = candidates
+    .map((candidate, index) => {
+      if (!candidate.startsWith('[TILL] ')) return null
+      const rest = candidate.slice('[TILL] '.length)
+      const tag = merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET - candidate.length - 3)
+      return tag !== null ? { line: `[TILL] ${tag} | ${rest}`, tagLength: tag.length, order: index } : null
+    })
+    .filter((entry): entry is { line: string; tagLength: number; order: number } => entry !== null)
+  variants.sort((a, b) => b.tagLength - a.tagLength || a.order - b.order)
+  return variants.map(entry => entry.line)
+}
+
 function legacyScreenFor(screen: MerchantScreenId, voiceSub: VoiceChargeSubstate | null = null): FrontendScreen {
   // M8: live voice capture uses the bridge's <= 2 Hz partial-transcript cadence.
   if (screen === 'VOICE_CHARGE' && (voiceSub === 'LISTENING' || voiceSub === 'PROCESSING')) return 'LISTENING'
@@ -345,6 +384,9 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
               `[TILL] TODAY: ${paidCount} OK`,
               '[TILL] READY',
             ]
+  // M9 (docs/72 §8): the merchant display name leads the Home header when the snapshot
+  // carries one; every variant keeps the `[TILL]` prefix and fits the 28-char budget.
+  const homeStatus = [...withMerchantName(flow.merchant, statusCandidates), ...statusCandidates]
 
   let primary: LensLine[]
   const underpaid = flow.openOrders.find(o => o.status === 'underpaid')
@@ -394,7 +436,7 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
       primary = [b.normal('primary[0]', ['READY']), b.normal('primary[1]', ['No sales yet today'])]
     }
   }
-  return { status: [b.normal('status', statusCandidates)], primary, l2Override: input.nav.notice ? [input.nav.notice] : null }
+  return { status: [b.normal('status', homeStatus)], primary, l2Override: input.nav.notice ? [input.nav.notice] : null }
 }
 
 function selectionHandleOrNote(b: LineBuilder, input: MerchantLensInput): LensLine {
@@ -930,6 +972,10 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
   }
   const watcher = flow.snapshot?.watcher.status ?? 'healthy'
   const watcherWord = watcher === 'healthy' ? 'HEALTHY' : watcher === 'catching_up' ? 'LAGGING' : 'ERROR'
+  // M9 (docs/72 §8): the merchant display name is the identity line on System Status; the
+  // pairing/watcher line moves to primary[1] (both fit the 28-char budget). Without a
+  // merchant the screen is byte-identical to M8C.
+  const merchant = flow.merchant
   return {
     status: [
       b.normal('status', [
@@ -942,8 +988,12 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
       ]),
     ],
     primary: [
-      b.normal('primary[0]', [`PAIRED | WATCHER: ${watcherWord}`]),
+      b.normal('primary[0]', [
+        merchant !== null ? merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET) : null,
+        `PAIRED | WATCHER: ${watcherWord}`,
+      ]),
       b.normal('primary[1]', [
+        merchant !== null ? `PAIRED | WATCHER: ${watcherWord}` : null,
         watcher === 'healthy' ? 'Session active' : 'Charges paused until ready',
       ]),
     ],

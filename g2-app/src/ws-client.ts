@@ -12,6 +12,7 @@
  */
 
 import { isValidNanoString } from './money'
+import { parseMerchantSummary } from './merchant-api'
 import { isSessionExpired } from './storage'
 import {
   CLARIFY_REASONS,
@@ -473,6 +474,15 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
       } else {
         delete voice.endpoint
       }
+    }
+    // M9 (docs/72 §5/§8): `merchant` is strictly validated the same way; a malformed
+    // object is dropped as a field (older servers omit it entirely) and the snapshot
+    // itself stays authoritative.
+    const merchant = parseMerchantSummary(record.merchant)
+    if (merchant !== null) {
+      record.merchant = merchant
+    } else if ('merchant' in record) {
+      delete record.merchant
     }
     return record as unknown as SnapshotMessage
   }

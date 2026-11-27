@@ -10,13 +10,14 @@
 
 import { normalizeApiBaseUrl } from './config'
 import { isPositiveNano, isValidNanoString } from './money'
+import { parseMerchantSummary } from './merchant-api'
 import type {
   DemoMessageEntry,
   DemoMessagesResponse,
   DemoTransactionRequest,
   DemoTransactionResponse,
+  PairedSession,
   PairResponse,
-  StoredSession,
 } from './types'
 
 export type FetchLike = typeof fetch
@@ -71,12 +72,14 @@ async function readSafeErrorMessage(
 
 /**
  * Exchanges a one-use six-digit pairing code for a session token via `POST /pair`.
+ * M9 (docs/72 §5): the response MAY carry a `merchant` summary (older servers omit it;
+ * a malformed one is dropped) which the companion shows once as "Paired to ...".
  */
 export async function pairWithBackend(
   apiBaseUrl: string,
   pairingCode: string,
   fetchImpl: FetchLike = globalThis.fetch,
-): Promise<StoredSession> {
+): Promise<PairedSession> {
   const origin = normalizeApiBaseUrl(apiBaseUrl)
   const trimmedCode = pairingCode.trim()
   if (!/^\d{6}$/.test(trimmedCode)) {
@@ -123,9 +126,9 @@ export async function pairWithBackend(
     throw new ApiError(safeMsg, response.status)
   }
 
-  let body: Partial<PairResponse>
+  let body: Partial<PairResponse> & { merchant?: unknown }
   try {
-    body = (await response.json()) as Partial<PairResponse>
+    body = (await response.json()) as Partial<PairResponse> & { merchant?: unknown }
   } catch {
     throw new ApiError('Invalid pairing response from backend', response.status)
   }
@@ -139,10 +142,16 @@ export async function pairWithBackend(
     throw new ApiError('Incomplete pairing session response from backend', response.status)
   }
 
-  return {
+  const session: PairedSession = {
     token: body.session_token,
     expires_at: body.expires_at,
   }
+  // M9: the optional merchant summary is parsed strictly; absent/malformed -> omitted.
+  const merchant = parseMerchantSummary(body.merchant)
+  if (merchant !== null) {
+    session.merchant = merchant
+  }
+  return session
 }
 
 /**

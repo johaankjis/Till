@@ -25,6 +25,9 @@ import { ApiError, fetchDemoMessages, pairWithBackend, submitDemoTransaction } f
 import { CLIENT_CAPTURE_STAT_NAMES } from './assistant-contract'
 import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
+import { MerchantConsole } from './merchant-console'
+import { KEY_MATERIAL_MESSAGE, type MerchantProfile } from './merchant-contract'
+import { logoutSession } from './merchant-api'
 import type { TillFlowState } from './flow-state'
 import { MerchantApp, type MerchantAppState } from './merchant-nav'
 import {
@@ -144,6 +147,35 @@ async function bootstrap(): Promise<void> {
   const btnUnpair = byId<HTMLButtonElement>('btn-unpair')
   const btnRefreshSnapshot = byId<HTMLButtonElement>('btn-refresh-snapshot')
   const pairFeedback = byId<HTMLDivElement>('pair-feedback')
+
+  // M9 merchant console elements (docs/72 §10)
+  const merchantWarning = byId<HTMLDivElement>('merchant-warning')
+  const merchantRegisterForm = byId<HTMLFormElement>('merchant-register-form')
+  const merchantNameInput = byId<HTMLInputElement>('merchant-name-input')
+  const merchantWalletInput = byId<HTMLInputElement>('merchant-wallet-input')
+  const merchantTzInput = byId<HTMLInputElement>('merchant-tz-input')
+  const btnMerchantRegister = byId<HTMLButtonElement>('btn-merchant-register')
+  const merchantRegisterFeedback = byId<HTMLDivElement>('merchant-register-feedback')
+  const merchantKeyBox = byId<HTMLDivElement>('merchant-key-box')
+  const merchantKeyText = byId<HTMLElement>('merchant-key-text')
+  const btnCopyMerchantKey = byId<HTMLButtonElement>('btn-copy-merchant-key')
+  const btnMerchantKeySaved = byId<HTMLButtonElement>('btn-merchant-key-saved')
+  const merchantUseKeyForm = byId<HTMLFormElement>('merchant-use-key-form')
+  const merchantKeyInput = byId<HTMLInputElement>('merchant-key-input')
+  const btnMerchantUseKey = byId<HTMLButtonElement>('btn-merchant-use-key')
+  const btnMerchantLock = byId<HTMLButtonElement>('btn-merchant-lock')
+  const merchantConsoleFeedback = byId<HTMLDivElement>('merchant-console-feedback')
+  const merchantProfileBox = byId<HTMLDivElement>('merchant-profile-box')
+  const merchantProfileText = byId<HTMLDivElement>('merchant-profile-text')
+  const merchantOnboardingLink = byId<HTMLAnchorElement>('merchant-onboarding-link')
+  const merchantEditForm = byId<HTMLFormElement>('merchant-edit-form')
+  const merchantEditNameInput = byId<HTMLInputElement>('merchant-edit-name-input')
+  const merchantEditTzInput = byId<HTMLInputElement>('merchant-edit-tz-input')
+  const merchantCodeBox = byId<HTMLDivElement>('merchant-code-box')
+  const merchantCodeText = byId<HTMLDivElement>('merchant-code-text')
+  const btnMerchantIssueCode = byId<HTMLButtonElement>('btn-merchant-issue-code')
+  const btnMerchantPairHere = byId<HTMLButtonElement>('btn-merchant-pair-here')
+  const btnSwitchMerchant = byId<HTMLButtonElement>('btn-switch-merchant')
 
   const stateSummary = byId<HTMLDivElement>('state-summary')
   const nativeVoiceStatus = byId<HTMLDivElement>('native-voice-status')
@@ -551,6 +583,9 @@ async function bootstrap(): Promise<void> {
     const todayText = state.snapshot
       ? `${state.snapshot.business_date} (${state.snapshot.timezone}): ${state.snapshot.today.count} sales, ${formatGram(state.snapshot.today.total_nano, { includeAsset: true })}`
       : 'no snapshot yet'
+    const merchantLine = state.merchant
+      ? `Paired to ${state.merchant.display_name} · ${state.merchant.wallet_short} · ${state.merchant.timezone}`
+      : 'Merchant: none reported by this backend (pre-M9 server or unpaired)'
 
     stateSummary.textContent = [
       `Screen: ${appState.merchantScreen} (focus: ${lensView.focusedRowId ?? 'none'})${state.stale ? ' (STALE)' : ''}`,
@@ -559,6 +594,7 @@ async function bootstrap(): Promise<void> {
       `Connection: ${state.connection}${state.connectionMessage ? ` — ${state.connectionMessage}` : ''}`,
       `Watcher: ${watcherText}`,
       `Today: ${todayText}`,
+      merchantLine,
       `Backend capabilities (M7C): ${capabilityText(appState)}`,
       ...companionRosterLines(appState),
       ...companionAuditLines(appState),
@@ -915,6 +951,27 @@ async function bootstrap(): Promise<void> {
   }
 
   // Pairing UI wiring (supported in both companion WebView and ?preview=1 preview).
+  //
+  // M9 (docs/72 §8): every successful pair starts a brand-new session, so the full session
+  // reset runs first — nothing built on a previous merchant can survive into the new one —
+  // and the /pair response's optional `merchant` summary becomes the defensive baseline.
+  async function pairWithCode(code: string): Promise<void> {
+    const session = await pairWithBackend(config.apiBaseUrl, code)
+    app.resetSessionToUnpaired()
+    flow.notePairedMerchant(session.merchant ?? null)
+    saveSession(config.apiBaseUrl, session)
+    activeSession = session
+    const pairedTo = session.merchant
+      ? `Paired to ${session.merchant.display_name} · ${session.merchant.wallet_short} · ${session.merchant.timezone}. `
+      : ''
+    setPairFeedback(
+      'ok',
+      `${pairedTo}Paired successfully (origin-scoped session saved, expires ${session.expires_at}). Opening WebSocket...`,
+    )
+    renderSessionMeta(flow.getState())
+    wsClient.connect(session)
+  }
+
   pairForm.addEventListener('submit', async ev => {
     ev.preventDefault()
     const code = pairCodeInput.value.trim()
@@ -923,15 +980,7 @@ async function bootstrap(): Promise<void> {
     btnPair.disabled = true
     setPairFeedback('warn', 'Exchanging 6-digit pairing code with backend...')
     try {
-      const session = await pairWithBackend(config.apiBaseUrl, code)
-      saveSession(config.apiBaseUrl, session)
-      activeSession = session
-      setPairFeedback(
-        'ok',
-        `Paired successfully (origin-scoped session saved, expires ${session.expires_at}). Opening WebSocket...`,
-      )
-      renderSessionMeta(flow.getState())
-      wsClient.connect(session)
+      await pairWithCode(code)
     } catch (err) {
       setPairFeedback('err', err instanceof Error ? err.message : 'Pairing failed')
     } finally {
@@ -951,9 +1000,243 @@ async function bootstrap(): Promise<void> {
     wsClient.disconnect()
     clearSession(config.apiBaseUrl)
     activeSession = null
-    app.setUnpaired('Unpaired locally')
+    // M9: the same full reset as switching merchants — nav/history/Ask Till state must not
+    // survive a local unpair into whatever the seller pairs next (docs/72 §8).
+    app.resetSessionToUnpaired('Unpaired locally')
     setPairFeedback('neutral', 'Local session cleared for this API origin.')
     renderSessionMeta(flow.getState())
+  })
+
+  // -------------------------------------------------------------------------
+  // M9 merchant console wiring (docs/72 §10). The merchant key is held by the
+  // MerchantConsole IN MEMORY ONLY; every key input is cleared on submit exactly
+  // like the pairing code above, and the one-time registration key is removed
+  // from the DOM on "I have saved it".
+  // -------------------------------------------------------------------------
+  merchantWarning.textContent = KEY_MATERIAL_MESSAGE
+  try {
+    const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (typeof localTz === 'string' && localTz.length > 0) {
+      merchantTzInput.value = localTz
+    }
+  } catch {
+    // Leave the timezone field empty; the seller can type one.
+  }
+
+  function setRegisterFeedback(tone: 'neutral' | 'ok' | 'warn' | 'err', message: string): void {
+    merchantRegisterFeedback.className = tone === 'neutral' ? 'feedback' : `feedback ${tone}`
+    merchantRegisterFeedback.textContent = message
+  }
+
+  function setConsoleFeedback(tone: 'neutral' | 'ok' | 'warn' | 'err', message: string): void {
+    merchantConsoleFeedback.className = tone === 'neutral' ? 'feedback' : `feedback ${tone}`
+    merchantConsoleFeedback.textContent = message
+  }
+
+  function renderMerchantProfile(profile: MerchantProfile): void {
+    merchantProfileText.textContent = [
+      `Merchant #${profile.id}: ${profile.display_name}`,
+      `Wallet: ${profile.wallet_short} (${profile.wallet_address})`,
+      `Timezone: ${profile.timezone} | Status: ${profile.status}`,
+      `Onboarding payload: ${profile.onboarding_payload}`,
+      profile.onboarding_link !== null
+        ? `Onboarding link: ${profile.onboarding_link}`
+        : 'Onboarding link: no bot username configured (payload only)',
+      `Created: ${profile.created_at}`,
+    ].join('\n')
+    if (profile.onboarding_link !== null) {
+      merchantOnboardingLink.href = profile.onboarding_link
+      setVisible(merchantOnboardingLink, true)
+    } else {
+      merchantOnboardingLink.removeAttribute('href')
+      setVisible(merchantOnboardingLink, false)
+    }
+    setVisible(merchantProfileBox, true)
+    setVisible(merchantEditForm, true)
+    setVisible(merchantCodeBox, true)
+    setVisible(btnMerchantLock, true)
+  }
+
+  function renderMerchantConsole(): void {
+    const consoleState = merchantConsole.getState()
+    if (!consoleState.hasKey) {
+      merchantProfileText.textContent = ''
+      merchantCodeText.textContent = ''
+      merchantOnboardingLink.removeAttribute('href')
+      setVisible(merchantProfileBox, false)
+      setVisible(merchantEditForm, false)
+      setVisible(merchantCodeBox, false)
+      setVisible(merchantOnboardingLink, false)
+      setVisible(btnMerchantLock, false)
+      btnMerchantPairHere.disabled = true
+    } else if (consoleState.profile !== null) {
+      renderMerchantProfile(consoleState.profile)
+    }
+    if (consoleState.lastIssuedCode !== null) {
+      merchantCodeText.textContent = `Glasses pairing code: ${consoleState.lastIssuedCode.pairingCode} (expires ${consoleState.lastIssuedCode.expiresAt})`
+      btnMerchantPairHere.disabled = false
+    } else {
+      merchantCodeText.textContent = ''
+      btnMerchantPairHere.disabled = true
+    }
+  }
+
+  const merchantConsole = new MerchantConsole({
+    apiBaseUrl: config.apiBaseUrl,
+    onChange: () => renderMerchantConsole(),
+  })
+
+  merchantRegisterForm.addEventListener('submit', async ev => {
+    ev.preventDefault()
+    const name = merchantNameInput.value
+    const wallet = merchantWalletInput.value
+    const timezone = merchantTzInput.value
+    // Cleared immediately: a refused seed phrase never lingers in the DOM, and a registered
+    // wallet is no longer needed on screen (docs/72 §4/§10 key-material hygiene).
+    merchantNameInput.value = ''
+    merchantWalletInput.value = ''
+    btnMerchantRegister.disabled = true
+    setRegisterFeedback('warn', 'Registering merchant with the backend...')
+    const result = await merchantConsole.register({ display_name: name, wallet_address: wallet, timezone })
+    btnMerchantRegister.disabled = false
+    if (!result.ok) {
+      setRegisterFeedback('err', result.message)
+      return
+    }
+    setRegisterFeedback(
+      'ok',
+      `Merchant "${result.value.profile.display_name}" registered. The merchant key below is shown ONCE.`,
+    )
+    merchantKeyText.textContent = result.value.merchantKey
+    setVisible(merchantKeyBox, true)
+    renderMerchantConsole()
+  })
+
+  btnCopyMerchantKey.addEventListener('click', () => {
+    const key = merchantKeyText.textContent ?? ''
+    if (key.length === 0) return
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(key)
+        .then(() => setRegisterFeedback('ok', 'Merchant key copied to the clipboard.'))
+        .catch(() => setRegisterFeedback('warn', 'Clipboard unavailable; select and copy the key manually.'))
+    } else {
+      setRegisterFeedback('warn', 'Clipboard unavailable; select and copy the key manually.')
+    }
+  })
+
+  btnMerchantKeySaved.addEventListener('click', () => {
+    // The one-time key is gone from the DOM and from memory; there is no way back (docs/72 §2).
+    merchantKeyText.textContent = ''
+    setVisible(merchantKeyBox, false)
+    setRegisterFeedback(
+      'neutral',
+      'Key dismissed — it is now gone from this page. Paste it under "Use merchant key" to issue pairing codes.',
+    )
+  })
+
+  merchantUseKeyForm.addEventListener('submit', async ev => {
+    ev.preventDefault()
+    const key = merchantKeyInput.value
+    // Cleared immediately so the key never lingers in the DOM (same pattern as the pairing code).
+    merchantKeyInput.value = ''
+    btnMerchantUseKey.disabled = true
+    setConsoleFeedback('warn', 'Unlocking the merchant console (GET /merchant/me)...')
+    const result = await merchantConsole.useMerchantKey(key)
+    btnMerchantUseKey.disabled = false
+    if (!result.ok) {
+      setConsoleFeedback('err', result.message)
+      renderMerchantConsole()
+      return
+    }
+    setConsoleFeedback('ok', `Merchant console unlocked for "${result.value.display_name}".`)
+    renderMerchantConsole()
+  })
+
+  btnMerchantLock.addEventListener('click', () => {
+    merchantConsole.clearKey()
+    setConsoleFeedback('neutral', 'Merchant key forgotten (removed from memory).')
+    renderMerchantConsole()
+  })
+
+  merchantEditForm.addEventListener('submit', async ev => {
+    ev.preventDefault()
+    const name = merchantEditNameInput.value
+    const tz = merchantEditTzInput.value
+    merchantEditNameInput.value = ''
+    merchantEditTzInput.value = ''
+    if (name.length === 0 && tz.length === 0) {
+      setConsoleFeedback('warn', 'Enter a new display name or timezone to save.')
+      return
+    }
+    setConsoleFeedback('warn', 'Saving profile (POST /merchant/profile)...')
+    const result = await merchantConsole.saveProfile({
+      ...(name.length > 0 ? { display_name: name } : {}),
+      ...(tz.length > 0 ? { timezone: tz } : {}),
+    })
+    if (!result.ok) {
+      setConsoleFeedback('err', result.message)
+      return
+    }
+    setConsoleFeedback('ok', `Profile saved: "${result.value.display_name}" (${result.value.timezone}).`)
+    renderMerchantConsole()
+  })
+
+  btnMerchantIssueCode.addEventListener('click', () => {
+    void (async () => {
+      btnMerchantIssueCode.disabled = true
+      setConsoleFeedback('warn', 'Issuing a glasses pairing code (POST /merchant/pairing-code)...')
+      const result = await merchantConsole.issuePairingCode()
+      btnMerchantIssueCode.disabled = false
+      if (!result.ok) {
+        setConsoleFeedback('err', result.message)
+        return
+      }
+      setConsoleFeedback(
+        'ok',
+        `Pairing code issued (expires ${result.value.expiresAt}). Enter it on the other device, or pair this companion now.`,
+      )
+    })()
+  })
+
+  btnMerchantPairHere.addEventListener('click', () => {
+    void (async () => {
+      btnMerchantPairHere.disabled = true
+      setConsoleFeedback('warn', 'Pairing this companion with the issued code (POST /pair)...')
+      const result = await merchantConsole.pairThisCompanion(code => pairWithCode(code))
+      if (!result.ok) {
+        setConsoleFeedback('err', result.message)
+      } else {
+        setConsoleFeedback('ok', 'This companion is now paired to the merchant.')
+      }
+      renderMerchantConsole()
+    })()
+  })
+
+  btnSwitchMerchant.addEventListener('click', () => {
+    void (async () => {
+      btnSwitchMerchant.disabled = true
+      const session = activeSession
+      try {
+        if (session !== null) {
+          await logoutSession(config.apiBaseUrl, session.token)
+        }
+      } catch {
+        // Fail-safe: the reset continues even if the logout call could not be delivered.
+      }
+      wsClient.disconnect()
+      clearSession(config.apiBaseUrl)
+      activeSession = null
+      merchantConsole.clearKey()
+      app.resetSessionToUnpaired('Merchant switched; session state cleared')
+      btnSwitchMerchant.disabled = false
+      setPairFeedback(
+        'neutral',
+        'Merchant switched: session logged out, token deleted, socket closed, all state cleared.',
+      )
+      setConsoleFeedback('neutral', 'Merchant console locked (key cleared).')
+      renderSessionMeta(flow.getState())
+    })()
   })
 
   btnRefreshSnapshot.addEventListener('click', () => {
