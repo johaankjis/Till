@@ -1,6 +1,13 @@
-"""Per-WebSocket bounded push-to-talk routing (M8): voice yields a form proposal, never a draft or order."""
+"""Per-WebSocket bounded push-to-talk routing (M8): voice yields a form proposal, never a draft or order.
+
+M8B (docs/61): a run ends with exactly one of ``voice_proposal``, ``voice_navigate`` or ``error``
+(stage ``voice``); a result is followed by ``voice_metrics``. The silence window is configurable
+(``endpoint_ms``, 400-1500, default 1500 as in M8; the Mac kit passes 700). Stale results (after a
+discard, a new start or close) are never sent.
+"""
 import asyncio
 import contextlib
+import math
 import secrets
 import struct
 import time
@@ -8,9 +15,20 @@ import time
 from .voice_contracts import (AudioFormat, VoiceError, MAX_AUDIO_BYTES,
                               MAX_AUDIO_FRAME_BYTES, MAX_TRANSCRIPT_CHARS, MAX_VOICE_SECONDS)
 
+DEFAULT_ENDPOINT_MS = 1500  # M8's fixed silence window
+MIN_ENDPOINT_MS, MAX_ENDPOINT_MS = 400, 1500
+PCM_BYTES_PER_MS = 32  # 16 kHz s16le mono
+
+
+def validate_endpoint_ms(value):
+    if type(value) is not int or not MIN_ENDPOINT_MS <= value <= MAX_ENDPOINT_MS:
+        raise ValueError('Voice endpoint must be an integer from 400 to 1500 ms')
+    return value
+
 
 class VoiceConnection:
-    def __init__(self, engine, seller, send, *, parser=None, stt_factory=None, verified_live_voice=False):
+    def __init__(self, engine, seller, send, *, parser=None, stt_factory=None, verified_live_voice=False,
+                 endpoint_ms=DEFAULT_ENDPOINT_MS, stop_on_speech_final=False):
         from .charge_parser import OfflineChargeParser
         from .stt import OfflineSTTAdapter
         from .voice import VoiceSession
@@ -20,6 +38,11 @@ class VoiceConnection:
         if verified_live_voice and (parser is None or stt_factory is None or getattr(parser, 'simulation', True) is not False):
             raise ValueError('Live voice needs explicit STT and non-simulated parser configuration')
         self.verified_live_voice = verified_live_voice
+        self.endpoint_ms = validate_endpoint_ms(endpoint_ms)
+        if type(stop_on_speech_final) is not bool:
+            raise ValueError('speech_final stop must be explicit')
+        # Stack D only: also stop on the provider's endpoint (``speech_final``) after speech.
+        self.stop_on_speech_final = stop_on_speech_final
         self.simulation = True
         self.parser = parser
         self._offline_parser = parser if getattr(parser, 'simulation', False) is True else OfflineChargeParser()
@@ -37,6 +60,7 @@ class VoiceConnection:
         self.silence_bytes = 0
         self.heard_speech = False
         self.started = None
+        self.last_speech_ms = None
         self.metrics = {}
         self.closed = False
 
@@ -101,6 +125,7 @@ class VoiceConnection:
         self.metrics = {}
         self.byte_count = self.silence_bytes = 0
         self.heard_speech = False
+        self.last_speech_ms = None
 
         async def on_event(event):
             if generation != self.generation or self.closed:
@@ -112,6 +137,11 @@ class VoiceConnection:
             if event.final:
                 self.metrics['final_transcript_ms'] = elapsed
             await self.send(self.voice.accept(event))
+            if (self.stop_on_speech_final and not simulation and event.final and event.speech_final
+                    and event.text.strip() and self.heard_speech and self.recording
+                    and generation == self.generation):
+                self.metrics['speech_final_stop'] = 1
+                await self.stop()
 
         adapter = self._offline_stt(text) if simulation else self._live_adapter()
         self.session = await asyncio.wait_for(adapter.start(fmt, on_event), 5)
@@ -127,11 +157,19 @@ class VoiceConnection:
 
     def _live_adapter(self):
         # A factory that opts in (``wants_keyterms``) receives bounded recognition hints derived
-        # from this seller's roster; plain factories keep the M3 ``factory(None)`` contract.
-        if getattr(self.stt_factory, 'wants_keyterms', False) is True:
-            from .stt import roster_keyterms
-            return self.stt_factory(None, keyterms=roster_keyterms([c['username'] for c in self.customers()]))
-        return self.stt_factory(None)
+        # from this seller's roster; one that opts in with ``wants_roster`` (stack C) receives the
+        # roster usernames for its prompt. Plain factories keep the M3 ``factory(None)`` contract.
+        kwargs = {}
+        wants_keyterms = getattr(self.stt_factory, 'wants_keyterms', False) is True
+        wants_roster = getattr(self.stt_factory, 'wants_roster', False) is True
+        if wants_keyterms or wants_roster:
+            names = [c['username'] for c in self.customers()]
+            if wants_keyterms:
+                from .stt import roster_keyterms
+                kwargs['keyterms'] = roster_keyterms(names)
+            if wants_roster:
+                kwargs['roster'] = tuple(names)
+        return self.stt_factory(None, **kwargs) if kwargs else self.stt_factory(None)
 
     async def feed(self, pcm):
         if not self.recording or self.session is None:
@@ -148,9 +186,10 @@ class VoiceConnection:
         if speech:
             self.heard_speech = True
             self.silence_bytes = 0
+            self.last_speech_ms = (time.perf_counter() - self.started) * 1000
         elif self.heard_speech:
             self.silence_bytes += len(pcm)
-        if self.silence_bytes >= 48000:
+        if self.silence_bytes >= self.endpoint_ms * PCM_BYTES_PER_MS and self.recording:
             await self.stop()
 
     async def stop(self):
@@ -165,21 +204,42 @@ class VoiceConnection:
         generation = self.generation
         session = self.session
         vid = self.voice_id
-        self.metrics['capture_ms'] = (time.perf_counter() - self.started) * 1000
+        stop_ms = (time.perf_counter() - self.started) * 1000
+        self.metrics['capture_ms'] = stop_ms
+        # No frame above the speech threshold (e.g. typed simulation): the stop stands in for it.
+        last_speech_ms = self.last_speech_ms if self.last_speech_ms is not None else stop_ms
         await self.send({'type': 'processing', 'voice_id': vid})
 
         async def finish():
             try:
+                stt_start = time.perf_counter()
                 await asyncio.wait_for(session.finish(), 8)
+                stt_ms = (time.perf_counter() - stt_start) * 1000
+                # Stack C: the audio session carries the model's (untrusted) intent fields.
+                preparsed = getattr(session, 'intent_output', None)
+                stt_cost = getattr(session, 'charged_nano', 0)
+                stt_cost = stt_cost if type(stt_cost) is int and stt_cost >= 0 else 0
                 parse_start = time.perf_counter()
-                frame = await asyncio.wait_for(self.voice.finish(), 8)
+                if preparsed is not None:
+                    frame = await asyncio.wait_for(self.voice.finish(preparsed), 8)
+                else:
+                    frame = await asyncio.wait_for(self.voice.finish(), 8)
                 if generation != self.generation or self.closed:
                     return
                 self.metrics['parse_ms'] = (time.perf_counter() - parse_start) * 1000
-                self.metrics['proposal_ms'] = (time.perf_counter() - self.started) * 1000
                 for key, value in getattr(session, 'metrics', {}).items():
                     if isinstance(key, str) and type(value) in (int, float) and value >= 0:
                         self.metrics['stt_' + key] = value
+                details = self.voice.metrics
+                result_ms = (time.perf_counter() - self.started) * 1000
+                self.metrics['proposal_ms'] = result_ms
+                parser_cost = details.get('cost_nano', 0)
+                parser_cost = parser_cost if type(parser_cost) is int and parser_cost >= 0 else 0
+                self.metrics.update({
+                    'last_speech_ms': last_speech_ms, 'stop_ms': stop_ms, 'stt_ms': stt_ms,
+                    'intent_ms': details.get('intent_ms', 0), 'result_ms': result_ms,
+                    'eos_to_result_ms': max(0.0, result_ms - last_speech_ms), 'path': details.get('path', 0),
+                    'cost_usd_micro': math.ceil((stt_cost + parser_cost) / 1000)})
                 await self.send(frame)
                 await self.send({'type': 'voice_metrics', 'voice_id': vid, 'simulation': self.voice.simulation, 'metrics': dict(self.metrics)})
             except asyncio.CancelledError:

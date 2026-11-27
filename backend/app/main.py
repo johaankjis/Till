@@ -37,7 +37,12 @@ DEFAULT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 #: sends no ``capabilities`` and the client keeps the M7B parameterless behaviour.
 #: M8 (docs/57): ``voice_proposal`` -- a voice result only pre-fills the New Charge form and
 #: ``confirm`` accepts nothing but the draft stored by ``prepare_charge`` on this connection.
-CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal")
+#: M8B (docs/61 C-1, C-2): ``voice_navigate`` -- a voice run may instead end with a read-only
+#: navigation frame naming one of six screens; the snapshot ``voice`` object adds ``stack`` and
+#: ``endpoint_ms``.
+CAPABILITIES = ("prepare_params", "customers", "list_orders", "get_order", "voice_proposal", "voice_navigate")
+#: Snapshot ``voice.stack`` values. ``offline`` whenever live voice is not configured.
+VOICE_STACKS = ("direct", "or-nova3", "or-parakeet", "or-gemini-audio")
 DEFAULT_AMOUNT_NANO = "500000000"
 SIMULATION_CUSTOMER = {"customer_id": 1001, "username": "alex"}
 _AMOUNT_RE = re.compile(r"[1-9][0-9]{0,18}")
@@ -130,6 +135,8 @@ class Runtime:
         self.policy = PollPolicy(config.poll_interval)
         self.next_delay = self.policy.base
         self.verified_live_voice = False
+        self.voice_stack = "offline"
+        self.voice_endpoint_ms = 1500
         self._last_poll_ok = None  # None until the first poll completes
         self._last_poll_status = None  # watcher summary status of the last completed poll
         self._last_success_at = None
@@ -223,7 +230,8 @@ class Runtime:
         data["watcher"] = {"status": self.watcher_status, "last_checked_at": self.watcher.last_checked_at}
         data["simulation"] = self.config.simulation
         data["mode"] = self.config.mode
-        data["voice"] = {"live_configured": self.verified_live_voice}
+        data["voice"] = {"live_configured": self.verified_live_voice, "stack": self.voice_stack,
+                         "endpoint_ms": self.voice_endpoint_ms}
         # M7C (b): roster without chat ids; capability marker for mixed-version clients.
         data["customers"] = self.engine.customer_roster(seller)
         data["capabilities"] = list(CAPABILITIES)
@@ -390,10 +398,18 @@ class Runtime:
 def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_origins=None,
                poll_interval=None, clock=None, voice_parser=None, voice_stt_factory=None,
                verified_live_voice=False, config=None, chain_client=None, telegram_transport=None,
-               webhook_secret=None, live_services_authorized=False):
+               webhook_secret=None, live_services_authorized=False, voice_stack=None, voice_endpoint_ms=None,
+               voice_stop_on_speech_final=False):
     if type(verified_live_voice) is not bool or (verified_live_voice and
             (voice_parser is None or voice_stt_factory is None or getattr(voice_parser, "simulation", True) is not False)):
         raise ValueError("Live voice requires explicit verified capture, STT and parser configuration")
+    from .voice_connection import DEFAULT_ENDPOINT_MS, validate_endpoint_ms
+    if voice_stack is not None and (voice_stack not in VOICE_STACKS or not verified_live_voice):
+        raise ValueError("A voice stack is named only for verified live voice")
+    voice_stack = ("direct" if voice_stack is None else voice_stack) if verified_live_voice else "offline"
+    voice_endpoint_ms = validate_endpoint_ms(DEFAULT_ENDPOINT_MS if voice_endpoint_ms is None else voice_endpoint_ms)
+    if type(voice_stop_on_speech_final) is not bool or (voice_stop_on_speech_final and voice_stack != "direct"):
+        raise ValueError("speech_final stop applies to the direct live stack only")
     if config is not None:
         if not isinstance(config, AppConfig) or any(x is not None for x in
                 (database_path, mode, public_base_url, allowed_origins, poll_interval)):
@@ -432,6 +448,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
     async def lifespan(app):
         rt = Runtime(config, clock, chain_client=chain_client, telegram_transport=telegram_transport)
         rt.verified_live_voice = verified_live_voice
+        rt.voice_stack = voice_stack
+        rt.voice_endpoint_ms = voice_endpoint_ms
         app.state.runtime = rt
         try:
             # Initial catch-up completes (or fails closed) before serving.
@@ -601,7 +619,8 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                 await channel.send(frame)
 
             voice = VoiceConnection(rt.engine, seller, voice_send, parser=voice_parser,
-                                    stt_factory=voice_stt_factory, verified_live_voice=verified_live_voice)
+                                    stt_factory=voice_stt_factory, verified_live_voice=verified_live_voice,
+                                    endpoint_ms=voice_endpoint_ms, stop_on_speech_final=voice_stop_on_speech_final)
             rt.clients[socket] = channel
             await channel.send(lambda: rt.snapshot(seller))
             while True:
