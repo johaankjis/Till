@@ -75,8 +75,8 @@ margin  16:    8    8    8    8    7    8    8    8    8    6    6
 - Batch STT (A/B, and C's audio upload) **uploads when the endpointer heard any speech, or after a manual stop with at
   least 300 ms of audio**; `_BufferedSession` no longer looks at sample peaks (`upload_audio` is set by the connection;
   left unset, as in the bench, any audio is uploaded).
-- Frames that arrive after the server stopped a run are counted (`late_frames` in `voice_metrics` and the debug JSON)
-  and ignored (E-7). Audio with no run at all is still refused.
+- Frames that arrive after a run stopped, failed or was discarded are counted (`late_frames` in `voice_metrics` and the
+  debug JSON) and ignored (E-7, C-4). Audio before any listen is still refused.
 - `capture_stats` after **every** run that produced a result or an error, for all stacks (offline simulation, direct
   streaming, A/B, C): `result → capture_stats → voice_metrics`, or `error → capture_stats`. All `CAPTURE_STAT_NAMES`,
   numbers only. Speech and stop times are audio-time ms; `first_speech_ms`/`last_speech_ms` are −1 when there was none;
@@ -152,8 +152,10 @@ margin  16:    8    8    8    8    7    8    8    8    8    6    6
   `types.ts` untouched).
 - **C-3** Deepgram `speech_final` no longer stops capture ("endpointer is the only automatic stop"). `--dg-speech-final`
   is still accepted (it only sets Deepgram's endpointing); the M8B test became `test_speech_final_no_longer_stops_capture`.
-- **C-4** (new finding E-7) Late frames of a stopped run are ignored and counted as `late_frames` (in `voice_metrics` and
-  the debug JSON). **Suggest the manager add `late_frames` to `CAPTURE_STAT_NAMES`.**
+- **C-4** (new finding E-7) Once a listen has started on a connection, audio that arrives while no run is recording
+  (in flight after a stop, a result, an error such as `no_speech`, or a discard) is ignored and counted as `late_frames`
+  (in `voice_metrics` and the debug JSON) instead of producing an `Audio interrupted` error; audio before any listen is
+  still refused. **Suggest the manager add `late_frames` to `CAPTURE_STAT_NAMES`.**
 - **C-5** The 960 000-byte cap stops capture (`stop_reason` 4) instead of raising an error.
 - **C-6** Two additions to §3.5's floor rule: the first estimate is capped at −40 dBFS (speech from the first sample
   after a pre-ACK flush must not become the floor), and the 2 s re-estimation (louder steady noise than the first
@@ -219,11 +221,11 @@ mismatches (D has no navigation model) — unchanged. D's only new mismatch is `
 
 | Suite | Before (`75bdb74`) | After |
 |---|---|---|
-| Backend `pytest -q` | 1552 passed | **1679 passed** (87 subtests), 0 failed |
+| Backend `pytest -q` | 1552 passed | **1680 passed** (87 subtests), 0 failed |
 | Frontend `vitest run` (unit) | 321 passed, 3 skipped | **352 passed**, 3 skipped; `tsc --noEmit` clean |
 | Frontend integration (`TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1`, real backend) | — | **3 passed** |
 
-New backend files: `test_m8c_capture_evidence.py` (26: profiles, E-1..E-7, stop rules, windows, upload rule,
+New backend files: `test_m8c_capture_evidence.py` (27: profiles, E-1..E-7, stop rules, windows, upload rule,
 `capture_stats` for every stack, ACK endpoint, debug files, endpointer facts), `test_m8c_assistant.py` (46: answers equal
 the fixture ledger, budgets, business day, **no writes** by row digest, writing views monkeypatched to raise, `mode=ro`
 connection refuses writes, seller scope, resolution/clarification incl. a 300-case unknown-name property, follow-ups,

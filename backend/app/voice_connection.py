@@ -119,6 +119,7 @@ class VoiceConnection:
         self.capture = None
         self.stop_reason = None
         self.transcript_chars = 0
+        self.had_run = False  # a listen has started on this connection (late frames are then ignored)
         self.metrics = {}
         self.closed = False
 
@@ -199,6 +200,7 @@ class VoiceConnection:
             else:
                 self.assistant.reset()  # a non-assistant listen ends the conversation (docs/67 §3.3)
         self.voice_id = secrets.token_urlsafe(12)
+        self.had_run = True
         self.voice = self._voice_type(self._offline_parser if simulation else self.parser, self.customers)
         self.voice.start(self.voice_id)
         generation = self.generation
@@ -262,8 +264,9 @@ class VoiceConnection:
         return self.stt_factory(None, **kwargs) if kwargs else self.stt_factory(None)
 
     def _late_frame(self):
-        """A frame after the server stopped this run (it was in flight): counted, never an error."""
-        return self.voice_id is not None and (self.task is not None or self.voice.state in ('processing', 'proposed'))
+        """A frame after a run ended (stopped, answered, failed or discarded) that was still in flight:
+        counted and ignored, never an error frame. Audio before any listen is still refused."""
+        return self.had_run
 
     async def feed(self, pcm):
         if not self.recording or self.session is None:

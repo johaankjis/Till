@@ -291,3 +291,27 @@ def test_steady_noise_louder_than_the_first_estimate_is_reestimated():
         if reason:
             break
     assert ep.reestimates == 1 and reason == 'no_speech' and not ep.heard_speech
+
+
+def test_late_frames_after_an_error_or_discard_send_nothing(tmp_path):
+    """After a no-speech error (the run is gone) or a discard, in-flight frames are ignored quietly."""
+    async def go():
+        engine = engine_for(tmp_path)
+        sent = []
+
+        async def send(frame):
+            sent.append(frame)
+        voice = VoiceConnection(engine, 1, send)
+        try:
+            await voice.start({'simulation': True, 'simulation_text': 'home', 'audio_format': FORMAT})
+            await voice.discard()
+            before = len(sent)
+            for _ in range(3):
+                await voice.feed(b'\0' * 3200)
+            assert len(sent) == before and voice.metrics['late_frames'] == 3
+        finally:
+            await voice.close()
+            engine.close()
+    asyncio.run(go())
+    result = run(tmp_path / 'b', 'noise_only', frames_after_stop=4)
+    assert [f['type'] for f in result.frames].count('error') == 1  # only "No speech recognized"
