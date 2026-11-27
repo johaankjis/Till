@@ -14,8 +14,8 @@
  *   on `CONFIRM_CHARGE`, `CANCEL_CONFIRM`, `CONFIRM_BLOCKED`, `PAID_CELEBRATION` or guard screens;
  * - BUILD 4: single-field `voice_proposal` corrections started from `NEW_CHARGE_HUB` with a prior
  *   selection ("Change it to five grams", "Actually, charge Maria") merge onto the hub selection;
- * - BUILD 8: `?preview=1` browser mock transport emits `voice_navigate` for the 6 exact table
- *   phrases without a backend.
+ * - (BUILD 8's client-side preview navigation was removed in 363add9; navigation in `?preview=1`
+ *   comes from the real backend, covered by tests/voice.backend.integration.test.ts.)
  */
 import { describe, expect, it } from 'vitest'
 import { renderCompanionMirror } from '../src/companion-mirror'
@@ -71,7 +71,7 @@ export function m8bSnapshot(overrides: Partial<SnapshotMessage> = {}): SnapshotM
       'voice_proposal',
       'voice_navigate',
     ],
-    voice: { live_configured: true, stack: 'hybrid', endpoint_ms: 500 },
+    voice: { live_configured: true, stack: 'or-nova3', endpoint_ms: 500 },
     ...overrides,
   })
 }
@@ -211,13 +211,13 @@ describe('M8B C-1 & C-2: voice_navigate frame parsing and optional capability/sn
     const withM8B = parseServerMessage(
       JSON.stringify(
         m8bSnapshot({
-          voice: { live_configured: true, stack: 'openrouter', endpoint_ms: 500 },
+          voice: { live_configured: true, stack: 'or-gemini-audio', endpoint_ms: 500 },
         }),
       ),
     )
     expect(withM8B).toMatchObject({
       type: 'snapshot',
-      voice: { live_configured: true, stack: 'openrouter', endpoint_ms: 500 },
+      voice: { live_configured: true, stack: 'or-gemini-audio', endpoint_ms: 500 },
       capabilities: expect.arrayContaining(['voice_proposal', 'voice_navigate']),
     })
 

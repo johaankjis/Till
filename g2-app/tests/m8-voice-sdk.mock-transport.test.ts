@@ -176,7 +176,7 @@ describe('M8 voice mic gate over the real SDK (offline mock transport)', () => {
   it('M8B: voice_navigate over the real SDK updates native text containers, preserves hub selection, and emits zero order-mutating messages', async () => {
     const m8bSnap = voiceSnapshot({
       capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
-      voice: { live_configured: true, stack: 'hybrid', endpoint_ms: 500 },
+      voice: { live_configured: true, stack: 'or-nova3', endpoint_ms: 500 },
     })
     const { app, controller, sent } = await setup(m8bSnap, true)
     transport.emitTap() // [Start Listening]

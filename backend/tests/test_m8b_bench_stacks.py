@@ -247,6 +247,7 @@ def test_failed_paid_intent_cost_is_counted(tmp_path, monkeypatch):
         return status, raw
     monkeypatch.setattr(vbs.MockOpenRouter, "__call__", failing_chat)
     code, text, data = run_offline(tmp_path, "--stacks", "A", "--limit", "1")
+    assert code == 0 and "A or-nova3" in text
     m = data["stacks"]["A or-nova3"]["metrics"]
     stt_only = 43_000  # 0.6 s of nova-3 at the mocked usage.cost
     assert m["errors"] == 1 and m["cost_nano_usd"] > stt_only + 30_000  # plus the paid, failed intent call

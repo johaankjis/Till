@@ -38,7 +38,7 @@ MSG_NAV_REFUSED = "Say only a screen name to navigate"
 # --------------------------------------------------------------------------- phrase tables
 
 #: Bump whenever any table below changes; recorded in docs/62 and the bench report.
-NAV_TABLE_VERSION = "nav-v1-2026-11-27"
+NAV_TABLE_VERSION = "nav-v2-2026-11-27"
 
 #: Leading politeness and filler (C-3), longest first. ``okay`` is the normalized spelling of ok.
 NAV_FILLERS = ("hey till", "can you", "could you", "please", "okay", "ok", "now")
@@ -81,7 +81,9 @@ NUMBER_WORDS = frozenset("""
 zero oh nought naught one two three four five six seven eight nine ten eleven twelve thirteen fourteen
 fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred
 thousand million billion half halves quarter quarters third thirds tenth tenths hundredth hundredths point
-dozen first second fourth fifth
+dozen first second fourth fifth sixth seventh eighth ninth eleventh twelfth thirteenth fourteenth
+fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth fortieth fiftieth sixtieth
+seventieth eightieth ninetieth hundredth thousandth fifths sixths sevenths eighths ninths twelfths
 """.split())
 
 _APOSTROPHES = re.compile(r"['’‘`]")
@@ -95,18 +97,31 @@ def normalize(text: str) -> str:
     return " ".join(_NON_WORD.sub(" ", lowered).split())
 
 
+def _nav_words() -> frozenset[str]:
+    words = {w for phrases in NAV_PHRASES.values() for p in phrases for w in p.split()}
+    words |= {w for group in (NAV_FILLERS, NAV_VERBS, NAV_POSSESSIVES) for p in group for w in p.split()}
+    return frozenset(words | {w + "s" for w in words})
+
+
 def _customer_names(usernames) -> tuple[set[str], list[tuple[str, ...]]]:
     """Single-token names (username, first name) and multi-token spoken forms of usernames."""
     tokens: set[str] = set()
     phrases: list[tuple[str, ...]] = []
     for name in usernames or ():
+        if type(name) is dict:  # a roster entry {"customer_id", "username"}: use its username
+            name = name.get("username")
         if type(name) is not str or not name:
             continue
         name = name.lower()
         tokens.add(name)
         parts = [p for p in name.split("_") if p]
+        # Every name part of two or more letters (first name, surname, business words) blocks
+        # navigation: this guard can only refuse navigation, never allow it.
         if parts and len(parts[0]) >= 2 and not parts[0].isdigit():
-            tokens.add(parts[0])  # first name
+            tokens.add(parts[0])  # first name (always, as in nav-v1)
+        # Other name parts, except words of the navigation table itself (e.g. "customer" in merchant_vip_customer_dubai_2026)
+        # are skipped, or a roster handle could disable a screen name for every seller.
+        tokens.update(p for p in parts if len(p) >= 2 and not p.isdigit() and p not in _nav_words())
         if len(parts) > 1:
             phrases.append(tuple(parts))
     return tokens, phrases

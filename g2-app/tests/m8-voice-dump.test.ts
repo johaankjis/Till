@@ -227,7 +227,7 @@ describe('M8 VOICE_CHARGE renderer dump', () => {
     const m8bSnap = () =>
       preM8Snapshot({
         capabilities: ['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate'],
-        voice: { live_configured: true, stack: 'hybrid', endpoint_ms: 500 },
+        voice: { live_configured: true, stack: 'or-nova3', endpoint_ms: 500 },
       })
     h = createVoiceHarness()
     bootVoice(h, m8bSnap())

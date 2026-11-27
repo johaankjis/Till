@@ -76,6 +76,20 @@ def test_guard_blocks_numbers_customers_and_actions_only():
     assert MATCHER.match("history", ["history"]) is None  # a customer named like a screen blocks it
 
 
+def test_guard_review_findings_ordinals_surnames_and_roster_entries():
+    # Argon M8B review F-1: ordinals beyond "fifth" are numbers too.
+    for word in ("sixth", "seventh", "eighth", "ninth", "twelfth", "twentieth", "ninetieth", "thousandth"):
+        assert not navigation_allowed(f"show {word} pending", NAMES), word
+    # F-3: any part of a username (a surname such as "santos") blocks navigation ...
+    assert not navigation_allowed("show santos pending", ["maria_santos"])
+    assert not navigation_allowed("open roasters history", ["maria_coffee_roasters"])
+    # ... except words of the navigation table, so a handle never disables a screen name.
+    assert navigation_allowed("show my customers", ["merchant_vip_customer_dubai_2026"])
+    assert MATCHER.match("show my customers", ["merchant_vip_customer_dubai_2026"]) == "CUSTOMERS"
+    # F-2: roster entries (dicts) are read by username instead of being skipped.
+    assert not navigation_allowed("show santos pending", [{"customer_id": 1006, "username": "maria_santos"}])
+
+
 def test_matcher_rejects_non_text_and_overlong_input():
     assert MATCHER.match(None, NAMES) is None
     assert MATCHER.match(b"home", NAMES) is None

@@ -119,7 +119,7 @@ All requests are `POST`, JSON, with **one fixed client timeout of 7.0 s** and **
 
 ## 3. Navigation, refusals, metrics, endpointing
 
-**Matcher.** The table version is `nav-v1-2026-11-27`, with 9 to 10 phrases per target (all docs61 phrases are included).
+**Matcher.** The table version is `nav-v1-2026-11-27` (raised to `nav-v2-2026-11-27` by the manager after review; see docs/64 §3), with 9 to 10 phrases per target (all docs61 phrases are included).
 - **Normalisation:** lowercase; apostrophes removed (`today's` becomes `todays`); other punctuation becomes a space.
 - **Stripping:** leading fillers are stripped (`hey till`, `can you`, `could you`, `please`, `okay`, `ok`, `now`), then verbs (`take me to`, `show me`, `switch to`, `back to`, `go to`, `show`, `open`), then possessives (`my`, `the`).
 - **Matching:** the remainder must equal a phrase **in full**. It is checked before every stripping step (see B-6).

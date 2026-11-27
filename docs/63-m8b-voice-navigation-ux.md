@@ -120,22 +120,11 @@ Per contract C-6 and BUILD 5:
 
 ---
 
-## 5. `?preview=1` Browser Mock-Transport Simulated Navigation Table
+## 5. `?preview=1` simulated navigation (superseded by the manager in `363add9`)
 
-Per BUILD 8, when running `?preview=1` in the browser, the companion preview panel includes preset buttons for both charge phrases and the six navigation phrases, and `app.startSimulatedVoice(text, { allowOfflineMockNavigation: true })` matches against `SIMULATED_VOICE_NAVIGATION_TABLE`:
+The browser `?preview=1` page talks to a real backend over WebSocket; only the glasses SDK is mocked. Its companion panel has preset buttons for the six navigation phrases. Pressing **Run** sends the ordinary `listen_start {simulation:true, simulation_text}` and `listen_stop`, and the backend's deterministic `LocalNavigationMatcher` answers with `voice_navigate` (or the intent path answers with `voice_proposal`).
 
-| Simulated Phrase (case-insensitive, trailing `.!?` stripped) | Emitted `voice_navigate.target` | Destination Screen | Lens `footer[1]` Acknowledgement |
-|---|---|---|---|
-| `go home` | `HOME` | `HOME_DASHBOARD` | `SIM VOICE -> HOME` |
-| `show today's sales` | `TODAY` | `DAILY_SUMMARY` | `SIM VOICE -> TODAY` |
-| `show pending payments` | `PENDING` | `ACTIVE_ORDER_QUEUE` | `SIM VOICE -> PENDING` |
-| `show payment history` | `HISTORY` | `HISTORY_LIST` | `SIM VOICE -> HISTORY` |
-| `show my customers` | `CUSTOMERS` | `CUSTOMER_SELECT` | `SIM VOICE -> CUSTOMERS` |
-| `show system status` | `STATUS` | `SETTINGS_STATUS` | `SIM VOICE -> STATUS` |
-
-When matching one of these six phrases in `?preview=1` offline mock mode (`allowOfflineMockNavigation: true`), `MerchantApp` steps through `startOfflineSimulatedVoice()` → `handleVoiceListening` → `handleVoiceTranscript` → `handleVoiceProcessing` → `handleVoiceNavigate` → `handleVoiceMetrics` locally so the full navigation UX and `SIM VOICE -> <TARGET>` acknowledgement can be inspected in `?preview=1` without a running backend.
-
----
+**Removed in `363add9`:** an earlier local fallback (`allowOfflineMockNavigation`, `SIMULATED_VOICE_NAVIGATION_TABLE`, `startOfflineSimulatedVoice`). It built a snapshot in the client and added the `voice_navigate` capability itself, even against a real backend that had not advertised it. The client now never invents a snapshot or a capability, and **Run** again requires an authenticated connection.
 
 ## 6. Renderer Dump (`TILL_DUMP_VOICE=1`)
 
