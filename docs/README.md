@@ -94,6 +94,7 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 59 | [M8 frontend voice notes](59-m8-frontend-voice-notes.md) | VOICE_CHARGE implemented: mic gate (`?voice=sim` + `voice_proposal` + `live_configured` + bridge), 3200 B format check, merge rule (partial never erases), ambiguity pick, refusals, companion-only simulated runs, kit parser spend ledger; deviations from doc 58 and test evidence |
 | 60 | [M8 integration and review](60-m8-integration-and-review.md) | Integrated commits, manager decisions, Argon review of d6df273 (approved; reliability note), regressions, kit rehearsal; live AI not yet run |
 | 61 | [M8B plan and contract](61-m8b-openrouter-voice-and-navigation-plan.md) | M8 offline acceptance PASS; verified OpenRouter/Gemini facts (transcription is upload-only); provider abstraction; voice_navigate contract C-1..C-8; spend; benchmark; work split |
+| 62 | [M8B backend notes](62-m8b-backend-notes.md) | OpenRouter stacks A/B/C behind the STT adapter interface, local navigation matcher and `voice_navigate`, C-6 metrics, spend guard on the existing ledger, kit `--voice-stack`, eval set v3 and `app.voice_bench_stacks`; deviations B-1..B-18; offline only |
 
 ## References
 

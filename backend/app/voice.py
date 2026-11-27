@@ -116,6 +116,7 @@ class VoiceSession:
         self.state = PROCESSING
         started = time.perf_counter()
         intent_ms = 0.0
+        local_match = False
         try:
             customers = self._customers()
             if inspect.isawaitable(customers):
@@ -124,6 +125,7 @@ class VoiceSession:
             usernames = self._usernames(customers)
             target = self._matcher.match(text, usernames)
             if target is not None:
+                local_match = True
                 result = IntentResult("navigate", target=target,
                                       path=PATH_AUDIO_LLM if preparsed is not None else PATH_LOCAL)
             elif preparsed is not None:
@@ -145,7 +147,9 @@ class VoiceSession:
         except VoiceError as exc:
             if generation == self._generation:
                 self._fail()
-            raise VoiceError(str(exc)) from None
+            error = VoiceError(str(exc))
+            error.cost_nano = getattr(exc, "cost_nano", 0)  # a paid call that failed still cost money
+            raise error from None
         except DomainError as exc:
             if generation == self._generation:
                 self._fail()
@@ -155,7 +159,8 @@ class VoiceSession:
                 self._fail()
             raise VoiceError("Could not understand the charge") from None
         self.metrics = {"parse_ms": round((time.perf_counter() - started) * 1000, 3),
-                        "intent_ms": round(intent_ms, 3), "path": result.path, "cost_nano": result.cost_nano}
+                        "intent_ms": round(intent_ms, 3), "path": result.path, "cost_nano": result.cost_nano,
+                        "local_match": int(local_match)}
         self.state = PROPOSED
         if proposal is None:
             return {"type": "voice_navigate", "voice_id": voice_id, "transcript": text, "target": result.target,

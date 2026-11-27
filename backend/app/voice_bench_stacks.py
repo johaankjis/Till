@@ -234,6 +234,7 @@ class Outcome:
     intent_ms: float | None = None
     total_ms: float | None = None
     path: int | None = None
+    local_match: bool = False
     cost_nano: int = 0
 
 
@@ -280,6 +281,7 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
         outcome.total_ms = (time.perf_counter() - clip_end) * 1000
         outcome.intent_ms = voice.metrics.get("intent_ms")
         outcome.path = voice.metrics.get("path")
+        outcome.local_match = voice.metrics.get("local_match") == 1
         outcome.cost_nano = voice.metrics.get("cost_nano", 0)
         if frame["type"] == "voice_navigate":
             outcome.kind, outcome.target = "navigate", frame["target"]
@@ -364,7 +366,7 @@ def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
         "false_navigation_rate": false_navs / must_refuse if must_refuse else None,
         "navigations_on_non_navigation_cases": navs_on_other,
         "refusal_rate": refusals / n if n else None, "errors": errors,
-        "local_navigations": sum(o.path == 0 and o.kind == "navigate" for o in outcomes),
+        "local_navigations": sum(o.local_match and o.kind == "navigate" for o in outcomes),
         "stt_p50_ms": percentile(lat["stt"], 50), "stt_p90_ms": percentile(lat["stt"], 90),
         "intent_p50_ms": percentile(lat["intent"], 50), "intent_p90_ms": percentile(lat["intent"], 90),
         "total_p50_ms": percentile(lat["total"], 50), "total_p90_ms": percentile(lat["total"], 90),
