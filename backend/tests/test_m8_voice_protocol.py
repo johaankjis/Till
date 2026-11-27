@@ -129,7 +129,10 @@ def test_capability_is_advertised(kit):
         ws.send_json({'type': 'authenticate', 'token': token})
         snapshot = ws.receive_json()
         assert 'voice_proposal' in snapshot['capabilities'] and 'voice_proposal' in CAPABILITIES
-        assert snapshot['voice'] == {'live_configured': live}
+        # M8B (docs/61 C-1): the voice object also names the stack and the silence window.
+        assert snapshot['voice'] == {'live_configured': live, 'stack': 'direct' if live else 'offline',
+                                     'endpoint_ms': 1500}
+        assert 'voice_navigate' in snapshot['capabilities'] and 'voice_navigate' in CAPABILITIES
 
 
 def test_full_voice_cycle_yields_only_a_proposal(kit):

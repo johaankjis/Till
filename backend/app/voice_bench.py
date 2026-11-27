@@ -55,23 +55,43 @@ class BenchRefused(Exception):
 
 # --------------------------------------------------------------------------- eval set
 
+EXPECT_INTENTS = ("charge", "navigate", "refuse", "unclear")
+NAV_TARGET_NAMES = ("HOME", "TODAY", "PENDING", "HISTORY", "CUSTOMERS", "STATUS")
+
+
 def load_eval_set(path=EVAL_SET) -> tuple[list[dict], list[dict]]:
+    """Load and validate the eval set (v1, or v3 with ``expect.intent``/``target``, ``prior``, ``llm``)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     roster, cases = data["roster"], data["cases"]
     names = {c["username"] for c in roster}
     seen = set()
     for case in cases:
-        if set(case) - {"id", "transcript", "tags", "expect", "must_refuse", "model", "intent"} \
+        if set(case) - {"id", "transcript", "tags", "expect", "must_refuse", "model", "intent", "prior", "llm"} \
                 or case["id"] in seen or type(case["must_refuse"]) is not bool:
             raise ValueError(f"invalid eval case {case.get('id')!r}")
         seen.add(case["id"])
         expect = case["expect"]
-        if set(expect) != {"username", "amount_nano", "candidates"} \
+        if not {"username", "amount_nano", "candidates"} <= set(expect) \
+                or set(expect) - {"username", "amount_nano", "candidates", "intent", "target"} \
                 or (expect["username"] is not None and expect["username"] not in names) \
                 or not set(expect["candidates"]) <= names:
             raise ValueError(f"invalid expectation in {case['id']!r}")
         if case["must_refuse"] and (expect["username"] or expect["amount_nano"] or expect["candidates"]):
             raise ValueError(f"must-refuse case {case['id']!r} expects a proposal")
+        if "intent" in expect:
+            intent, fields = expect["intent"], expect["username"] or expect["amount_nano"] or expect["candidates"]
+            if intent not in EXPECT_INTENTS or case["must_refuse"] != (intent in ("refuse", "unclear")) \
+                    or (intent == "navigate") != (expect.get("target") is not None) \
+                    or (intent == "navigate" and (fields or expect["target"] not in NAV_TARGET_NAMES)) \
+                    or (intent == "charge" and not fields):
+                raise ValueError(f"invalid intent expectation in {case['id']!r}")
+        if "prior" in case:
+            prior = case["prior"]
+            if type(prior) is not dict or set(prior) != {"username", "amount_nano"} \
+                    or (prior["username"] is not None and prior["username"] not in names):
+                raise ValueError(f"invalid prior in {case['id']!r}")
+        if "llm" in case and type(case["llm"]) is not dict:
+            raise ValueError(f"invalid llm override in {case['id']!r}")
     return roster, cases
 
 
@@ -153,7 +173,11 @@ class SpendLedger:
             self.data = data
         else:
             self.data = {"version": 1, "cap_nano_usd": self.cap, "spent_nano_usd": 0, "requests": []}
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                self.close()  # never leak the held lock
+                raise
 
     @property
     def spent(self) -> int:
@@ -172,20 +196,30 @@ class SpendLedger:
             os.fsync(handle.fileno())
         os.replace(tmp, self.path)
 
-    def reserve(self, model: str, worst: int) -> int:
-        self.data["requests"].append({"model": model, "reserved_nano_usd": worst, "status": "reserved",
-                                      "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    def reserve(self, model: str, worst: int, **meta) -> int:
+        """Persist a worst-case reservation before anything is sent.
+
+        M8B (docs/62): optional ``meta`` (``provider``, ``kind``, ``audio_ms`` ...) is stored as extra
+        keys of the entry. The file stays ``version`` 1, so M8 ledgers load unchanged and M8 code can
+        still read ledgers written by M8B.
+        """
+        entry = {"model": model, "reserved_nano_usd": worst, "status": "reserved",
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        entry.update({k: v for k, v in meta.items() if k not in entry and type(v) in (str, int, float)})
+        self.data["requests"].append(entry)
         self.data["spent_nano_usd"] += worst
         self._save()
         return len(self.data["requests"]) - 1
 
-    def settle(self, index: int, actual: int | None, usage: dict | None) -> None:
+    def settle(self, index: int, actual: int | None, usage: dict | None, **meta) -> None:
         entry = self.data["requests"][index]
         if actual is not None:
             self.data["spent_nano_usd"] += actual - entry["reserved_nano_usd"]
             entry.update(status="settled", cost_nano_usd=actual, usage=usage)
         else:
             entry.update(status="charged_worst_case")  # no usage returned: keep the reservation
+        entry.update({k: v for k, v in meta.items() if k not in ("model", "reserved_nano_usd", "status")
+                      and type(v) in (str, int, float)})
         self._save()
 
     def close(self) -> None:
@@ -227,11 +261,15 @@ class LedgeredChargeParser:
         return SpendLedger(self.ledger_path if self.ledger_path is not None else DEFAULT_LEDGER, self.cap_usd)
 
     async def parse(self, transcript: str, customers: list[dict]) -> dict[str, Any]:
+        return (await self.parse_metered(transcript, customers))[0]
+
+    async def parse_metered(self, transcript: str, customers: list[dict]) -> tuple[dict[str, Any], int, bool]:
+        """``(proposal, charged_nano_usd, request_sent)``; M8B metrics use the charged cost (docs/62)."""
         from .charge_parser import mentions_other_currency, validate_transcript
         text = validate_transcript(transcript)
         if mentions_other_currency(text):
             # Deterministic refusal inside the parser; no request is sent, nothing is reserved.
-            return await self._parser.parse(transcript, customers)
+            return await self._parser.parse(transcript, customers), 0, False
         try:
             worst = cost_nano_usd(self.model, len(self._parser.encoded_request(transcript, customers))
                                   + TOOL_OVERHEAD_TOKENS, self._parser.max_tokens)
@@ -245,10 +283,11 @@ class LedgeredChargeParser:
         finally:
             ledger.close()
         usage = None
+        charged = worst
         try:
             result = await self._parser.parse_detailed(transcript, customers)
             usage = result.usage
-            return result.proposal
+            proposal = result.proposal
         except VoiceError:
             usage = self._parser.last_usage
             raise
@@ -266,8 +305,11 @@ class LedgeredChargeParser:
             if ledger is not None:
                 try:
                     ledger.settle(index, actual, usage)
+                    if actual is not None:
+                        charged = actual
                 finally:
                     ledger.close()
+        return proposal, charged, True
 
 
 @dataclass
@@ -480,7 +522,8 @@ def main(argv=None, *, out=None) -> int:
     args = parse_args(argv)
     try:
         if args.audio_dir:
-            raise BenchRefused("--audio-dir (Deepgram + parser on WAV) is future work (docs/57); nothing was sent")
+            raise BenchRefused("--audio-dir is not part of this transcript parser bench (docs/57 future work, "
+                               "now python -m app.voice_bench_stacks --audio-dir); nothing was sent")
         roster, cases = load_eval_set(args.eval_set)
         if args.limit is not None:
             if args.limit < 1:

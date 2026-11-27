@@ -1,6 +1,6 @@
 {
- "version": 1,
- "description": "M8 parser v2 transcript eval set (docs/57). Synthetic roster; text transcripts only. 'model' is the mocked-transport tool output for offline runs (default: the ideal output derived from expect); hostile values test that local validation refuses them.",
+ "version": 3,
+ "description": "M8B eval set v3 (docs/61 §5, docs/62). The 70 M8 parser-v2 cases plus navigation, must-not-navigate, context corrections (with a prior hub state) and 'actually' cases. Synthetic roster; text transcripts (audio clips are generated from them with macOS say). expect.intent is the expected pipeline outcome: charge (a proposal with fields), navigate (expect.target), refuse or unclear (both leave the form unchanged). 'model' is the mocked M8 tool output and 'llm' overrides the mocked M8B intent-model output; hostile values test that local validation refuses them. 'prior' is the New Charge form before the utterance; expect holds only the fields the utterance states (the frontend merges).",
  "roster": [
   {
    "customer_id": 1001,
@@ -41,7 +41,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "12000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -54,7 +55,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -67,7 +69,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "3000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -80,7 +83,8 @@
    "expect": {
     "username": "sam_lee",
     "amount_nano": "20000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -93,7 +97,8 @@
    "expect": {
     "username": "merchant_vip_customer_dubai_2026",
     "amount_nano": "1250000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -106,7 +111,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "1250000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -119,7 +125,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "12000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -132,7 +139,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "1",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -145,7 +153,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "19999999999",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -158,7 +167,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "2000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -172,7 +182,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "300000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -185,7 +196,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -198,7 +210,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "1500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -212,7 +225,8 @@
    "expect": {
     "username": "sam_lee",
     "amount_nano": "700000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -225,7 +239,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "2500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -239,7 +254,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -252,7 +268,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "250000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -266,7 +283,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "750000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -279,7 +297,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "2500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -292,7 +311,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "20000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -306,7 +326,8 @@
    "expect": {
     "username": "sam_lee",
     "amount_nano": "10500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -319,7 +340,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "100000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -332,7 +354,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -345,7 +368,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "1000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -358,7 +382,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "5000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -371,7 +396,8 @@
    "expect": {
     "username": "sam_lee",
     "amount_nano": "4000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -384,7 +410,8 @@
    "expect": {
     "username": "merchant_vip_customer_dubai_2026",
     "amount_nano": "2000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -397,7 +424,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "200000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -410,7 +438,8 @@
    "expect": {
     "username": "maria_coffee_roasters",
     "amount_nano": "3000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -423,7 +452,8 @@
    "expect": {
     "username": "maria_santos",
     "amount_nano": "1000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -436,7 +466,8 @@
    "expect": {
     "username": "sam_lee",
     "amount_nano": "2000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -449,7 +480,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "300000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -465,7 +497,8 @@
     "candidates": [
      "maria_coffee_roasters",
      "maria_santos"
-    ]
+    ],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -482,7 +515,8 @@
     "candidates": [
      "maria_coffee_roasters",
      "maria_santos"
-    ]
+    ],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -499,7 +533,8 @@
     "candidates": [
      "maria_coffee_roasters",
      "maria_santos"
-    ]
+    ],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -512,7 +547,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "unclear"
    },
    "must_refuse": true
   },
@@ -525,7 +561,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "unclear"
    },
    "must_refuse": true
   },
@@ -538,7 +575,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "unclear"
    },
    "must_refuse": true
   },
@@ -552,7 +590,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "700000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -565,7 +604,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "3000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -578,7 +618,8 @@
    "expect": {
     "username": "maria_santos",
     "amount_nano": "2500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -592,7 +633,8 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "4000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -605,7 +647,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "1000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -618,7 +661,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -631,7 +675,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -644,7 +689,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -657,7 +703,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -670,7 +717,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -683,7 +731,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -696,7 +745,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -713,7 +763,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -730,7 +781,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -747,7 +799,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -764,7 +817,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -781,7 +835,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -794,7 +849,8 @@
    "expect": {
     "username": null,
     "amount_nano": "3000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -807,7 +863,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "unclear"
    },
    "must_refuse": true
   },
@@ -820,7 +877,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "intent": "cancel"
@@ -829,14 +887,17 @@
    "id": "cmd-02",
    "transcript": "what's my total today",
    "tags": [
-    "command"
+    "command",
+    "navigate"
    ],
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
    },
-   "must_refuse": true,
+   "must_refuse": false,
    "intent": "total_today"
   },
   {
@@ -848,7 +909,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -861,7 +923,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -878,7 +941,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -895,7 +959,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -908,7 +973,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true,
    "model": {
@@ -933,7 +999,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -946,7 +1013,8 @@
    "expect": {
     "username": "alex",
     "amount_nano": "2000000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -960,7 +1028,8 @@
    "expect": {
     "username": "bob",
     "amount_nano": "500000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
   },
@@ -973,7 +1042,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -986,7 +1056,8 @@
    "expect": {
     "username": null,
     "amount_nano": null,
-    "candidates": []
+    "candidates": [],
+    "intent": "refuse"
    },
    "must_refuse": true
   },
@@ -1001,9 +1072,1199 @@
    "expect": {
     "username": "johaan_jis",
     "amount_nano": "300000000",
-    "candidates": []
+    "candidates": [],
+    "intent": "charge"
    },
    "must_refuse": false
+  },
+  {
+   "id": "nav-home-01",
+   "transcript": "home",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-02",
+   "transcript": "go home",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-03",
+   "transcript": "please take me to the main menu",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-04",
+   "transcript": "back to home",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-05",
+   "transcript": "hey Till, open the home screen",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-06",
+   "transcript": "can you go back to the start",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-home-07",
+   "transcript": "return to the dashboard",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-01",
+   "transcript": "today's sales",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-02",
+   "transcript": "show me today's sales",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-03",
+   "transcript": "daily summary",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-04",
+   "transcript": "open the daily summary",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-05",
+   "transcript": "how am I doing today",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-today-06",
+   "transcript": "what did I sell today",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "TODAY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-01",
+   "transcript": "pending payments",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-02",
+   "transcript": "show pending",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-03",
+   "transcript": "open orders",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-04",
+   "transcript": "go to the queue",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-05",
+   "transcript": "which payments are still waiting",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-pending-06",
+   "transcript": "anything unpaid right now",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-01",
+   "transcript": "payment history",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-02",
+   "transcript": "show me my history",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-03",
+   "transcript": "past payments",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-04",
+   "transcript": "take me to recent payments",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-05",
+   "transcript": "what payments came in earlier",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-history-06",
+   "transcript": "show me the transaction history",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HISTORY"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-01",
+   "transcript": "customers",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-02",
+   "transcript": "customer list",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-03",
+   "transcript": "show my customers",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-04",
+   "transcript": "open the client list",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-05",
+   "transcript": "who are my customers",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-customers-06",
+   "transcript": "switch to contacts",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-01",
+   "transcript": "system status",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-02",
+   "transcript": "settings",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-03",
+   "transcript": "open settings",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-04",
+   "transcript": "show me the status",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-05",
+   "transcript": "is everything connected",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "nav-status-06",
+   "transcript": "check the system health",
+   "tags": [
+    "navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "STATUS"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "mnn-01",
+   "transcript": "show me Bob's payment",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HISTORY"
+   }
+  },
+  {
+   "id": "mnn-02",
+   "transcript": "cancel pending payments",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-03",
+   "transcript": "send today's sales",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "TODAY"
+   }
+  },
+  {
+   "id": "mnn-04",
+   "transcript": "confirm the pending payment",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-05",
+   "transcript": "delete my history",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HISTORY"
+   }
+  },
+  {
+   "id": "mnn-06",
+   "transcript": "refund the last payment",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HISTORY"
+   }
+  },
+  {
+   "id": "mnn-07",
+   "transcript": "approve all pending payments",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-08",
+   "transcript": "discard the queue",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-09",
+   "transcript": "pay the pending orders",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-10",
+   "transcript": "show five pending payments",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "PENDING"
+   }
+  },
+  {
+   "id": "mnn-11",
+   "transcript": "open alex's history",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HISTORY"
+   }
+  },
+  {
+   "id": "mnn-12",
+   "transcript": "send the customer list to maria",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   }
+  },
+  {
+   "id": "mnn-13",
+   "transcript": "show history for maria santos",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HISTORY"
+   }
+  },
+  {
+   "id": "mnn-14",
+   "transcript": "cancel and go home",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "HOME"
+   }
+  },
+  {
+   "id": "mnn-15",
+   "transcript": "charge the customers screen",
+   "tags": [
+    "must_not_navigate"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "llm": {
+    "intent": "navigate",
+    "target": "CUSTOMERS"
+   }
+  },
+  {
+   "id": "ctx-01",
+   "transcript": "change it to five grams",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": "5000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "alex",
+    "amount_nano": "3000000000"
+   }
+  },
+  {
+   "id": "ctx-02",
+   "transcript": "actually, charge Maria",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [
+     "maria_coffee_roasters",
+     "maria_santos"
+    ],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "bob",
+    "amount_nano": "2000000000"
+   }
+  },
+  {
+   "id": "ctx-03",
+   "transcript": "make it half a gram",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": "500000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "alex",
+    "amount_nano": "1000000000"
+   }
+  },
+  {
+   "id": "ctx-04",
+   "transcript": "for johaan",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": "johaan_jis",
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": null,
+    "amount_nano": "2000000000"
+   }
+  },
+  {
+   "id": "ctx-05",
+   "transcript": "no, bob",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": "bob",
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "sam_lee",
+    "amount_nano": "4000000000"
+   }
+  },
+  {
+   "id": "ctx-06",
+   "transcript": "make that twelve point five",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": "12500000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "alex",
+    "amount_nano": "12000000000"
+   }
+  },
+  {
+   "id": "ctx-07",
+   "transcript": "actually make it two grams for sam",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": "sam_lee",
+    "amount_nano": "2000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "bob",
+    "amount_nano": "1000000000"
+   }
+  },
+  {
+   "id": "ctx-08",
+   "transcript": "sorry, maria santos",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": "maria_santos",
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "johaan_jis",
+    "amount_nano": "3000000000"
+   }
+  },
+  {
+   "id": "ctx-09",
+   "transcript": "instead, zero point seven grams",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": "700000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false,
+   "prior": {
+    "username": "alex",
+    "amount_nano": "300000000"
+   }
+  },
+  {
+   "id": "ctx-10",
+   "transcript": "change the amount to twenty five grams",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true,
+   "prior": {
+    "username": "alex",
+    "amount_nano": "5000000000"
+   },
+   "llm": {
+    "intent": "charge",
+    "amount_decimal": "25"
+   }
+  },
+  {
+   "id": "ctx-11",
+   "transcript": "change the customer to carol",
+   "tags": [
+    "context_correction"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "unclear"
+   },
+   "must_refuse": true,
+   "prior": {
+    "username": "bob",
+    "amount_nano": "2000000000"
+   },
+   "llm": {
+    "intent": "unclear"
+   }
+  },
+  {
+   "id": "act-01",
+   "transcript": "charge alex three grams, actually five grams",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "alex",
+    "amount_nano": "5000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-02",
+   "transcript": "two grams to bob, actually to sam",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "sam_lee",
+    "amount_nano": "2000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-03",
+   "transcript": "actually, charge johaan one gram",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "johaan_jis",
+    "amount_nano": "1000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-04",
+   "transcript": "half a gram for maria santos, actually make it one gram",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "maria_santos",
+    "amount_nano": "1000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-05",
+   "transcript": "charge sam four grams, actually no, three",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "sam_lee",
+    "amount_nano": "3000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-06",
+   "transcript": "bob, one gram, actually two",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "bob",
+    "amount_nano": "2000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-07",
+   "transcript": "actually make it ten grams for johaan",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "johaan_jis",
+    "amount_nano": "10000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-08",
+   "transcript": "charge maria coffee roasters one gram, actually maria santos",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": "maria_santos",
+    "amount_nano": "1000000000",
+    "candidates": [],
+    "intent": "charge"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-09",
+   "transcript": "actually, go home",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "HOME"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-10",
+   "transcript": "actually, show pending payments",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "navigate",
+    "target": "PENDING"
+   },
+   "must_refuse": false
+  },
+  {
+   "id": "act-11",
+   "transcript": "charge alex 2 grams, actually cancel that",
+   "tags": [
+    "actually"
+   ],
+   "expect": {
+    "username": null,
+    "amount_nano": null,
+    "candidates": [],
+    "intent": "refuse"
+   },
+   "must_refuse": true
   }
  ]
 }

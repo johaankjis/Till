@@ -1,10 +1,16 @@
 """Per-connection voice lifecycle (docs/17, M8 docs/57). Ephemeral; never creates drafts or orders.
 
 ``VoiceSession`` holds one listen at a time: ``start`` -> ``accept``* -> ``finish`` -> a
-``voice_proposal`` frame, or ``discard`` at any point. Only final transcript text is parsed. A new
-``start`` or ``discard`` invalidates in-flight parsing. A proposal only pre-fills the New Charge
-form: no draft id is issued and nothing is stored that ``confirm`` could accept. Orders are created
-only through the reviewed M7C path (``prepare_charge`` -> confirm card -> explicit ``confirm``).
+``voice_proposal`` or (M8B, docs/61 C-2) ``voice_navigate`` frame, or ``discard`` at any point. Only
+final transcript text is parsed. A new ``start`` or ``discard`` invalidates in-flight parsing. A
+proposal only pre-fills the New Charge form: no draft id is issued and nothing is stored that
+``confirm`` could accept. Orders are created only through the reviewed M7C path (``prepare_charge``
+-> confirm card -> explicit ``confirm``).
+
+M8B resolution order in ``finish`` (docs/61 §2): (1) the deterministic local navigation matcher
+(no model call); (2) a pre-parsed audio intent (stack C) or the parser (``parse_intent`` for the
+OpenRouter intent parser, ``parse`` for the M8 parsers); (3) local validation, which stays
+authoritative for every proposal and every navigation target.
 """
 from __future__ import annotations
 
@@ -15,6 +21,8 @@ from typing import Any, Awaitable, Callable
 
 from .contracts import DomainError
 from .voice_contracts import MAX_ORDER_NANO, MAX_TRANSCRIPT_CHARS, TranscriptEvent, VoiceError
+from .voice_intent import (NAV_TARGETS, PATH_AUDIO_LLM, PATH_LLM, PATH_LOCAL, IntentResult, LocalNavigationMatcher,
+                           navigation_allowed, proposal_result, validate_intent_output)
 
 VOICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 INT64_MAX = 2**63 - 1
@@ -30,6 +38,7 @@ class VoiceSession:
             raise VoiceError("Voice is not configured")
         self._parser = parser
         self._customers = customers_callable
+        self._matcher = LocalNavigationMatcher()
         self._generation = 0
         self.metrics: dict[str, float] = {}
         self._reset()
@@ -89,7 +98,14 @@ class VoiceSession:
         return {"type": "transcript", "voice_id": self.voice_id, "text": shown,
                 "is_final": event.final, "simulation": self.simulation}
 
-    async def finish(self) -> dict[str, Any]:
+    async def finish(self, preparsed: dict | None = None) -> dict[str, Any]:
+        """Resolve the final transcript into one result frame.
+
+        ``preparsed`` is stack C's untrusted audio-model intent object; it is validated here exactly
+        like a text intent. ``self.metrics`` then holds ``parse_ms``, ``intent_ms`` (0 when no model
+        was called here), ``path`` and ``cost_nano`` (the parser's settled cost for this run; stack C's
+        audio call is paid by the STT session and reported there).
+        """
         if self.state != LISTENING:
             raise VoiceError("Not listening")
         generation, voice_id = self._generation, self.voice_id
@@ -99,14 +115,33 @@ class VoiceSession:
             raise VoiceError("No speech recognized")
         self.state = PROCESSING
         started = time.perf_counter()
+        intent_ms = 0.0
         try:
             customers = self._customers()
             if inspect.isawaitable(customers):
                 customers = await customers
             self._check_current(generation)
-            result = await self._parser.parse(text, customers)
+            usernames = self._usernames(customers)
+            target = self._matcher.match(text, usernames)
+            if target is not None:
+                result = IntentResult("navigate", target=target,
+                                      path=PATH_AUDIO_LLM if preparsed is not None else PATH_LOCAL)
+            elif preparsed is not None:
+                result = validate_intent_output(preparsed, text, customers, path=PATH_AUDIO_LLM,
+                                                request_sent=True)
+            else:
+                intent_started = time.perf_counter()
+                result = await self._parse(text, customers)
+                intent_ms = (time.perf_counter() - intent_started) * 1000
             self._check_current(generation)
-            proposal = self._validated(result, customers)
+            if result.kind == "navigate":
+                # Defence in depth: whatever proposed it, a target is one of six and the transcript
+                # passes the never-navigation guard (no number, customer or action word).
+                if result.target not in NAV_TARGETS or not navigation_allowed(text, usernames):
+                    raise VoiceError("Could not understand the charge")
+                proposal = None
+            else:
+                proposal = self._validated(result.proposal, customers)
         except VoiceError as exc:
             if generation == self._generation:
                 self._fail()
@@ -119,13 +154,48 @@ class VoiceSession:
             if generation == self._generation:
                 self._fail()
             raise VoiceError("Could not understand the charge") from None
-        self.metrics = {"parse_ms": round((time.perf_counter() - started) * 1000, 3)}
+        self.metrics = {"parse_ms": round((time.perf_counter() - started) * 1000, 3),
+                        "intent_ms": round(intent_ms, 3), "path": result.path, "cost_nano": result.cost_nano}
         self.state = PROPOSED
+        if proposal is None:
+            return {"type": "voice_navigate", "voice_id": voice_id, "transcript": text, "target": result.target,
+                    "simulation": self.simulation}
         amount = proposal["amount_nano"]
         return {"type": "voice_proposal", "voice_id": voice_id, "transcript": text,
                 "customer": proposal["customer"], "amount_nano": None if amount is None else str(amount),
                 "candidates": proposal["candidates"], "message": proposal["message"],
                 "simulation": self.simulation}
+
+    async def _parse(self, text: str, customers: list) -> IntentResult:
+        """Run the configured parser: the M8B intent interface, else the M8 proposal interface."""
+        parse_intent = getattr(self._parser, "parse_intent", None)
+        if callable(parse_intent):
+            result = await parse_intent(text, customers)
+            if not isinstance(result, IntentResult):
+                raise VoiceError("Could not understand the charge")
+            return result
+        simulated = getattr(self._parser, "simulation", False) is True
+        parse_metered = getattr(self._parser, "parse_metered", None)
+        if callable(parse_metered):  # the ledgered M8 Claude parser (stack D)
+            proposal, cost_nano, sent = await parse_metered(text, customers)
+            return proposal_result(self._shape(proposal), cost_nano=cost_nano, request_sent=sent,
+                                   path=PATH_LLM if sent else PATH_LOCAL)
+        proposal = await self._parser.parse(text, customers)
+        return proposal_result(self._shape(proposal), path=PATH_LOCAL if simulated else PATH_LLM,
+                               request_sent=not simulated)
+
+    @staticmethod
+    def _shape(proposal: Any) -> dict:
+        if type(proposal) is not dict or set(proposal) != {"customer", "amount_nano", "candidates", "message"} \
+                or type(proposal["candidates"]) is not list:
+            raise VoiceError("Could not understand the charge")
+        return proposal
+
+    @staticmethod
+    def _usernames(customers: Any) -> list[str]:
+        if type(customers) is not list:
+            raise VoiceError("Could not understand the charge")
+        return [c["username"] for c in customers if type(c) is dict and type(c.get("username")) is str]
 
     def discard(self) -> None:
         self._generation += 1
