@@ -22,11 +22,19 @@
 
 import { StartUpPageCreateResult, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import { ApiError, fetchDemoMessages, pairWithBackend, submitDemoTransaction } from './api'
+import { CLIENT_CAPTURE_STAT_NAMES } from './assistant-contract'
 import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
 import type { TillFlowState } from './flow-state'
 import { MerchantApp, type MerchantAppState } from './merchant-nav'
-import { DEFAULT_MERCHANT_GATES, backendCapabilities, fullCustomerRoster, voiceGate } from './merchant-model'
+import {
+  DEFAULT_MERCHANT_GATES,
+  backendCapabilities,
+  endpointSilenceMs,
+  fullCustomerRoster,
+  silenceLine,
+  voiceGate,
+} from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
 import {
@@ -73,6 +81,29 @@ function createTextLine(tag: 'div' | 'strong' | 'span', text: string, className?
   return node
 }
 
+/**
+ * M8C (docs/67 §3.6): the client capture counters live in `CLIENT_CAPTURE_STAT_NAMES`
+ * (assistant-contract.ts) and are exposed on the store state by the capture-path worker.
+ * This build reads them DEFENSIVELY (the parallel worker may not have landed the field yet):
+ * any plain object of finite numbers found under the plausible state fields is rendered;
+ * otherwise the companion honestly says the counters are not exposed by this build.
+ */
+function readClientCaptureCounters(state: TillFlowState): Record<string, number> | null {
+  const candidates: unknown[] = [
+    (state as TillFlowState & { clientCaptureStats?: unknown }).clientCaptureStats,
+    (state as TillFlowState & { captureStats?: unknown }).captureStats,
+    (state as TillFlowState & { voice?: { captureStats?: unknown } | null }).voice?.captureStats,
+  ]
+  for (const raw of candidates) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const entries = Object.entries(raw as Record<string, unknown>).filter(
+      ([, v]) => typeof v === 'number' && Number.isFinite(v),
+    )
+    if (entries.length > 0) return Object.fromEntries(entries) as Record<string, number>
+  }
+  return null
+}
+
 async function bootstrap(): Promise<void> {
   const modeBanner = byId<HTMLDivElement>('mode-banner')
   const connectionBanner = byId<HTMLDivElement>('connection-banner')
@@ -117,6 +148,7 @@ async function bootstrap(): Promise<void> {
   const stateSummary = byId<HTMLDivElement>('state-summary')
   const nativeVoiceStatus = byId<HTMLDivElement>('native-voice-status')
   const voiceMetricsBox = byId<HTMLDivElement>('voice-metrics-box')
+  const captureStatsBox = byId<HTMLDivElement>('capture-stats-box')
   const chkAnimationsEnabled = byId<HTMLInputElement>('chk-animations-enabled')
   const animationsStatusText = byId<HTMLDivElement>('animations-status-text')
   const companionLensMeta = byId<HTMLDivElement>('companion-lens-meta')
@@ -204,6 +236,9 @@ async function bootstrap(): Promise<void> {
       onVoiceMetrics: msg => app.handleVoiceMetrics(msg),
       onVoiceProposal: msg => app.handleVoiceProposal(msg),
       onVoiceNavigate: msg => app.handleVoiceNavigate(msg),
+      onAssistantAnswer: msg => app.handleAssistantAnswer(msg),
+      onAssistantClarify: msg => app.handleAssistantClarify(msg),
+      onCaptureStats: msg => app.handleCaptureStats(msg),
       onConfirmDraft: draft => app.handleConfirmDraft(draft),
       onServerError: err => app.handleServerError(err),
       onOrdersPage: page => app.handleOrdersPage(page),
@@ -561,6 +596,35 @@ async function bootstrap(): Promise<void> {
     } else {
       setVisible(voiceMetricsBox, false)
     }
+
+    // M8C (docs/67 §3.6/§3.7): capture diagnostics on the companion ONLY (never on the lens).
+    // - the configured silence (backend `endpoint.silence_ms`, listening-ACK override first,
+    //   then the snapshot value, then the contract default);
+    // - the server `capture_stats` frame;
+    // - the client capture counters, read defensively: the capture-path worker exposes them on
+    //   the store state; when this build does not expose them yet, that is stated honestly.
+    const assistantCaps = backendCapabilities(state)
+    const silenceMs = endpointSilenceMs(state, appState.nav.voiceEndpoint)
+    const serverStats = state.lastCaptureStats
+    const serverStatsText = serverStats
+      ? `capture_stats voice_id=${serverStats.voiceId}: ${
+          Object.entries(serverStats.stats)
+            .map(([k, v]) => `${k}=${Number.isInteger(v) ? v : v.toFixed(2)}`)
+            .join(', ') || 'empty'
+        }`
+      : 'capture_stats: none received yet'
+    const clientCounters = readClientCaptureCounters(state)
+    const clientCountersText = clientCounters
+      ? `client capture: ${Object.entries(clientCounters)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', ')}`
+      : `client capture counters: not exposed by this build (expected: ${CLIENT_CAPTURE_STAT_NAMES.join(', ')})`
+    captureStatsBox.textContent = [
+      `assistant capability=${assistantCaps.assistant} | configured silence: ${silenceLine(silenceMs)} (silence_ms=${silenceMs})`,
+      serverStatsText,
+      clientCountersText,
+    ].join('\n')
+    setVisible(captureStatsBox, true)
 
     const blockedSuffix = lensView.confirmationBlocked
       ? ` | CONFIRM BLOCKED: ${lensView.confirmationBlockedReason ?? 'identity unreadable'}`

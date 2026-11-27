@@ -4,7 +4,25 @@
  * Aligns with `docs/15-milestone-2-contracts.md`, `docs/17-milestone-3-contracts.md`,
  * `backend/app/voice_contracts.py`, and `docs/08-api-reference.md`.
  * All JSON monetary nano values are decimal strings; arithmetic uses BigInt/strings only.
+ *
+ * M8C (docs/67 §3): the assistant frame and command types live in `assistant-contract.ts`
+ * (manager-owned) and are re-exported here so `ServerMessage`/`ClientCommandMessage` stay the
+ * single protocol unions.
  */
+
+import type {
+  AssistantAnswerMessage,
+  AssistantClarifyMessage,
+  CaptureStatsMessage,
+  EndpointConfig,
+} from './assistant-contract'
+
+export type {
+  AssistantAnswerMessage,
+  AssistantClarifyMessage,
+  CaptureStatsMessage,
+  EndpointConfig,
+} from './assistant-contract'
 
 export const MAX_TRANSCRIPT_CHARS = 500
 export const MAX_AUDIO_FRAME_BYTES = 64000
@@ -134,6 +152,8 @@ export type BackendCapability =
   | 'voice_proposal'
   /** M8B: voice also yields `voice_navigate` (top-level screen jumps only); absent on pre-M8B backends. */
   | 'voice_navigate'
+  /** M8C: assistant answers/clarifications (`assistant_answer`, `assistant_clarify`); docs/67 §3.1. */
+  | 'assistant'
   | (string & {})
 
 export type VoiceStackId =
@@ -189,6 +209,8 @@ export interface SnapshotMessage {
     stack?: VoiceStackId
     /** M8B: server silence endpointing window in ms; optional. */
     endpoint_ms?: number
+    /** M8C (docs/67 §3.1): backend endpointer configuration; optional, strictly parsed. */
+    endpoint?: EndpointConfig
   }
   simulation?: boolean
   mode?: 'mock' | 'testnet-demo' | (string & {})
@@ -204,6 +226,8 @@ export interface ListeningMessage {
   type: 'listening'
   voice_id: string
   simulation: boolean
+  /** M8C (docs/67 §3.1): the same `endpoint` object the snapshot `voice` carries; optional. */
+  endpoint?: EndpointConfig
 }
 
 export interface TranscriptMessage {
@@ -280,6 +304,9 @@ export type ServerMessage =
   | VoiceMetricsMessage
   | VoiceProposalMessage
   | VoiceNavigateMessage
+  | AssistantAnswerMessage
+  | AssistantClarifyMessage
+  | CaptureStatsMessage
   | ConfirmDraftMessage
   | ServerErrorMessage
   | OrdersPageMessage
@@ -291,6 +318,13 @@ export interface ListenStartCommand {
   simulation_text?: string
   audio_format: AudioFormat
   selected_order_code?: string
+  /**
+   * M8C (docs/67 §3.1): sent ONLY while the snapshot advertises the `assistant` capability
+   * (Ask Till runs). Without it the client sends exactly the M8B command.
+   */
+  assistant?: true
+  /** What the Ask Till screen currently shows (validated server-side against the roster). */
+  context?: { customer_id: number | null; amount_nano: string | null }
 }
 
 /**
@@ -319,6 +353,8 @@ export type ClientCommandMessage =
   | { type: 'discard_draft' }
   | { type: 'request_snapshot' }
   | { type: 'request_total' }
+  /** M8C (docs/67 §3.3): clears the server-side assistant context when the seller leaves Ask Till. */
+  | { type: 'assistant_reset' }
 
 export type ClientWireMessage = { type: 'authenticate'; token: string } | ClientCommandMessage
 

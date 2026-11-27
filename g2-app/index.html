@@ -421,6 +421,19 @@
             <button class="voice-preset" data-text="show my customers" type="button">Nav: my customers</button>
             <button class="voice-preset" data-text="show system status" type="button">Nav: system status</button>
           </div>
+          <div class="row">
+            <!-- M8C: the 8 Ask Till example sentences plus "charge carol two grams". These only
+                 fill the text box; results always come from the connected backend. -->
+            <button class="voice-preset" data-text="How much did I make today?" type="button">How much did I make today?</button>
+            <button class="voice-preset" data-text="How many payments are pending?" type="button">How many payments are pending?</button>
+            <button class="voice-preset" data-text="Has Alex paid?" type="button">Has Alex paid?</button>
+            <button class="voice-preset" data-text="Who are my customers?" type="button">Who are my customers?</button>
+            <button class="voice-preset" data-text="Is everything connected?" type="button">Is everything connected?</button>
+            <button class="voice-preset" data-text="Charge Alex three grams." type="button">Charge Alex three grams.</button>
+            <button class="voice-preset" data-text="Actually, make that five." type="button">Actually, make that five.</button>
+            <button class="voice-preset" data-text="Show me those payments." type="button">Show me those payments.</button>
+            <button class="voice-preset" data-text="charge carol two grams" type="button">charge carol two grams</button>
+          </div>
           <label class="checkbox-row">
             <input id="chk-auto-sim-pcm" type="checkbox" checked />
             Send one labelled 100ms / 3200-byte simulated s16le PCM frame after server listening ACK (NOT G2 hardware audio)
@@ -462,6 +475,7 @@
         <div id="state-summary" class="mono pre-wrap"></div>
         <div id="native-voice-status" class="mono muted"></div>
         <div id="voice-metrics-box" class="list-item mono hidden"></div>
+        <div id="capture-stats-box" class="list-item mono hidden"></div>
         <div class="list-item">
           <div class="row">
             <label class="checkbox-row" for="chk-animations-enabled">

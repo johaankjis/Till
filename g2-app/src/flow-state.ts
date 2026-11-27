@@ -31,8 +31,11 @@ import {
   MAX_TRANSCRIPT_CHARS,
   MAX_VOICE_SECONDS,
   VOICE_SILENCE_STOP_MS,
+  type AssistantAnswerMessage,
+  type AssistantClarifyMessage,
   type BackendCapability,
   type BackendVoiceCapability,
+  type CaptureStatsMessage,
   type ChargeInputMode,
   type ClientCommandMessage,
   type ConfirmDraftMessage,
@@ -141,6 +144,16 @@ export interface VoiceMetricsState {
   eosToVisibleMs?: number | null
 }
 
+/**
+ * M8C (docs/67 §3.2/§3.6): the most recent `capture_stats` frame (companion display only;
+ * never rendered on the lens). Accepted for the active run or the last accepted run,
+ * because the server sends it right AFTER the result frame ended the session.
+ */
+export interface CaptureStatsState {
+  voiceId: string
+  stats: Record<string, number>
+}
+
 export interface NativeAudioHooks {
   startCapture(voiceId: string): void
   stopCapture(reason: string): void
@@ -177,6 +190,8 @@ export interface TillFlowState {
   nativeVoiceGate: NativeVoiceGateConfig
   voice: VoiceSessionState | null
   lastVoiceMetrics: VoiceMetricsState | null
+  /** M8C: most recent `capture_stats` (companion only). */
+  lastCaptureStats: CaptureStatsState | null
   paidView: PaidViewState | null
   animationsEnabled: boolean
   reducedMotion: boolean
@@ -481,6 +496,7 @@ export class TillFlowStore {
   private voice: VoiceSessionState | null = null
   private lastAcceptedVoiceId: string | null = null
   private lastVoiceMetrics: VoiceMetricsState | null = null
+  private lastCaptureStats: CaptureStatsState | null = null
   private lastVoiceResultId: string | null = null
   private lastVoiceResultReceivedAtMs: number | null = null
   private lastVoiceClientDeltaMs: number | null = null
@@ -663,6 +679,9 @@ export class TillFlowStore {
             metrics: { ...this.lastVoiceMetrics.metrics },
           }
         : null,
+      lastCaptureStats: this.lastCaptureStats
+        ? { voiceId: this.lastCaptureStats.voiceId, stats: { ...this.lastCaptureStats.stats } }
+        : null,
       paidView: this.paidView ? { ...this.paidView } : null,
       animationsEnabled: this.animationsEnabled,
       reducedMotion: this.reducedMotion,
@@ -837,6 +856,62 @@ export class TillFlowStore {
   }
 
   /**
+   * M8C `assistant_answer` (docs/67 §3.2): accepted ONLY for the active run (same `voice_id`,
+   * after the `listening` ACK). Ends the session exactly like `voice_proposal` (the mic is
+   * closed if the result raced a `processing` frame). Never sends anything. Returns whether
+   * the frame was accepted; anything else is stale and dropped by the caller.
+   */
+  handleAssistantAnswer(message: AssistantAnswerMessage): boolean {
+    if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
+      return false
+    }
+    this.recordVoiceResultReceived(message.voice_id)
+    this.cancelMotionSequence()
+    this.stopNativeCaptureIfActive('assistant_answer')
+    this.clearVoiceTimers()
+    this.lastAcceptedVoiceId = message.voice_id
+    this.voice = null
+    this.voiceError = null
+    this.lastEventLabel = `assistant:answer(${message.voice_id},${message.query})`
+    this.emit()
+    return true
+  }
+
+  /**
+   * M8C `assistant_clarify` (docs/67 §3.2): accepted ONLY for the active run (same
+   * `voice_id`). Ends the session; the navigator replaces the shown proposal with a
+   * clarification state that never keeps an unconfirmed customer. Never sends anything.
+   */
+  handleAssistantClarify(message: AssistantClarifyMessage): boolean {
+    if (!this.voice || this.voice.phase === 'starting' || this.voice.voiceId !== message.voice_id) {
+      return false
+    }
+    this.recordVoiceResultReceived(message.voice_id)
+    this.cancelMotionSequence()
+    this.stopNativeCaptureIfActive('assistant_clarify')
+    this.clearVoiceTimers()
+    this.lastAcceptedVoiceId = message.voice_id
+    this.voice = null
+    this.voiceError = null
+    this.lastEventLabel = `assistant:clarify(${message.voice_id},${message.reason})`
+    this.emit()
+    return true
+  }
+
+  /**
+   * M8C `capture_stats` (docs/67 §3.2/§3.6): diagnostics for the active run or the last
+   * accepted run (the server sends it right after the result frame). Display only.
+   */
+  handleCaptureStats(message: CaptureStatsMessage): void {
+    const matchesActive = this.voice !== null && this.voice.voiceId === message.voice_id
+    const matchesAccepted = this.lastAcceptedVoiceId === message.voice_id
+    if (!matchesActive && !matchesAccepted) return
+    this.lastCaptureStats = { voiceId: message.voice_id, stats: { ...message.stats } }
+    this.lastEventLabel = `capture_stats(${message.voice_id})`
+    this.emit()
+  }
+
+  /**
    * M8B latency instrumentation: records when the voice result frame (`voice_proposal`,
    * `voice_navigate`, or voice `error`) was received so `recordVoiceResultVisible()` can
    * compute the client render-commit delta (`eos->visible = eos_to_result_ms + clientDeltaMs`).
@@ -924,6 +999,7 @@ export class TillFlowStore {
     this.voiceError = null
     this.lastAcceptedVoiceId = null
     this.lastVoiceMetrics = null
+    this.lastCaptureStats = null
     this.lastVoiceResultId = null
     this.lastVoiceResultReceivedAtMs = null
     this.lastVoiceClientDeltaMs = null

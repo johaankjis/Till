@@ -19,6 +19,7 @@ import { displayRefForCode, toAsciiSafe } from './codes'
 import type { TillFlowState } from './flow-state'
 import { validateConfirmCustomerIdentity } from './lens-view-model'
 import { formatGram, isValidNanoString } from './money'
+import { DEFAULT_SILENCE_MS, type AssistantItem, type ClarifyReason, type QueryKind } from './assistant-contract'
 import {
   MAX_ORDER_NANO,
   type ConfirmDraftMessage,
@@ -185,6 +186,8 @@ export interface BackendCapabilities {
   readonly getOrder: boolean
   /** M8B: `voice_navigate` capability advertised in `snapshot.capabilities`. */
   readonly voiceNavigate: boolean
+  /** M8C (docs/67 §3.1): `assistant` capability; Ask Till runs and `assistant_*` frames. */
+  readonly assistant: boolean
 }
 
 /**
@@ -200,7 +203,36 @@ export function backendCapabilities(flow: Pick<TillFlowState, 'snapshot'>): Back
     listOrders: has('list_orders'),
     getOrder: has('get_order'),
     voiceNavigate: has('voice_navigate'),
+    assistant: has('assistant'),
   }
+}
+
+/**
+ * M8C (docs/67 §3.5/§3.7): the configured silence window in ms. The backend endpointer is
+ * the ONLY automatic stop; the fallbacks keep pre-M8C snapshots honest (`endpoint_ms` from
+ * M8B, then the contract default 700 ms).
+ */
+export function endpointSilenceMs(
+  flow: Pick<TillFlowState, 'snapshot'>,
+  ackEndpoint?: { silence_ms: number } | null,
+): number {
+  if (ackEndpoint && Number.isSafeInteger(ackEndpoint.silence_ms) && ackEndpoint.silence_ms > 0) {
+    return ackEndpoint.silence_ms
+  }
+  const endpoint = flow.snapshot?.voice?.endpoint
+  if (endpoint && Number.isSafeInteger(endpoint.silence_ms) && endpoint.silence_ms > 0) {
+    return endpoint.silence_ms
+  }
+  const legacy = flow.snapshot?.voice?.endpoint_ms
+  if (typeof legacy === 'number' && Number.isSafeInteger(legacy) && legacy > 0) return legacy
+  return DEFAULT_SILENCE_MS
+}
+
+/** `Stops after 0.7s quiet` (docs/67 §3.7); always <= 28 printable-ASCII chars. */
+export function silenceLine(silenceMs: number): string {
+  const seconds = silenceMs / 1000
+  const text = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1)
+  return `Stops after ${text}s quiet`
 }
 
 export interface MerchantGateFlags {
@@ -213,6 +245,23 @@ export const DEFAULT_MERCHANT_GATES: MerchantGateFlags = Object.freeze({
   longPress: false,
   menu: false,
 })
+
+/**
+ * M8C (docs/67 §5): the designed-but-disabled Ask Till long press NEVER fires on the
+ * financial cards, the celebration screen, or any guard screen. `ASSISTANT_LONG_PRESS_ENABLED`
+ * (assistant-contract.ts, manager-owned) stays false until the input event is verified on
+ * the simulator.
+ */
+export const ASSISTANT_LONG_PRESS_BLOCKED_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScreenId>([
+  'CONFIRM_CHARGE',
+  'CONFIRM_BLOCKED',
+  'CANCEL_CONFIRM',
+  'PAID_CELEBRATION',
+  'BOOT_CONNECTING',
+  'GUARD_UNPAIRED',
+  'GUARD_ORIGIN',
+  'GUARD_OFFLINE',
+])
 
 export interface SelectedCustomer {
   readonly customerId: number | null
@@ -327,6 +376,11 @@ export interface MerchantNavState {
   readonly voice: VoiceChargeState
   /** M8: which hub fields the last `[Use in New Charge ->]` filled (display only; cleared off-hub). */
   readonly voiceFilled: VoiceFilled | null
+  /**
+   * M8C (docs/67 §3.1): the `endpoint` object from the most recent `listening` ACK (it
+   * overrides the snapshot's `voice.endpoint` for the silence hint); null until heard.
+   */
+  readonly voiceEndpoint: { silence_ms: number; no_speech_ms: number; max_ms: number; mode: 'rms-adaptive' } | null
 }
 
 // ---------------------------------------------------------------------------
@@ -336,9 +390,19 @@ export interface MerchantNavState {
 /**
  * Stored voice phase. `ACTIVE` means a store voice session is running; its STARTING /
  * LISTENING / PROCESSING sub-state comes from `flow.voice.phase`. `IDLE` renders as READY or
- * NOT_CONFIGURED depending on the mic gate.
+ * NOT_CONFIGURED depending on the mic gate. M8C adds the two assistant result phases:
+ * `ANSWER` (a read-only `assistant_answer`) and `CLARIFY` (an `assistant_clarify` pick list,
+ * which never keeps a previously shown unknown customer).
  */
-export type VoiceChargePhase = 'IDLE' | 'ACTIVE' | 'PROPOSAL' | 'AMBIGUITY' | 'REFUSED' | 'ERROR'
+export type VoiceChargePhase =
+  | 'IDLE'
+  | 'ACTIVE'
+  | 'PROPOSAL'
+  | 'AMBIGUITY'
+  | 'ANSWER'
+  | 'CLARIFY'
+  | 'REFUSED'
+  | 'ERROR'
 
 export type VoiceChargeSubstate =
   | 'NOT_CONFIGURED'
@@ -349,6 +413,8 @@ export type VoiceChargeSubstate =
   | 'PROPOSAL_COMPLETE'
   | 'PROPOSAL_PARTIAL'
   | 'AMBIGUITY'
+  | 'ANSWER'
+  | 'CLARIFY'
   | 'REFUSED'
   | 'VOICE_ERROR'
 
@@ -361,6 +427,8 @@ export const VOICE_CHARGE_SUBSTATES: readonly VoiceChargeSubstate[] = Object.fre
   'PROPOSAL_COMPLETE',
   'PROPOSAL_PARTIAL',
   'AMBIGUITY',
+  'ANSWER',
+  'CLARIFY',
   'REFUSED',
   'VOICE_ERROR',
 ])
@@ -403,6 +471,10 @@ export interface VoiceChargeState {
   readonly base: VoiceBase | null
   /** The current merged proposal; kept across REFUSED/ERROR so Speak Again merges onto it. */
   readonly proposal: VoiceProposalView | null
+  /** M8C: the read-only assistant answer on screen (phase ANSWER). */
+  readonly answer: AssistantAnswerView | null
+  /** M8C: the clarification on screen (phase CLARIFY); never keeps an unknown customer. */
+  readonly clarify: AssistantClarifyView | null
   /** Whether the CURRENT/last run is a simulated one (companion preview only). */
   readonly simulation: boolean
   readonly refusal: { readonly transcript: string; readonly message: string } | null
@@ -415,10 +487,59 @@ export interface VoiceFilled {
   readonly simulation: boolean
 }
 
+// ---------------------------------------------------------------------------
+// M8C Ask Till assistant results (docs/67 §3.2, §5)
+// ---------------------------------------------------------------------------
+
+/** A stored `assistant_answer`: read-only; lines/items render exactly as the server sent them. */
+export interface AssistantAnswerView {
+  readonly voiceId: string
+  readonly query: QueryKind
+  readonly title: string
+  readonly lines: readonly string[]
+  readonly items: readonly AssistantItem[]
+  readonly transcript: string
+  readonly simulation: boolean
+}
+
+/**
+ * A stored `assistant_clarify`. `amountNano` is the amount Ask Till already showed when the
+ * run started (kept per docs/67 §3.4 rule 2); the customer is always cleared — the seller
+ * must pick one of `candidates` before any proposal is complete.
+ */
+export interface AssistantClarifyView {
+  readonly voiceId: string
+  readonly reason: ClarifyReason
+  readonly question: string
+  readonly heard: string | null
+  readonly candidates: readonly CustomerRosterEntry[]
+  readonly amountNano: string | null
+  readonly transcript: string
+  readonly simulation: boolean
+}
+
+/** Answer rows: page 0..(linesPages-1) show the sent lines, then one row per 2-item page. */
+export function answerPageCount(answer: AssistantAnswerView | null): number {
+  if (answer === null) return 0
+  const linesPages = Math.max(1, Math.ceil(answer.lines.length / 2))
+  const itemPages = Math.ceil(answer.items.length / 2)
+  return linesPages + itemPages
+}
+
+export function answerPageRowId(page: number): string {
+  return `page:${page}`
+}
+
+export function isAnswerPageRowId(rowId: string): boolean {
+  return rowId.startsWith('page:')
+}
+
 export const IDLE_VOICE_CHARGE: VoiceChargeState = Object.freeze({
   phase: 'IDLE',
   base: null,
   proposal: null,
+  answer: null,
+  clarify: null,
   simulation: false,
   refusal: null,
   error: null,
@@ -573,20 +694,6 @@ export const VOICE_NAVIGATE_ROUTE_MAP: Readonly<Record<VoiceNavigateTarget, Merc
 })
 
 /**
- * M8B: main screens from which the seller can start voice when `voice_navigate` is supported
- * (never on CONFIRM_CHARGE, CANCEL_CONFIRM, CONFIRM_BLOCKED, PAID_CELEBRATION, or guard screens).
- */
-export const VOICE_ENTRY_SCREENS: ReadonlySet<MerchantScreenId> = new Set<MerchantScreenId>([
-  'HOME_DASHBOARD',
-  'NEW_CHARGE_HUB',
-  'ACTIVE_ORDER_QUEUE',
-  'HISTORY_LIST',
-  'DAILY_SUMMARY',
-  'SETTINGS_STATUS',
-  'VOICE_CHARGE',
-])
-
-/**
  * M8B brief destination acknowledgement shown on `footer[1]` (`<= 22` chars):
  * `VOICE -> HOME`..`VOICE -> CUSTOMERS` (or `SIM VOICE -> ...` for simulated runs).
  */
@@ -625,6 +732,7 @@ export function initialNavState(): MerchantNavState {
     notice: null,
     voice: IDLE_VOICE_CHARGE,
     voiceFilled: null,
+    voiceEndpoint: null,
   }
 }
 
@@ -864,7 +972,6 @@ export function orderRowId(code: string): string {
 export function computeRows(screen: MerchantScreenId, ctx: RowContext): MerchantRow[] {
   const { nav, flow } = ctx
   const caps = backendCapabilities(flow)
-  const voiceRow = caps.voiceNavigate ? [row('voice', 'Voice Charge', 'Voice')] : []
   switch (screen) {
     case 'BOOT_CONNECTING':
       return [row('retry', 'Retry Handshake')]
@@ -873,30 +980,25 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
     case 'GUARD_OFFLINE':
       return [row('retry', 'Retry Connection')]
     case 'HOME_DASHBOARD':
+      // M8C (docs/67 §5): Ask Till is row 1 and the ONLY voice entry point; the M8B voice
+      // rows on every other screen are gone. Default focus rules are unchanged (docs/48):
+      // Active Queue when alerts exist, otherwise New Charge (see defaultFocusId).
       return [
+        row('voice', 'Ask Till'),
         row('new', '+ New Charge'),
         row('queue', `Active Queue (${flow.openOrders.length})`, 'Active Queue'),
         row('history', 'History'),
         row('summary', 'Today Summary'),
         row('status', 'System Status'),
-        row('voice', 'Voice Charge'),
       ]
-    case 'NEW_CHARGE_HUB': {
-      // M8B (docs/61 §3 C-7, docs/63): while a Prepare is pending (`awaitingPrepare` or
-      // `prepareInFlight`), voice is not offered on the hub so it is unreachable until the
-      // server replies or the request fails.
-      const hubVoiceRow =
-        caps.voiceNavigate && !nav.awaitingPrepare && !flow.prepareInFlight
-          ? [row('voice', 'Voice Charge', 'Voice')]
-          : []
+    case 'NEW_CHARGE_HUB':
+      // M8C: no voice row on the hub; Ask Till is reached from Home row 1 only.
       return [
         row('prepare', 'Prepare Draft ->'),
         row('customer', 'Customer'),
         row('amount', 'Amount'),
-        ...hubVoiceRow,
         row('home', '< Back Home'),
       ]
-    }
     case 'CUSTOMER_SELECT': {
       const roster = customerRoster(flow)
       if (roster === null) {
@@ -944,7 +1046,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
     case 'ACTIVE_ORDER_QUEUE': {
       const order = resolveQueueOrder(nav, flow)
       if (!order) {
-        return [row('new', '+ New Charge'), ...voiceRow, row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), row('home', '< Back Home')]
       }
       const ref = orderRef(order, flow)
       const total = flow.openOrders.length
@@ -955,8 +1057,8 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       const newCharge = row('new', '+ New Charge')
       const home = row('home', '< Back Home')
       return order.status === 'underpaid'
-        ? [inspect, cancel, ...next, newCharge, ...voiceRow, home]
-        : [newCharge, cancel, inspect, ...next, ...voiceRow, home]
+        ? [inspect, cancel, ...next, newCharge, home]
+        : [newCharge, cancel, inspect, ...next, home]
     }
     case 'CANCEL_CONFIRM': {
       const cancel = nav.cancel
@@ -982,7 +1084,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           : []
       const all = historyOrders(flow, 'ALL', paged)
       if (all.length === 0) {
-        return [row('new', '+ New Charge'), ...older, ...voiceRow, row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), ...older, row('home', '< Back Home')]
       }
       const filtered = historyOrders(flow, nav.historyFilter, paged)
       return [
@@ -992,7 +1094,6 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           return row(orderRowId(order.code), `Inspect ${ref}`, 'Inspect Order')
         }),
         ...older,
-        ...voiceRow,
         row('home', '< Back Home'),
       ]
     }
@@ -1007,14 +1108,12 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       return [
         row('orders', 'View Today Orders'),
         row('new', '+ New Charge'),
-        ...voiceRow,
         row('home', '< Back Home'),
       ]
     case 'SETTINGS_STATUS':
       return [
         row('page', nav.settingsPage === 2 ? 'Page 1: Status' : 'Page 2: Gates'),
         row('sync', 'Request Snapshot'),
-        ...voiceRow,
         row('home', '< Back Home'),
       ]
     case 'VOICE_CHARGE':
@@ -1039,6 +1138,10 @@ export function voiceChargeSubstate(ctx: RowContext): VoiceChargeSubstate {
       return v.proposal ? proposalSubstate(v.proposal) : 'READY'
     case 'AMBIGUITY':
       return 'AMBIGUITY'
+    case 'ANSWER':
+      return v.answer ? 'ANSWER' : 'READY'
+    case 'CLARIFY':
+      return v.clarify ? 'CLARIFY' : 'READY'
     case 'REFUSED':
       return 'REFUSED'
     case 'ERROR':
@@ -1082,6 +1185,27 @@ function voiceChargeRows(ctx: RowContext): MerchantRow[] {
         ...again,
         row('home', '< Back Home'),
       ]
+    case 'ANSWER': {
+      // M8C: read-only pages (answer lines, then 2-item pages); Click on a page does nothing.
+      const answer = ctx.nav.voice.answer
+      const pages = answerPageCount(answer)
+      const linesPages = answer ? Math.max(1, Math.ceil(answer.lines.length / 2)) : 0
+      const pageRows =
+        answer !== null
+          ? Array.from({ length: pages }, (_, i) =>
+              row(answerPageRowId(i), i < linesPages ? 'Answer (read only)' : 'Payments (read only)'),
+            )
+          : []
+      return [...pageRows, ...again, row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+    }
+    case 'CLARIFY': {
+      // M8C: the candidates are a pick list, plus Speak Again and Back (docs/67 §5).
+      const clarify = ctx.nav.voice.clarify
+      const candidateRows = (clarify?.candidates ?? []).map(c =>
+        row(voiceCandidateRowId(c.customer_id), 'Use Customer ->', 'Use Customer'),
+      )
+      return [...candidateRows, ...again, row('home', '< Back Home')]
+    }
     case 'REFUSED':
     case 'VOICE_ERROR':
       return [...again, ...previous, row('new', 'Go to + New Charge'), row('home', '< Back Home')]
@@ -1152,11 +1276,13 @@ export function defaultFocusId(screen: MerchantScreenId, ctx: RowContext): strin
           : sub === 'LISTENING' ? 'stop'
             : sub === 'STARTING' || sub === 'PROCESSING' ? 'cancel'
               : sub === 'PROPOSAL_COMPLETE' || sub === 'PROPOSAL_PARTIAL' ? 'use'
-                : sub === 'VOICE_ERROR' && (nav.voice.error?.kind === 'format' || nav.voice.error?.kind === 'watcher' || nav.voice.error?.kind === 'limit')
-                  ? 'new'
-                  : sub === 'REFUSED' || sub === 'VOICE_ERROR' ? 'again'
-                    : sub === 'AMBIGUITY' ? rows[0]?.id ?? 'home'
-                      : 'new'
+                : sub === 'ANSWER' ? answerPageRowId(0)
+                  : sub === 'CLARIFY' ? rows[0]?.id ?? 'home'
+                    : sub === 'VOICE_ERROR' && (nav.voice.error?.kind === 'format' || nav.voice.error?.kind === 'watcher' || nav.voice.error?.kind === 'limit')
+                      ? 'new'
+                      : sub === 'REFUSED' || sub === 'VOICE_ERROR' ? 'again'
+                        : sub === 'AMBIGUITY' ? rows[0]?.id ?? 'home'
+                          : 'new'
       return rows.some(r => r.id === preferred) ? preferred : rows[0]?.id ?? null
     }
     default:
