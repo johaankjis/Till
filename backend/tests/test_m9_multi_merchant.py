@@ -891,3 +891,16 @@ def test_two_merchant_fixture_refuses_a_non_mock_database(tmp_path):
         engine.provision_seller("Real", FRESH_WALLET)
     with pytest.raises(RuntimeError, match="mock-only"):
         add_two_merchants(live)
+
+
+def test_cli_suspend_and_activate_deny_then_restore_the_merchant(world):
+    """docs/75 (D-8 decision): mock-only `suspend`/`activate`; identity stays credential-derived."""
+    assert world.client.get("/seller/today", headers=auth(world.tokens[2])).status_code == 200
+    out = cli("suspend", "--merchant", "2", database=world.database)
+    assert out.returncode == 0 and "Merchant 2: suspended" in out.stdout
+    assert world.client.get("/seller/today", headers=auth(world.tokens[2])).status_code == 401
+    assert world.client.get(mc.ROUTE_ME, headers=auth(world.keys[2])).status_code in (401, 403)
+    assert world.client.get("/seller/today", headers=auth(world.tokens[1])).status_code == 200  # merchant 1 unaffected
+    out = cli("activate", "--merchant", "2", database=world.database)
+    assert out.returncode == 0 and "Merchant 2: active" in out.stdout
+    assert world.client.get("/seller/today", headers=auth(world.tokens[2])).status_code == 200

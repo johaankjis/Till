@@ -409,7 +409,7 @@ class TestProvenance:
         routes = [line for line in source.splitlines() if "@app." in line]
         assert routes and not [r for r in routes if any(word in r.lower() for word in forbidden)]
         cli = (BACKEND / "app" / "cli.py").read_text()
-        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"]' in cli  # no record/profile commands
+        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start", "suspend", "activate"]' in cli  # no record/profile commands
 
 
 # ---------------------------------------------------------------------------

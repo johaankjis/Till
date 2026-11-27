@@ -688,7 +688,7 @@ def run_cli(*args):
 class TestFixturesCommand:
     def test_operator_cli_command_list_is_unchanged(self):
         cli = (BACKEND / "app" / "cli.py").read_text()
-        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"]' in cli
+        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start", "suspend", "activate"]' in cli
 
     def test_registers_demo_customers_idempotently(self, tmp_path):
         database = tmp_path / "mock.db"

@@ -1104,5 +1104,5 @@ class TestOfflineCli:
         from app import main as main_module
         routes = [line for line in inspect.getsource(main_module).splitlines() if "@app." in line]
         assert not [r for r in routes if "correction" in r.lower()]
-        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"]' in (BACKEND / "app" / "cli.py").read_text()
+        assert 'choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start", "suspend", "activate"]' in (BACKEND / "app" / "cli.py").read_text()
         assert "allocation_correction" not in (BACKEND / "app" / "watcher.py").read_text()

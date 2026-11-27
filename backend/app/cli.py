@@ -13,12 +13,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start"])
+        choices=["provision", "pair", "revoke", "migrate", "register-merchant", "merchant-key", "merchants", "telegram-start", "suspend", "activate"])
     parser.add_argument("--database", default=os.environ.get("DATABASE_PATH", "./till.db"))
     parser.add_argument("--backup-verified", action="store_true",
                         help="migrate: confirm Till is stopped and a whole-database backup was taken and verified")
     # M9 (docs/72 §9): merchant commands. register-merchant, merchant-key and telegram-start are mock-only.
-    parser.add_argument("--merchant", type=int, default=1, help="pair, revoke, merchant-key: merchant id (default 1)")
+    parser.add_argument("--merchant", type=int, default=1, help="pair, revoke, merchant-key, suspend, activate: merchant id (default 1)")
     parser.add_argument("--name", help="register-merchant: display name")
     parser.add_argument("--wallet", help="register-merchant: receiving wallet address (never a seed phrase or key)")
     parser.add_argument("--timezone", help="register-merchant: IANA time zone, e.g. Europe/London")
@@ -30,7 +30,7 @@ def main():
     args = parser.parse_args()
     if args.command == "migrate":
         return migrate(args.database, args.backup_verified)
-    if args.command in ("register-merchant", "merchant-key", "telegram-start", "merchants"):
+    if args.command in ("register-merchant", "merchant-key", "telegram-start", "merchants", "suspend", "activate"):
         return merchant_command(args)
     Path(args.database).resolve().parent.mkdir(parents=True, exist_ok=True)
     with OrderEngine(args.database) as engine:
@@ -87,6 +87,11 @@ def merchant_command(args):
                 print(f"Merchant {args.merchant}: a new console key replaces any previous one (the old key "
                       "stops working).")
                 _emit_key(key, args.key_file)
+            elif args.command in ("suspend", "activate"):
+                # docs/75 (D-8): mock-only operator switch; a suspended merchant is denied everywhere.
+                status = merchants.STATUS_SUSPENDED if args.command == "suspend" else merchants.STATUS_ACTIVE
+                merchant = engine.set_merchant_status(args.merchant, status)
+                print(f"Merchant {merchant['id']}: {merchant['status']}")
             elif args.command == "merchants":
                 for m in engine.merchants():
                     print(f"{m['id']}\t{m['display_name']}\t{merchants.wallet_short(m['wallet_address'])}\t"

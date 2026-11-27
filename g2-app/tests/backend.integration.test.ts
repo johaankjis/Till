@@ -176,7 +176,7 @@ describe.skipIf(!enabled)('full G2 client over localhost backend WebSocket (exte
     await until(() => screen() === 'HOME_DASHBOARD' && app.getState().flow.snapshot !== null, 'merchant home')
     const snap = app.getState().flow.snapshot!
     // M8 backend: voice proposes form values only (docs/57); the merchant client detects it at runtime.
-    expect(snap.capabilities).toEqual(['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate', 'assistant'])
+    expect(snap.capabilities).toEqual(['prepare_params', 'customers', 'list_orders', 'get_order', 'voice_proposal', 'voice_navigate', 'assistant', 'merchants'])
     expect(snap.voice).toEqual({ live_configured: false, stack: 'offline', endpoint_ms: 1500, endpoint: { silence_ms: 1500, no_speech_ms: 6000, max_ms: 30000, mode: 'rms-adaptive' } })
     expect(snap.customers!.map(c => c.username)).toEqual(['alex', 'bob', 'maria_coffee_roasters', 'merchant_vip_customer_dubai_2026'])
     expect(JSON.stringify(snap.customers)).not.toContain('chat')
