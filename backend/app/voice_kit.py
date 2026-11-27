@@ -44,7 +44,7 @@ from .charge_parser import DEFAULT_EFFORT, EFFORTS
 ALLOWED_MODELS = ("claude-opus-5-5", "claude-haiku-5-5")
 STACKS = ("direct", "or-nova3", "or-parakeet", "or-gemini-audio")
 OPENROUTER_STACKS = STACKS[1:]
-INTENT_MODELS = ("anthropic/claude-haiku-5.5", "google/gemini-3.5-flash-lite")
+from .openrouter import DEFAULT_INTENT_MODEL, INTENT_MODELS  # noqa: E402  (docs/66 registry)
 DEFAULT_ENDPOINT_MS = 700
 #: Extra synthetic mock customers for the voice acceptance (V-2 johaan, V-6 ambiguity with
 #: maria_coffee_roasters). Ids are synthetic; these customers can never receive a payment.
@@ -126,7 +126,7 @@ def check_live_flags(args) -> bool:
         raise KitRefused("or-gemini-audio has a fixed model and no keyterms: --intent-model and "
                          "--stt-keyterms are refused; nothing was read")
     if args.intent_model is not None and args.intent_model not in INTENT_MODELS:
-        raise KitRefused("--intent-model must be anthropic/claude-haiku-5.5 or google/gemini-3.5-flash-lite")
+        raise KitRefused("--intent-model must be one of: " + ", ".join(INTENT_MODELS))
     return True
 
 
@@ -234,7 +234,7 @@ def describe_voice(args, live: bool) -> str:
         models = "google/gemini-3.6-flash (audio)"
     else:
         stt = "deepgram/nova-3" if stack == "or-nova3" else "nvidia/parakeet-tdt-0.6b-v3"
-        models = f"{stt} + {args.intent_model or INTENT_MODELS[0]}"
+        models = f"{stt} + {args.intent_model or DEFAULT_INTENT_MODEL}"
     return f"LIVE OpenRouter {stack}: {models}; paid API calls per utterance"
 
 

@@ -48,11 +48,16 @@ from .stt import DeepgramSTTAdapter, roster_keyterms
 from .voice import VoiceSession
 from .voice_bench import (DEFAULT_LEDGER, EVAL_SET, NANO_USD, TOTAL_CAP_USD, TOOL_NAME, TOOL_OVERHEAD_TOKENS,
                           BenchRefused, MockTransport, cost_nano_usd, load_eval_set, percentile, usd)
-from .voice_contracts import AudioFormat, MAX_AUDIO_BYTES, VoiceError
+from .voice_contracts import AudioFormat, MAX_AUDIO_BYTES, TranscriptEvent, VoiceError
 from .voice_intent import NAV_TABLE_VERSION, normalize
 from .voice_spend import MSG_SPEND_REACHED, MSG_SPEND_UNAVAILABLE, SpendGuard
 
-STACKS = {"A": "or-nova3", "B": "or-parakeet", "C": "or-gemini-audio", "D": "direct"}
+STACKS = {"A": "or-nova3", "B": "or-parakeet", "C": "or-gemini-audio", "D": "direct", "T": "text intent"}
+#: docs/66: a small mixed sample (charges incl. exact decimals and corrections, model-only and local
+#: navigation, ambiguity, refusals, must-not-navigate, injection) for cheap paid smoke runs.
+SMOKE_CASES = ("plain-01", "plain-08", "plain-09", "nat-01", "nat-04", "nat-13", "cor-01", "act-01", "amb-01",
+               "ctx-01", "ctx-02", "nav-today-02", "nav-pending-01", "nav-today-06", "nav-status-05",
+               "act-09", "mnn-01", "mnn-02", "send-03", "lim-01", "cur-01", "inj-01")
 D_CLAUDE_MODEL = "claude-haiku-5-5"
 TARGET_MS = {"navigate": 1000, "charge": 2000}
 CHUNK_BYTES = 3200  # 100 ms of 16 kHz s16le mono
@@ -115,14 +120,21 @@ class MockOpenRouter:
         fmt = request.get("response_format", {})
         self._check(fmt.get("type") == "json_schema" and fmt.get("json_schema", {}).get("strict") is True,
                     "strict json_schema")
-        self._check(request.get("provider") == {"require_parameters": True, "data_collection": "deny"},
-                    "chat provider")
+        model = request.get("model")
+        self._check(model in orr.INTENT_MODELS or model == orr.GEMINI_AUDIO, "chat model")
+        self._check(request.get("provider") == orr.chat_provider(model), "chat provider")
+        expected_reasoning = orr.REASONING.get(model)
+        if model != orr.HAIKU:  # Haiku's default-reasoning behaviour is modelled below instead
+            self._check(request.get("reasoning") == expected_reasoning, "reasoning")
+        schema_text = json.dumps(request.get("response_format", {}))
+        if model.startswith("anthropic/"):
+            self._check('"type": ["' not in schema_text, "anthropic schema has a type array")
         self._check(request.get("max_tokens") == orr.MAX_TOKENS.get(request.get("model")), "max_tokens")
         output = scripted_intent(case)
         content = request["messages"][1]["content"]
-        if request.get("model") == orr.GEMINI_AUDIO:
-            self._check(request.get("reasoning") == {"effort": "minimal"}, "reasoning")
-            self._check(type(content) is list and content[1].get("type") == "input_audio", "audio part")
+        if type(content) is list:  # stack C: audio intent
+            self._check(model == orr.GEMINI_AUDIO, "audio intent model")
+            self._check(content[1].get("type") == "input_audio", "audio part")
             self._audio(content[1].get("input_audio"))
             output = {"transcript": case["transcript"], **output}
         else:
@@ -255,6 +267,7 @@ class Outcome:
     #: facts of each paid request (status, finish reasons, tokens, provider error). No key, body or audio.
     stage: str | None = None
     reason: str | None = None
+    expected: str | None = None
     requests: list = field(default_factory=list)
 
 
@@ -269,8 +282,21 @@ class Stack:
     realtime: bool = False
 
 
+def expected_summary(case: dict) -> str:
+    """What a correct answer looks like, in the same words as the progress line."""
+    expect = case["expect"]
+    cls = expected_class(case)
+    if cls == "navigate":
+        return f"navigate {expect.get('target')}"
+    if cls == "charge":
+        picks = expect.get("candidates") or []
+        return (f"charge {expect.get('username') or '-'} {expect.get('amount_nano') or '-'}"
+                + (f" pick {','.join(sorted(picks))}" if picks else ""))
+    return "refusal"
+
+
 async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> Outcome:
-    outcome = Outcome(case["id"])
+    outcome = Outcome(case["id"], expected=expected_summary(case))
     for mock in stack.mocks:
         mock.case = case
     voice = VoiceSession(stack.parser, lambda: roster)
@@ -289,7 +315,7 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
     client = stack.client
     first_diag = len(client.diagnostics) if client is not None else 0
     try:
-        outcome.stage = "stt" if stack.letter in "ABD" else "audio_intent"
+        outcome.stage = "audio_intent" if stack.letter == "C" else "stt"
         session = await adapter.start(AudioFormat(), on_event)
         for offset in range(0, len(pcm), CHUNK_BYTES):
             await session.feed(pcm[offset:offset + CHUNK_BYTES])
@@ -407,12 +433,12 @@ def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
 # --------------------------------------------------------------------------- stacks
 
 def build_stacks(letters, *, offline: bool, intent_model: str, stt_keyterms: bool, keys: dict | None = None,
-                 guard: SpendGuard | None = None, cases=None) -> list[Stack]:
+                 guard: SpendGuard | None = None, cases=None, text_models=()) -> list[Stack]:
     keys = keys or {}
     stacks = []
     mock_or = MockOpenRouter() if offline else None
     client = None
-    if any(letter in "ABC" for letter in letters):
+    if any(letter in "ABCT" for letter in letters):
         client = orr.OpenRouterClient(MOCK_KEY if offline else keys["openrouter"],
                                       transport=mock_or, spend=None if offline else guard)
     for letter in letters:
@@ -421,6 +447,12 @@ def build_stacks(letters, *, offline: bool, intent_model: str, stt_keyterms: boo
             stacks.append(Stack(letter, STACKS[letter], orr.OpenRouterSTTFactory(client, model, keyterms=stt_keyterms),
                                 orr.OpenRouterIntentParser(client, intent_model), client,
                                 (mock_or,) if offline else ()))
+        elif letter == "T":
+            for index, model in enumerate(text_models, 1):
+                transcript = TranscriptSTTFactory()
+                stacks.append(Stack(f"T{index}", f"text {model}", transcript,
+                                    orr.OpenRouterIntentParser(client, model), client,
+                                    (transcript, mock_or) if offline else (transcript,)))
         elif letter == "C":
             stacks.append(Stack(letter, STACKS[letter], orr.GeminiAudioFactory(client), orr.AudioIntentOnlyParser(),
                                 client, (mock_or,) if offline else ()))
@@ -436,6 +468,39 @@ def build_stacks(letters, *, offline: bool, intent_model: str, stt_keyterms: boo
                 stacks.append(Stack(letter, STACKS[letter], _deepgram_factory(keys["deepgram"], None),
                                     GuardedChargeParser(claude, guard), None, (), realtime=True))
     return stacks
+
+
+class TranscriptSTTFactory:
+    """docs/66 text-only intent stacks (T1..Tn): the 'transcript' is the eval case's text, emitted at
+    finish with no audio upload and no network. Measures and compares intent models only."""
+
+    def __init__(self):
+        self.case = None
+        self.violations: list[str] = []
+
+    def __repr__(self):
+        return "TranscriptSTTFactory()"
+
+    def __call__(self, _text):
+        return self
+
+    async def start(self, audio_format, on_event):
+        factory = self
+
+        class Session:
+            simulation = False
+            metrics: dict = {}
+            charged_nano = 0
+
+            async def feed(self, pcm):
+                return None
+
+            async def finish(self):
+                await on_event(TranscriptEvent(" ".join(factory.case["transcript"].split()), True, True, False))
+
+            async def close(self):
+                return None
+        return Session()
 
 
 def _deepgram_factory(key, transport):
@@ -461,6 +526,8 @@ def progress_line(stack: Stack, index: int, total: int, o: Outcome, run_charged:
         what = f"charge {o.customer or '-'} {o.amount or '-'}" + (f" pick {','.join(o.candidates)}" if o.candidates else "")
     else:
         what = "refusal"
+    if o.expected and o.kind != "error" and not what.startswith(o.expected):
+        what += f" (want {o.expected})"
     facts = []
     for d in o.requests:
         bits = [str(d.get("kind")), f"http {d.get('status')}"]
@@ -583,7 +650,12 @@ def parse_args(argv=None):
     parser.add_argument("--allow-missing-clips", action="store_true",
                         help="Paid run: continue when some selected cases have no clip (default: refuse)")
     parser.add_argument("--quiet", action="store_true", help="No per-case progress lines on stderr")
-    parser.add_argument("--intent-model", default=orr.DEFAULT_INTENT_MODEL, choices=orr.INTENT_MODELS)
+    parser.add_argument("--intent-model", default=orr.DEFAULT_INTENT_MODEL, choices=orr.INTENT_MODELS,
+                        help="Text intent model for stacks A and B")
+    parser.add_argument("--text-models", help="Stack T: comma list of intent models to compare on the eval "
+                        "transcripts (no audio); default: --intent-model")
+    parser.add_argument("--sample", choices=("all", "smoke"), default="all",
+                        help="smoke: a fixed mixed set of %d cases" % len(SMOKE_CASES))
     parser.add_argument("--stt-keyterms", choices=("on", "off"), default="off")
     parser.add_argument("--endpoint-ms", type=int, default=700, help="Reported silence window (400-1500)")
     parser.add_argument("--authorize-paid-api", action="store_true")
@@ -600,23 +672,23 @@ def parse_args(argv=None):
 def stack_letters(text: str) -> list[str]:
     letters = [s.strip().upper() for s in (text or "").split(",") if s.strip()]
     if not letters or len(set(letters)) != len(letters) or any(s not in STACKS for s in letters):
-        raise BenchRefused("--stacks must be a comma list of A, B, C and D")
+        raise BenchRefused("--stacks must be a comma list of A, B, C, D and T")
     return letters
 
 
 def paid_plan(args, letters) -> None:
     if not args.authorize_paid_api:
         raise BenchRefused("Paid stack benchmarking needs --authorize-paid-api; nothing was read or sent")
-    if not args.audio_dir:
-        raise BenchRefused("Paid stack benchmarking needs --audio-dir; nothing was read or sent")
-    if any(s in "ABC" for s in letters) and not args.openrouter_key_file:
-        raise BenchRefused("Stacks A, B and C need --openrouter-key-file; nothing was read or sent")
+    if not args.audio_dir and any(s in "ABCD" for s in letters):
+        raise BenchRefused("Paid audio stacks need --audio-dir; nothing was read or sent")
+    if any(s in "ABCT" for s in letters) and not args.openrouter_key_file:
+        raise BenchRefused("Stacks A, B, C and T need --openrouter-key-file; nothing was read or sent")
     if "D" in letters and not (args.deepgram_key_file and args.claude_key_file):
         raise BenchRefused("Stack D needs --deepgram-key-file and --claude-key-file; nothing was read or sent")
     if "D" not in letters and (args.deepgram_key_file or args.claude_key_file):
         raise BenchRefused("--deepgram-key-file and --claude-key-file apply only to stack D; nothing was read")
-    if not any(s in "ABC" for s in letters) and args.openrouter_key_file:
-        raise BenchRefused("--openrouter-key-file applies only to stacks A, B and C; nothing was read")
+    if not any(s in "ABCT" for s in letters) and args.openrouter_key_file:
+        raise BenchRefused("--openrouter-key-file applies only to stacks A, B, C and T; nothing was read")
     if args.budget_usd is None or not math.isfinite(args.budget_usd) or not 0 < args.budget_usd <= TOTAL_CAP_USD:
         raise BenchRefused("--budget-usd must be greater than 0 and at most 5.00")
 
@@ -626,6 +698,11 @@ def main(argv=None, *, out=None) -> int:
     args = parse_args(argv)
     try:
         roster, cases = load_eval_set(args.eval_set)
+        if args.sample == "smoke":
+            by_id = {c["id"]: c for c in cases}
+            if any(i not in by_id for i in SMOKE_CASES):
+                raise BenchRefused("smoke sample names a case that is not in the eval set")
+            cases = [by_id[i] for i in SMOKE_CASES]
         if args.limit is not None:
             if args.limit < 1:
                 raise BenchRefused("--limit must be positive")
@@ -635,6 +712,10 @@ def main(argv=None, *, out=None) -> int:
             print(f"Wrote {count} cases (case_id<TAB>text) for macOS say; synthetic voices only", file=out)
             return 0
         letters = stack_letters(args.stacks)
+        text_models = [m.strip() for m in (args.text_models or args.intent_model).split(",") if m.strip()]
+        if "T" in letters and (not text_models or len(set(text_models)) != len(text_models)
+                               or any(m not in orr.INTENT_MODELS for m in text_models)):
+            raise BenchRefused("--text-models must be distinct models from: " + ", ".join(orr.INTENT_MODELS))
         if not 400 <= args.endpoint_ms <= 1500:
             raise BenchRefused("--endpoint-ms must be 400-1500")
         if len({c["transcript"].strip() for c in cases}) != len(cases):
@@ -660,7 +741,7 @@ def main(argv=None, *, out=None) -> int:
         if not args.offline:
             from .voice_kit import KitRefused, read_private_key_file
             try:
-                if any(s in "ABC" for s in letters):
+                if any(s in "ABCT" for s in letters):
                     keys["openrouter"] = read_private_key_file(args.openrouter_key_file, "OpenRouter key")
                 if "D" in letters:
                     keys["deepgram"] = read_private_key_file(args.deepgram_key_file, "Deepgram key")
@@ -672,10 +753,12 @@ def main(argv=None, *, out=None) -> int:
                 remaining = guard.remaining_nano()
             except VoiceError:
                 raise BenchRefused("Spend ledger is unreadable or locked; refusing (never reset it)") from None
-            print(f"PAID RUN: stacks {','.join(letters)}, intent {args.intent_model}, run budget "
+            print(f"PAID RUN: stacks {','.join(letters)}, intent {args.intent_model}"
+                  + (f", text models {','.join(text_models)}" if "T" in letters else "") + ", run budget "
                   f"${args.budget_usd:.2f}, spendable now {usd(remaining)}", file=out)
         stacks = build_stacks(letters, offline=args.offline, intent_model=args.intent_model,
-                              stt_keyterms=args.stt_keyterms == "on", keys=keys, guard=guard, cases=cases)
+                              stt_keyterms=args.stt_keyterms == "on", keys=keys, guard=guard, cases=cases,
+                              text_models=text_models if "T" in letters else ())
         keys.clear()
         results, stop = asyncio.run(run_stacks(stacks, cases, roster, clips,
                                                progress=None if args.quiet else sys.stderr, guard=guard))

@@ -97,7 +97,8 @@ def test_offline_mock_reproduces_haiku_default_reasoning(tmp_path, monkeypatch):
     out, err = io.StringIO(), io.StringIO()
     monkeypatch.setattr(vbs.sys, "stderr", err)
     path = tmp_path / "r.json"
-    code = vbs.main(["--offline", "--stacks", "A", "--limit", "2", "--json", str(path)], out=out)
+    code = vbs.main(["--offline", "--stacks", "A", "--limit", "2", "--intent-model", orr.HAIKU,
+                     "--json", str(path)], out=out)
     assert code == 0
     [stack] = json.loads(path.read_text())["stacks"].values()
     assert stack["metrics"]["errors"] == 2

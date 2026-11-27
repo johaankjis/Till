@@ -138,7 +138,7 @@ def key_file(tmp_path, name="or.key", value=OR_KEY, mode=0o600):
     (["--authorize-paid-api", "--audio-dir", "d", "--stacks", "A", "--openrouter-key-file", "k",
       "--claude-key-file", "k"], "only to stack D"),
     (["--authorize-paid-api", "--audio-dir", "d", "--stacks", "D", "--deepgram-key-file", "k", "--claude-key-file",
-      "k", "--openrouter-key-file", "k"], "only to stacks A, B and C"),
+      "k", "--openrouter-key-file", "k"], "only to stacks A, B, C and T"),
     (["--authorize-paid-api", "--audio-dir", "d", "--stacks", "A", "--openrouter-key-file", "k"], "--budget-usd"),
     (["--authorize-paid-api", "--audio-dir", "d", "--stacks", "A", "--openrouter-key-file", "k", "--budget-usd",
       "5.01"], "--budget-usd"),

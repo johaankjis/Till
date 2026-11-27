@@ -57,17 +57,42 @@ PARAKEET = "nvidia/parakeet-tdt-0.6b-v3"
 HAIKU = "anthropic/claude-haiku-5.5"
 FLASH_LITE = "google/gemini-3.5-flash-lite"
 GEMINI_AUDIO = "google/gemini-3.6-flash"
+GEMINI_FLASH = GEMINI_AUDIO  # docs/66: the same model as a text-only intent parser for A/B
+GEMINI_38_FLASH = "google/gemini-3.8-flash"
+GPT_OSS_120B = "openai/gpt-oss-120b"
+GPT_OSS_20B = "openai/gpt-oss-20b"
+MISTRAL_SMALL = "mistralai/mistral-small-2603"
+QWEN3_30B = "qwen/qwen3-30b-a3b-instruct-2507"
 STT_MODELS = (NOVA3, PARAKEET)
-INTENT_MODELS = (HAIKU, FLASH_LITE)
-DEFAULT_INTENT_MODEL = HAIKU
+#: Text intent models for stacks A/B (docs/66). Every one supports strict json_schema structured
+#: outputs on the providers listed in PROVIDERS_ONLY (OpenRouter endpoints API, 2026-11-27).
+INTENT_MODELS = (GEMINI_FLASH, HAIKU, FLASH_LITE, GEMINI_38_FLASH, GPT_OSS_120B, GPT_OSS_20B, MISTRAL_SMALL, QWEN3_30B)
+#: docs/66: Haiku 5.5 returned HTTP 400 on every intent request in the second paid run; Gemini 3.6
+#: Flash (stack C's model) is the default text intent parser until Haiku's rejection is explained.
+DEFAULT_INTENT_MODEL = GEMINI_FLASH
 
 #: Catalog prices (docs/61 §1, OpenRouter ``GET /api/v1/models``), as of this date. Reservations only.
 PRICES_AS_OF = "2026-11-27"
 #: nano-USD per audio second. Parakeet uses its most expensive provider (Together, $0.000025/s).
 STT_NANO_PER_SECOND = {NOVA3: Decimal("71666.7"), PARAKEET: Decimal("25000")}
 #: nano-USD per token (input, output); $X per M tokens == X * 1000 nano-USD per token.
-CHAT_NANO_PER_TOKEN = {HAIKU: (Decimal(100), Decimal(500)), FLASH_LITE: (Decimal(300), Decimal(2500)),
-                       GEMINI_AUDIO: (Decimal(750), Decimal(3750))}
+#: Worst listed price among the providers this request may use (PROVIDERS_ONLY), standard tier.
+CHAT_NANO_PER_TOKEN = {HAIKU: (Decimal(110), Decimal(550)), FLASH_LITE: (Decimal(300), Decimal(2500)),
+                       GEMINI_AUDIO: (Decimal(750), Decimal(3750)), GEMINI_38_FLASH: (Decimal(750), Decimal(3750)),
+                       GPT_OSS_120B: (Decimal(350), Decimal(750)), GPT_OSS_20B: (Decimal(75), Decimal(300)),
+                       MISTRAL_SMALL: (Decimal(165), Decimal(660)), QWEN3_30B: (Decimal(100), Decimal(300))}
+#: docs/66: requests are limited to providers whose endpoint lists ``structured_outputs``
+#: (``response_format`` alone is only a soft routing preference on OpenRouter). Base slugs never opt
+#: into flex/priority tiers. Haiku 5.5's Claude Platform on AWS and Amazon Bedrock endpoints lack
+#: structured outputs and are excluded.
+PROVIDERS_ONLY = {HAIKU: ("anthropic", "google-vertex", "azure"),
+                  FLASH_LITE: ("google-ai-studio", "google-vertex"),
+                  GEMINI_AUDIO: ("google-ai-studio", "google-vertex"),
+                  GEMINI_38_FLASH: ("google-ai-studio", "google-vertex"),
+                  GPT_OSS_120B: ("groq", "cerebras", "deepinfra", "together", "fireworks"),
+                  GPT_OSS_20B: ("groq", "deepinfra"),
+                  MISTRAL_SMALL: ("mistral",),
+                  QWEN3_30B: ("nebius", "siliconflow")}
 #: Gemini documents 32 audio tokens per second; reserve twice that (unverified for 3.6 Flash).
 AUDIO_TOKENS_PER_SECOND_WORST = 64
 #: Server-side additions (schema, chat template) on top of the request bytes (bytes >= tokens).
@@ -76,8 +101,13 @@ INPUT_OVERHEAD_TOKENS = 512
 #: Gemini 3 reasoning is mandatory with ``minimal`` its lowest effort. Claude Haiku 5.5 reasons by
 #: DEFAULT (``default_effort: medium``) and accepts ``none``: without an explicit ``none`` its
 #: thinking consumed the small output budget and every M8B intent request failed (docs/65).
-REASONING = {HAIKU: {"effort": "none"}, FLASH_LITE: {"effort": "minimal"}, GEMINI_AUDIO: {"effort": "minimal"}}
-MAX_TOKENS = {HAIKU: 256, FLASH_LITE: 512, GEMINI_AUDIO: 1024}
+#: Catalog minimums: gemini-3.8-flash and gpt-oss allow "low" at the lowest (mandatory); Mistral Small
+#: allows "none"; the Qwen instruct model has no reasoning control (None: no field sent).
+REASONING = {HAIKU: {"effort": "none"}, FLASH_LITE: {"effort": "minimal"}, GEMINI_AUDIO: {"effort": "minimal"},
+             GEMINI_38_FLASH: {"effort": "low"}, GPT_OSS_120B: {"effort": "low"}, GPT_OSS_20B: {"effort": "low"},
+             MISTRAL_SMALL: {"effort": "none"}, QWEN3_30B: None}
+MAX_TOKENS = {HAIKU: 256, FLASH_LITE: 512, GEMINI_AUDIO: 1024, GEMINI_38_FLASH: 2048, GPT_OSS_120B: 1024,
+              GPT_OSS_20B: 1024, MISTRAL_SMALL: 256, QWEN3_30B: 256}
 #: Reasoning tokens are billed as output; most providers count them against max_tokens. Margin for
 #: providers that do not.
 REASONING_MARGIN_TOKENS = 1024
@@ -430,8 +460,9 @@ def chat_worst_nano(model: str, text_bytes: int, max_tokens: int, pcm_bytes: int
     tokens_in = text_bytes + INPUT_OVERHEAD_TOKENS
     if pcm_bytes:
         tokens_in += math.ceil(pcm_bytes / BYTES_PER_SECOND) * AUDIO_TOKENS_PER_SECOND_WORST
-    reasoning = REASONING.get(model) or {}
-    tokens_out = max_tokens + (REASONING_MARGIN_TOKENS if reasoning.get("effort", "none") != "none" else 0)
+    reasoning = REASONING.get(model)
+    reasons = reasoning is not None and reasoning.get("effort") != "none"
+    tokens_out = max_tokens + (REASONING_MARGIN_TOKENS if reasons else 0)
     return int((price_in * tokens_in + price_out * tokens_out).to_integral_value(rounding="ROUND_CEILING"))
 
 
@@ -441,10 +472,35 @@ def _response_format(name: str, schema: dict) -> dict:
     return {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
 
 
+def anthropic_schema(schema: Any) -> Any:
+    """docs/66: an equivalent schema without JSON-Schema type arrays: ``{"type": [T, "null"]}`` (with
+    an optional enum) becomes ``anyOf`` of the non-null branch and ``{"type": "null"}``. Anthropic's
+    structured outputs document ``anyOf`` support; type arrays are not listed. Same instances valid."""
+    if type(schema) is list:
+        return [anthropic_schema(item) for item in schema]
+    if type(schema) is not dict:
+        return schema
+    out = {key: anthropic_schema(value) for key, value in schema.items()}
+    kinds = out.get("type")
+    if type(kinds) is list and "null" in kinds and len(kinds) == 2:
+        kind = next(k for k in kinds if k != "null")
+        branch = {"type": kind}
+        if "enum" in out:
+            branch["enum"] = [v for v in out.pop("enum") if v is not None]
+        del out["type"]
+        out["anyOf"] = [branch, {"type": "null"}]
+    return out
+
+
+def chat_provider(model: str) -> dict:
+    return {"require_parameters": True, "data_collection": "deny", "only": list(PROVIDERS_ONLY[model])}
+
+
 def _chat_payload(model: str, messages: list, schema_name: str, schema: dict) -> dict:
+    if model.startswith("anthropic/"):
+        schema = anthropic_schema(schema)
     payload = {"model": model, "messages": messages, "response_format": _response_format(schema_name, schema),
-               "max_tokens": MAX_TOKENS[model],
-               "provider": {"require_parameters": True, "data_collection": "deny"}}
+               "max_tokens": MAX_TOKENS[model], "provider": chat_provider(model)}
     if REASONING.get(model):
         payload["reasoning"] = dict(REASONING[model])
     return payload

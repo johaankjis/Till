@@ -25,7 +25,7 @@ def or_args(tmp_path, database, stack="or-nova3", *extra, gates=GATES, key=True)
 
 
 @pytest.mark.parametrize("stack,extra,models", [
-    ("or-nova3", [], "deepgram/nova-3 + anthropic/claude-haiku-5.5"),
+    ("or-nova3", [], "deepgram/nova-3 + google/gemini-3.6-flash"),
     ("or-parakeet", ["--intent-model", "google/gemini-3.5-flash-lite", "--stt-keyterms", "on"],
      "nvidia/parakeet-tdt-0.6b-v3 + google/gemini-3.5-flash-lite"),
     ("or-gemini-audio", ["--endpoint-ms", "500"], "google/gemini-3.6-flash (audio)"),
@@ -50,7 +50,7 @@ def test_openrouter_composition_details(tmp_path):
                                  "--openrouter-key-file", "k", "--stt-keyterms", "on"])
     voice = voice_kit.openrouter_voice(args, OR_KEY)
     parser, factory = voice["voice_parser"], voice["voice_stt_factory"]
-    assert isinstance(parser, orr.OpenRouterIntentParser) and parser.model == orr.HAIKU
+    assert isinstance(parser, orr.OpenRouterIntentParser) and parser.model == orr.DEFAULT_INTENT_MODEL == orr.GEMINI_FLASH
     assert isinstance(factory, orr.OpenRouterSTTFactory) and factory.model == orr.PARAKEET and factory.wants_keyterms
     assert parser.client is factory.client and parser.client.spend.ledger_path == vb.DEFAULT_LEDGER
     assert parser.client.spend.cap_usd == vb.TOTAL_CAP_USD

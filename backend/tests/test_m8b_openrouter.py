@@ -196,14 +196,22 @@ def test_intent_request_body(model, tmp_path):
     assert_key_only_in_header(call)
     body = json.loads(call["body"])
     assert call["url"] == orr.CHAT_URL and body["model"] == model
-    assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
+    # docs/66: only providers whose endpoint lists structured outputs; base slugs (no flex tier).
+    assert body["provider"] == {"require_parameters": True, "data_collection": "deny",
+                                "only": list(orr.PROVIDERS_ONLY[model])}
     assert body["response_format"]["type"] == "json_schema"
     schema = body["response_format"]["json_schema"]
     assert schema["strict"] is True and schema["schema"]["additionalProperties"] is False
-    assert body["max_tokens"] == orr.MAX_TOKENS[model] <= 512
+    assert body["max_tokens"] == orr.MAX_TOKENS[model] <= 2048
     # docs/65: Haiku 5.5 reasons by default (catalog default_effort "medium"); it must be turned off
     # explicitly or its thinking consumes the small output budget. Gemini's lowest level is "minimal".
-    assert body["reasoning"] == ({"effort": "none"} if model == orr.HAIKU else {"effort": "minimal"})
+    expected = {orr.HAIKU: {"effort": "none"}, orr.MISTRAL_SMALL: {"effort": "none"},
+                orr.GEMINI_FLASH: {"effort": "minimal"}, orr.FLASH_LITE: {"effort": "minimal"},
+                orr.GEMINI_38_FLASH: {"effort": "low"}, orr.GPT_OSS_120B: {"effort": "low"},
+                orr.GPT_OSS_20B: {"effort": "low"}}
+    assert body.get("reasoning") == expected.get(model)  # Qwen instruct: no reasoning field
+    if model.startswith("anthropic/"):
+        assert '"type": [' not in json.dumps(schema)  # anyOf dialect, no type arrays
     assert "temperature" not in body
     data = json.loads(body["messages"][1]["content"])
     assert data == {"transcript": "charge alex two grams",
@@ -253,7 +261,7 @@ def test_gemini_audio_request_and_preparsed_intent(tmp_path):
     assert_key_only_in_header(call)
     body = json.loads(call["body"])
     assert body["model"] == "google/gemini-3.6-flash" and body["reasoning"] == {"effort": "minimal"}
-    assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
+    assert body["provider"] == orr.chat_provider(orr.GEMINI_AUDIO)
     assert body["response_format"]["json_schema"]["strict"] is True
     assert "transcript" in body["response_format"]["json_schema"]["schema"]["required"]
     text_part, audio_part = body["messages"][1]["content"]
@@ -372,7 +380,7 @@ def test_prices_and_worst_cases():
     assert orr.stt_worst_nano(orr.NOVA3, 32000) == 71667  # $0.0000716667/s, rounded up
     assert orr.stt_worst_nano(orr.PARAKEET, 32000 * 3 + 2) == 100000  # 4 whole seconds
     assert orr.stt_worst_nano(orr.PARAKEET, 2) == 25000  # at least one second
-    assert orr.chat_worst_nano(orr.HAIKU, 1000, 256) == (1000 + 512) * 100 + 256 * 500
+    assert orr.chat_worst_nano(orr.HAIKU, 1000, 256) == (1000 + 512) * 110 + 256 * 550  # worst listed provider
     assert orr.chat_worst_nano(orr.FLASH_LITE, 0, 512) == 512 * 300 + (512 + 1024) * 2500
     assert orr.chat_worst_nano(orr.GEMINI_AUDIO, 0, 1024, 32000) == (512 + 64) * 750 + (1024 + 1024) * 3750
     assert usd_to_nano(0.0000143) == 14300 and usd_to_nano(0) == 0
