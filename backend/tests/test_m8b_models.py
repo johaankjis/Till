@@ -71,11 +71,11 @@ def test_a_model_rounding_19_999999999_to_20_is_a_wrong_amount_not_a_silent_fix(
 
 
 def test_smoke_sample_mixes_charges_navigation_and_refusals():
-    _, cases = load_eval_set()
+    _, cases = load_eval_set(include_assistant=True)
     by_id = {c["id"]: c for c in cases}
     sample = [by_id[i] for i in vbs.SMOKE_CASES]
     classes = {vbs.expected_class(c) for c in sample}
-    assert classes == {"charge", "navigate", "refusal"}
+    assert classes == {"charge", "navigate", "refusal", "query", "clarify"}  # M8C adds Ask Till classes
     assert sum(vbs.expected_class(c) == "navigate" for c in sample) >= 5
     assert sum(c["must_refuse"] for c in sample) >= 6
     assert {"plain-08", "plain-09", "nat-13"} <= set(vbs.SMOKE_CASES)  # exact decimals

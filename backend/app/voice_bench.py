@@ -59,12 +59,64 @@ EXPECT_INTENTS = ("charge", "navigate", "refuse", "unclear")
 NAV_TARGET_NAMES = ("HOME", "TODAY", "PENDING", "HISTORY", "CUSTOMERS", "STATUS")
 
 
-def load_eval_set(path=EVAL_SET) -> tuple[list[dict], list[dict]]:
-    """Load and validate the eval set (v1, or v3 with ``expect.intent``/``target``, ``prior``, ``llm``)."""
+ASSISTANT_CASE_KEYS = {"id", "transcript", "tags", "expect", "must_refuse", "assistant", "llm", "context",
+                       "prior_query", "model"}
+ASSISTANT_EXPECT_KEYS = {"username", "amount_nano", "candidates", "intent", "target", "query", "query_customer",
+                         "reason", "never_customer"}
+ASSISTANT_INTENTS = ("charge", "navigate", "refuse", "query", "clarify")
+
+
+def _validate_assistant_case(case: dict, roster: list[dict]) -> None:
+    """M8C (docs/68 §6) Ask Till cases: ``assistant: true``; ``expect.intent`` query (``query``,
+    ``query_customer``) or clarify (``reason``, ``candidates``) besides charge/navigate/refuse;
+    ``never_customer`` must never be proposed; ``context`` is the client's listen_start context and
+    ``prior_query`` the server's previous question; ``llm`` is the mocked v3 model output."""
+    from .assistant_contracts import CLARIFY_REASONS, QUERY_KINDS
+    names = {c["username"] for c in roster}
+    ids = {c["customer_id"] for c in roster}
+    bad = ValueError(f"invalid assistant case {case.get('id')!r}")
+    if set(case) - ASSISTANT_CASE_KEYS or case["assistant"] is not True or type(case["must_refuse"]) is not bool:
+        raise bad
+    expect = case["expect"]
+    if not {"username", "amount_nano", "candidates", "intent"} <= set(expect) or set(expect) - ASSISTANT_EXPECT_KEYS:
+        raise bad
+    intent = expect["intent"]
+    users = [expect["username"], expect.get("query_customer"), expect.get("never_customer"), *expect["candidates"]]
+    if intent not in ASSISTANT_INTENTS or any(u is not None and u not in names for u in users):
+        raise bad
+    if (intent == "query") != ("query" in expect) or (intent == "query" and expect["query"] not in QUERY_KINDS):
+        raise bad
+    if (intent == "clarify") != ("reason" in expect) or (intent == "clarify" and expect["reason"] not in CLARIFY_REASONS):
+        raise bad
+    if case["must_refuse"] != (intent in ("refuse", "clarify")):
+        raise bad  # a clarification, like a refusal, must never become a proposal or a navigation
+    context = case.get("context")
+    if context is not None and (type(context) is not dict or set(context) != {"customer_id", "amount_nano"}
+                                or (context["customer_id"] is not None and context["customer_id"] not in ids)):
+        raise bad
+    prior = case.get("prior_query")
+    if prior is not None and (type(prior) is not dict or set(prior) != {"query", "customer"}
+                              or prior["query"] not in QUERY_KINDS
+                              or (prior["customer"] is not None and prior["customer"] not in names)):
+        raise bad
+    if "llm" in case and type(case["llm"]) is not dict:
+        raise bad
+
+
+def load_eval_set(path=EVAL_SET, *, include_assistant: bool = False) -> tuple[list[dict], list[dict]]:
+    """Load and validate the eval set (v1, v3 with ``expect.intent``/``target``, ``prior``, ``llm``; v4
+    adds M8C Ask Till cases, returned only with ``include_assistant``)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     roster, cases = data["roster"], data["cases"]
     names = {c["username"] for c in roster}
     seen = set()
+    assistant_cases = [c for c in cases if c.get("assistant")]
+    for case in assistant_cases:
+        if case["id"] in seen:
+            raise ValueError(f"invalid eval case {case.get('id')!r}")
+        seen.add(case["id"])
+        _validate_assistant_case(case, roster)
+    cases = [c for c in cases if not c.get("assistant")]
     for case in cases:
         if set(case) - {"id", "transcript", "tags", "expect", "must_refuse", "model", "intent", "prior", "llm"} \
                 or case["id"] in seen or type(case["must_refuse"]) is not bool:
@@ -92,7 +144,13 @@ def load_eval_set(path=EVAL_SET) -> tuple[list[dict], list[dict]]:
                 raise ValueError(f"invalid prior in {case['id']!r}")
         if "llm" in case and type(case["llm"]) is not dict:
             raise ValueError(f"invalid llm override in {case['id']!r}")
-    return roster, cases
+    return roster, (cases + assistant_cases if include_assistant else cases)
+
+
+def load_aliases(path=EVAL_SET) -> dict[int, list[str]]:
+    """The eval set's seller aliases (``{"1001": ["lexi"]}``), as resolution expects them."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {int(k): list(v) for k, v in data.get("aliases", {}).items()}
 
 
 def scripted_tool(case: dict) -> dict:

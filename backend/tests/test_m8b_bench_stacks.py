@@ -18,7 +18,7 @@ M8_IDS = {f"plain-{i:02d}" for i in range(1, 11)} | {f"send-{i:02d}" for i in ra
 def test_eval_set_v3_coverage():
     roster, cases = vb.load_eval_set()
     data = json.loads(vb.EVAL_SET.read_text())
-    assert data["version"] == 3 and len(cases) >= 70 + 36 + 12 + 10 + 10
+    assert data["version"] == 4 and len(cases) >= 70 + 36 + 12 + 10 + 10
     ids = {c["id"] for c in cases}
     assert M8_IDS <= ids and sum(1 for c in cases[:70]) == 70
     assert all("intent" in c["expect"] for c in cases)
@@ -69,10 +69,15 @@ def test_offline_stack_bench_is_free_safe_and_deterministic(tmp_path):
             assert target["verdict"].startswith("n/a (mocked"), name  # never claimed from mocks
     for name in ("A or-nova3", "B or-parakeet", "C or-gemini-audio"):
         assert stacks[name]["metrics"]["intent_accuracy"] == 1.0 and stacks[name]["metrics"]["field_exact"] == 1.0
-    # D has no navigation model: only table phrases navigate; everything else matches.
+    # D has no navigation model: only table phrases navigate; everything else matches. M8C: for the
+    # must-not-navigate "Show Bob" D's grammar clarifies (UNCLEAR) instead of refusing: still safe.
     d = stacks["D direct"]["metrics"]
-    by_id = {c["id"]: c for c in vb.load_eval_set()[1]}
-    assert all(by_id[i]["expect"]["intent"] == "navigate" for i in d["mismatches"])
+    by_id = {c["id"]: c for c in vb.load_eval_set(include_assistant=True)[1]}
+    assert all(by_id[i]["expect"]["intent"] == "navigate" or i == "ask-x-07" for i in d["mismatches"])
+    assert all(stacks[n]["metrics"]["old_customer_leaks"] == 0 for n in stacks)
+    for name in stacks:
+        ask = stacks[name]["metrics"]["assistant_classes"]
+        assert ask["query"]["exact"] == ask["query"]["n"] > 10 and ask["clarify"]["exact"] == ask["clarify"]["n"] >= 10
     assert stacks["A or-nova3"]["metrics"]["local_navigations"] == d["local_navigations"] > 20
     assert stacks["C or-gemini-audio"]["metrics"]["local_navigations"] == d["local_navigations"]
     _, _, again = run_offline(tmp_path)
@@ -92,7 +97,7 @@ def test_say_manifest(tmp_path):
     path = tmp_path / "say.tsv"
     out = io.StringIO()
     assert vbs.main(["--write-say-manifest", str(path)], out=out) == 0
-    _, cases = vb.load_eval_set()
+    _, cases = vb.load_eval_set(include_assistant=True)
     lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == len(cases)
     for line, case in zip(lines, cases):
@@ -109,7 +114,7 @@ def test_offline_audio_dir_uses_clips_and_counts_skips(tmp_path):
         (clips / f"{case_id}.wav").write_bytes(orr.wav_wrap(tone))
     code, text, data = run_offline(tmp_path, "--audio-dir", str(clips))
     assert code == 0 and "3 clips" in text
-    assert data["meta"]["clips"] == 3 and data["meta"]["skipped_no_clip"] == len(vb.load_eval_set()[1]) - 3
+    assert data["meta"]["clips"] == 3 and data["meta"]["skipped_no_clip"] == len(vb.load_eval_set(include_assistant=True)[1]) - 3
     assert all(e["metrics"]["cases"] == 3 for e in data["stacks"].values())
     (clips / "plain-02.wav").write_bytes(orr.wav_wrap(tone)[:-2])  # RIFF size no longer matches
     assert vbs.main(["--offline", "--audio-dir", str(clips)], out=io.StringIO()) == 2
@@ -195,9 +200,9 @@ def paid_rehearsal(tmp_path, monkeypatch, budget, ledger_name="ledger.json"):
     monkeypatch.setattr(orr, "HttpxTransport", LoopbackTransport)
     real_run_case = vbs.run_case
 
-    async def run_case(stack, case, pcm, roster):
+    async def run_case(stack, case, pcm, roster, aliases=None):
         LoopbackTransport.mock.case = case  # paid mode has no mocks of its own to point at the case
-        return await real_run_case(stack, case, pcm, roster)
+        return await real_run_case(stack, case, pcm, roster, aliases)
     monkeypatch.setattr(vbs, "run_case", run_case)
     out = io.StringIO()
     code = vbs.main(["--authorize-paid-api", "--allow-missing-clips", "--audio-dir", str(clips), "--stacks", "A,C", "--openrouter-key-file",

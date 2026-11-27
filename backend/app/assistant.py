@@ -406,8 +406,9 @@ def _name_customer(output: dict, transcript: str, resolver: CustomerResolver, *,
             return mentioned[0], None
         if len(mentioned) > 1:
             raise _Unresolved(clarify("AMBIGUOUS_CUSTOMER", candidates=mentioned))
-        # The model's own roster match is offered only as a pick, never applied.
-        raise _Unresolved(clarify("UNKNOWN_CUSTOMER", candidates=found))
+        # A model name the transcript does not contain is never offered, even as a pick: a hostile or
+        # confused model must not put the previously shown customer on the list.
+        raise _Unresolved(clarify("UNKNOWN_CUSTOMER"))
     if status == "ok":
         return found[0], heard
     if status == "ambiguous":

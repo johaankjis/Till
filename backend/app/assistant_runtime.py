@@ -8,7 +8,7 @@ from __future__ import annotations
 from .assistant import AssistantContext, check_assistant_shape, empty_output
 from .assistant_grammar import OfflineAssistantGrammar
 from .assistant_queries import AssistantQueries
-from .charge_parser import MSG_CUSTOMER, nano_to_decimal
+from .charge_parser import MSG_CUSTOMER, MSG_UNCLEAR, nano_to_decimal
 
 
 class AssistantRuntime:
@@ -52,7 +52,8 @@ class AssistantRuntime:
         """An M8 proposal as a v3 charge (its customer is re-resolved locally by ``decide``)."""
         customer, amount, candidates = proposal["customer"], proposal["amount_nano"], proposal["candidates"]
         if customer is None and amount is None and not candidates:
-            return empty_output(intent="unclear" if proposal.get("message") == MSG_CUSTOMER else "refuse")
+            unclear = proposal.get("message") in (MSG_CUSTOMER, MSG_UNCLEAR)
+            return empty_output(intent="unclear" if unclear else "refuse")
         return empty_output(intent="charge", spoken_customer=customer["username"] if customer else None,
                             amount_decimal=nano_to_decimal(amount) if amount is not None else None,
                             customer_candidates=[c["username"] for c in candidates])

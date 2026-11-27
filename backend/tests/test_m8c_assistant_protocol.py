@@ -320,7 +320,7 @@ def test_stack_b_v3_request_and_a_db_answer(tmp_path, caplog):
         result, frames = Client(ws).run(speak=True)
         assert result['type'] == 'assistant_answer' and result['title'] == 'alex'
         assert result['lines'][0] == 'Latest: 0.25 GRAM PENDING'
-        assert '999' not in json.dumps(frames)
+        assert 'owes you' not in json.dumps(frames) and '999 GRAM' not in json.dumps(frames)
         stt = [r for r in router.requests if r[0] == orr.TRANSCRIPTIONS_URL][0]
         assert 'lexi' in json.loads(stt[2])['keyterms']  # aliases reach STT keyterms (when on)
         chat = json.loads([r for r in router.requests if r[0] == orr.CHAT_URL][0][2])

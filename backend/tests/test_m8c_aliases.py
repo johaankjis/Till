@@ -125,3 +125,51 @@ def test_cli_refuses_non_mock(tmp_path, monkeypatch, mock_db):
     monkeypatch.delenv("TILL_MODE")
     assert main(["list", "--database", str(tmp_path / "missing.db"), "--aliases-file", str(aliases)]) == 2
     assert not (tmp_path / "missing.db").exists() and not aliases.exists()
+
+
+# ----------------------------------------------------------------- kit flags (docs/68 §3)
+
+class _Runner:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, app, **kwargs):
+        self.calls.append((app, kwargs))
+
+
+def test_kit_capture_and_alias_flags(mock_db, tmp_path, capsys, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import voice_kit
+    from app.auth import Auth
+    monkeypatch.delenv("TILL_MODE", raising=False)
+    args = voice_kit.parse_args(["serve", "--database", "x.db"])
+    assert args.capture_debug is None and args.capture_wav is False and args.aliases_file is None
+    assert voice_kit.main(["serve", "--database", str(mock_db), "--capture-wav"], runner=_Runner(), environ={}) == 2
+    assert "--capture-wav needs --capture-debug" in capsys.readouterr().err
+    aliases = tmp_path / "kit-aliases.json"
+    AliasStore(aliases).add(1, 1001, "lexi", ROSTER)
+    debug = tmp_path / "debug"
+    runner = _Runner()
+    assert voice_kit.main(["serve", "--database", str(mock_db), "--capture-debug", str(debug), "--capture-wav",
+                           "--aliases-file", str(aliases)], runner=runner, environ={}) == 0
+    assert "capture stats and WAV written locally (mode 0600)" in capsys.readouterr().out
+    [(app, _)] = runner.calls
+    with OrderEngine(mock_db) as engine:
+        code = Auth(engine).issue_pairing_code()
+    with TestClient(app) as client:
+        token = client.post("/pair", json={"pairing_code": code}).json()["session_token"]
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "authenticate", "token": token})
+            assert "assistant" in ws.receive_json()["capabilities"]
+            ws.send_json({"type": "listen_start", "simulation": True, "simulation_text": "has lexi paid",
+                          "assistant": True, "audio_format": {"encoding": "s16le", "sample_rate": 16000,
+                                                              "channels": 1, "sample_width_bits": 16}})
+            ws.send_bytes(b"\0" * 6400)
+            ws.send_json({"type": "listen_stop"})
+            frames = []
+            while not frames or frames[-1]["type"] != "voice_metrics":
+                frames.append(ws.receive_json())
+    answer = next(f for f in frames if f["type"] == "assistant_answer")
+    assert answer["query"] == "CUSTOMER_STATUS" and answer["title"] == "alex"  # the alias resolved
+    written = sorted(p.suffix for p in debug.iterdir())
+    assert written == [".json", ".wav"] and all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in debug.iterdir())

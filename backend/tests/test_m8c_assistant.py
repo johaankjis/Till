@@ -276,7 +276,7 @@ def test_model_names_are_grounded_in_the_transcript(fixture):
     assert d.kind == "clarify" and d.reason == "UNKNOWN_CUSTOMER"
     # The model "corrects" Rob to bob: the transcript says Rob, so ask.
     d = decide(charge("bob", "2"), "charge Rob two grams", customers, ctx())
-    assert d.kind == "clarify" and d.heard is None and list(d.candidates) == [BOB]
+    assert d.kind == "clarify" and d.heard is None and d.candidates == ()  # ungrounded: not even a pick
     # A query about a customer the transcript names, even if the model left it out.
     d = decide(empty_output(intent="query", query="CUSTOMER_STATUS"), "Has Bob paid?", customers, ctx())
     assert d.kind == "answer" and d.customer == BOB
@@ -434,6 +434,9 @@ def test_grammar_amounts_are_exact():
     assert g.output("charge bob one and a half grams")["amount_decimal"] == "1.5"
     assert g.output("charge bob 0.000000001 grams")["amount_decimal"] == "0.000000001"
     assert g.output("charge bob half a gram")["amount_decimal"] == "0.5"
+    assert g.output("charge alex twenty five grams")["amount_decimal"] == "25"  # then refused (> 20 GRAM)
+    assert g.output("charge alex two three grams")["intent"] == "unclear"  # never guess between numbers
+    assert g.output("actually, charge maria santos instead")["spoken_customer"] == "maria santos"
 
 
 def test_v3_schema_is_strict():
@@ -443,3 +446,28 @@ def test_v3_schema_is_strict():
     from app.openrouter import anthropic_schema
     text = json.dumps(anthropic_schema(ASSISTANT_SCHEMA))
     assert '"type": ["' not in text and "anyOf" in text
+
+
+# ----------------------------------------------------------------- eval set v4
+
+def test_eval_set_assistant_cases_are_validated(tmp_path):
+    from app import voice_bench as vb
+    roster, cases = vb.load_eval_set(include_assistant=True)
+    ask = [c for c in cases if c.get("assistant")]
+    assert len(ask) >= 35 and len(vb.load_eval_set()[1]) == len(cases) - len(ask)
+    assert {c["expect"]["intent"] for c in ask} == {"query", "clarify", "charge", "navigate", "refuse"}
+    assert all(c["must_refuse"] for c in ask if c["expect"]["intent"] == "clarify")
+    assert any("alias" in c["tags"] for c in ask) and vb.load_aliases() == {1001: ["lexi"]}
+    data = json.loads(vb.EVAL_SET.read_text())
+    for mutate in (lambda c: c["expect"].update(query="REFUNDS"), lambda c: c["expect"].update(intent="pay"),
+                   lambda c: c.update(must_refuse=False) if c["expect"]["intent"] == "clarify" else c.update(x=1),
+                   lambda c: c["expect"].update(never_customer="mallory"),
+                   lambda c: c.update(context={"customer_id": 4242, "amount_nano": None}),
+                   lambda c: c.update(prior_query={"query": "PAYMENTS"})):
+        broken = json.loads(json.dumps(data))
+        target = next(c for c in broken["cases"] if c.get("assistant") and c["expect"]["intent"] in ("clarify", "query"))
+        mutate(target)
+        path = tmp_path / "eval.json"
+        path.write_text(json.dumps(broken))
+        with pytest.raises(ValueError):
+            vb.load_eval_set(path, include_assistant=True)

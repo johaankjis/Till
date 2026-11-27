@@ -17,7 +17,7 @@ import re
 from .assistant import empty_output
 from .charge_parser import AMOUNT_RE, OfflineChargeParser, mentions_other_currency
 from .voice_contracts import VoiceError
-from .voice_intent import HARD_REFUSAL_WORDS, normalize
+from .voice_intent import HARD_REFUSAL_WORDS, NUMBER_WORDS, normalize
 
 GRAMMAR_VERSION = "ask-v1-2026-11-27"
 
@@ -27,7 +27,8 @@ _WORD_NUMBERS = {w: i for i, w in enumerate(
 _DIGITS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine".split())}
 _DIGITS["oh"] = "0"
 _ASSET = {"gram", "grams"}
-_NAME_FILLERS = {"to", "from", "for", "at", "please", "a", "the", "of", "and", "now", "him", "her", "them"}
+_NAME_FILLERS = {"to", "from", "for", "at", "please", "a", "the", "of", "and", "now", "him", "her", "them",
+                 "instead", "again"}
 _LEADING = ("hey till", "ok till", "okay till", "till", "okay", "ok", "so", "um", "uh", "please", "and")
 _FOLLOW_UP = ("actually", "no", "sorry", "i mean", "instead", "wait")
 _REFUSE_VERBS = {"send", "confirm", "approve", "pay", "submit", "execute"}
@@ -36,7 +37,7 @@ _PRONOUNS = r"(?:those|these|the|their|his|her|them|that|my)"
 _QUERIES = [
     ("TODAY_SALES", r"(?:how much|what) (?:did|have) (?:i|we) (?:make|made|earn|earned|sell|sold|take|taken)"
                     r"(?: so far)?(?: today)?"),
-    ("TODAY_SALES", r"(?:what are |whats |what is )?(?:my |todays |the )?(?:total )?sales (?:today|so far)"),
+    ("TODAY_SALES", r"(?:what are |whats |what is )?(?:my |todays |the )?(?:total )?sales (?:so far )?(?:today|so far)"),
     ("TODAY_SALES", r"how (?:are|were) (?:my )?sales(?: today)?|whats my total(?: today)?|total (?:sales )?today"),
     ("PENDING", r"how many (?:payments |orders |charges )?(?:are |is )?(?:still )?(?:pending|waiting|open|unpaid)"),
     ("PENDING", r"(?:what is|whats|is anything|anything|are any (?:payments )?|any (?:payments )?)(?:still )?"
@@ -85,6 +86,8 @@ def parse_amount(tokens: list[str]) -> tuple[str | None, int, int]:
             return "0.5", i, end
         if tok in _WORD_NUMBERS:
             value, j = str(_WORD_NUMBERS[tok]), i + 1
+            if tok == "twenty" and j < len(tokens) and tokens[j] in _DIGITS and tokens[j] not in ("zero", "oh"):
+                value, j = str(20 + int(_DIGITS[tokens[j]])), j + 1  # "twenty five" -> 25 (then over the limit)
             if j < len(tokens) and tokens[j] == "point":
                 digits = []
                 j += 1
@@ -174,6 +177,8 @@ class OfflineAssistantGrammar:
             return self._m8(transcript, follow)
         if amount is not None and rest and not any(w in _ASSET for w in rest) and len(rest) > 2:
             return empty_output(intent="unclear")
+        if any(w in NUMBER_WORDS or w[0].isdigit() for w in rest):
+            return empty_output(intent="unclear")  # a second number: never guess which one is the amount
         name = _name(rest)
         if name is not None and (len(name.split()) > 4 or any(ch.isdigit() for ch in name)):
             return empty_output(intent="unclear")

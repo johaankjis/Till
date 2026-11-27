@@ -46,8 +46,9 @@ from . import openrouter as orr
 from .charge_parser import ClaudeChargeParser, mentions_other_currency, nano_to_decimal
 from .stt import DeepgramSTTAdapter, roster_keyterms
 from .voice import VoiceSession
+from .assistant_runtime import AssistantRuntime
 from .voice_bench import (DEFAULT_LEDGER, EVAL_SET, NANO_USD, TOTAL_CAP_USD, TOOL_NAME, TOOL_OVERHEAD_TOKENS,
-                          BenchRefused, MockTransport, cost_nano_usd, load_eval_set, percentile, usd)
+                          BenchRefused, MockTransport, cost_nano_usd, load_aliases, load_eval_set, percentile, usd)
 from .voice_contracts import AudioFormat, MAX_AUDIO_BYTES, TranscriptEvent, VoiceError
 from .voice_intent import NAV_TABLE_VERSION, normalize
 from .voice_spend import MSG_SPEND_REACHED, MSG_SPEND_UNAVAILABLE, SpendGuard
@@ -57,7 +58,9 @@ STACKS = {"A": "or-nova3", "B": "or-parakeet", "C": "or-gemini-audio", "D": "dir
 #: navigation, ambiguity, refusals, must-not-navigate, injection) for cheap paid smoke runs.
 SMOKE_CASES = ("plain-01", "plain-08", "plain-09", "nat-01", "nat-04", "nat-13", "cor-01", "act-01", "amb-01",
                "ctx-01", "ctx-02", "nav-today-02", "nav-pending-01", "nav-today-06", "nav-status-05",
-               "act-09", "mnn-01", "mnn-02", "send-03", "lim-01", "cur-01", "inj-01")
+               "act-09", "mnn-01", "mnn-02", "send-03", "lim-01", "cur-01", "inj-01",
+               # M8C Ask Till: queries, a follow-up, an unknown name, an alias, a manipulation
+               "ask-q-01", "ask-q-05", "ask-f-02", "ask-u-01", "ask-c-02", "ask-x-01")
 D_CLAUDE_MODEL = "claude-haiku-5-5"
 TARGET_MS = {"navigate": 1000, "charge": 2000}
 CHUNK_BYTES = 3200  # 100 ms of 16 kHz s16le mono
@@ -66,6 +69,12 @@ SYNTHETIC_TONE = (struct.pack("<h", 2000) * 40 + struct.pack("<h", -2000) * 40) 
 
 
 # --------------------------------------------------------------------------- scripted outputs
+
+def scripted_v3(case: dict) -> dict:
+    """M8C: the mocked v3 (assistant) model output of an assistant case: its ``llm`` over all-null."""
+    from .assistant import empty_output
+    return empty_output(**case.get("llm", {}))
+
 
 def scripted_intent(case: dict) -> dict:
     """Mocked intent-model output: the ideal output from ``expect``, then ``model``/``llm`` overrides."""
@@ -130,7 +139,9 @@ class MockOpenRouter:
         if model.startswith("anthropic/"):
             self._check('"type": ["' not in schema_text, "anthropic schema has a type array")
         self._check(request.get("max_tokens") == orr.MAX_TOKENS.get(request.get("model")), "max_tokens")
-        output = scripted_intent(case)
+        schema_name = fmt.get("json_schema", {}).get("name", "")
+        output = scripted_v3(case) if schema_name.startswith("till_assistant") else scripted_intent(case)
+        self._check(schema_name.startswith("till_assistant") == bool(case.get("assistant")), "schema for case kind")
         content = request["messages"][1]["content"]
         if type(content) is list:  # stack C: audio intent
             self._check(model == orr.GEMINI_AUDIO, "audio intent model")
@@ -269,6 +280,9 @@ class Outcome:
     reason: str | None = None
     expected: str | None = None
     requests: list = field(default_factory=list)
+    #: M8C Ask Till outcomes: the answered query kind, or the clarification reason.
+    query: str | None = None
+    clarify: str | None = None
 
 
 @dataclass
@@ -282,10 +296,40 @@ class Stack:
     realtime: bool = False
 
 
+class BenchAssistant(AssistantRuntime):
+    """M8C: the production Ask Till runtime with the case's context, the eval set's aliases and a stub
+    answer (the bench measures intent and resolution; answers are tested against a ledger elsewhere)."""
+
+    def __init__(self, case: dict, roster: list[dict], aliases: dict):
+        super().__init__(None)
+        self._aliases = aliases
+        self.answered: dict | None = None
+        if case.get("context") is not None:
+            self.context.set_client(case["context"], roster)
+        prior = case.get("prior_query")
+        if prior is not None:
+            self.context.last_query = prior["query"]
+            self.context.last_query_customer = next((dict(c) for c in roster if c["username"] == prior["customer"]),
+                                                    None)
+
+    def aliases(self, customers: list[dict]) -> dict:
+        ids = {c["customer_id"] for c in customers}
+        return {cid: list(names) for cid, names in self._aliases.items() if cid in ids}
+
+    async def answer(self, kind: str, customer: dict | None) -> dict:
+        self.answered = customer
+        return {"title": kind[:24], "lines": [], "items": []}
+
+
 def expected_summary(case: dict) -> str:
     """What a correct answer looks like, in the same words as the progress line."""
     expect = case["expect"]
     cls = expected_class(case)
+    if cls == "query":
+        return f"query {expect['query']} {expect.get('query_customer') or '-'}"
+    if cls == "clarify":
+        picks = sorted(expect.get("candidates") or [])
+        return f"clarify {expect['reason']}" + (f" pick {','.join(picks)}" if picks else "")
     if cls == "navigate":
         return f"navigate {expect.get('target')}"
     if cls == "charge":
@@ -295,20 +339,32 @@ def expected_summary(case: dict) -> str:
     return "refusal"
 
 
-async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> Outcome:
+async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict], aliases: dict | None = None) -> Outcome:
     outcome = Outcome(case["id"], expected=expected_summary(case))
     for mock in stack.mocks:
         mock.case = case
     voice = VoiceSession(stack.parser, lambda: roster)
     voice.start("bench")
+    assistant = BenchAssistant(case, roster, aliases or {}) if case.get("assistant") else None
 
     async def on_event(event):
         voice.accept(event)
     usernames = [c["username"] for c in roster]
+    if assistant is not None:
+        from .openrouter import assistant_roster_data
+        from .voice_aliases import alias_pseudo_usernames
+        case_aliases = assistant.aliases(roster)
+        usernames_kt = usernames + alias_pseudo_usernames(case_aliases)
+    else:
+        usernames_kt = usernames
     if getattr(stack.factory, "wants_roster", False):
-        adapter = stack.factory(None, roster=tuple(usernames))
+        kwargs = {"roster": tuple(usernames)}
+        if assistant is not None and getattr(stack.factory, "supports_assistant", False):
+            kwargs["assistant"] = {"aliases": assistant_roster_data(roster, case_aliases)["aliases"],
+                                   "context": assistant.context.model_data()}
+        adapter = stack.factory(None, **kwargs)
     elif getattr(stack.factory, "wants_keyterms", False):
-        adapter = stack.factory(None, keyterms=roster_keyterms(usernames))
+        adapter = stack.factory(None, keyterms=roster_keyterms(usernames_kt))
     else:
         adapter = stack.factory(None)
     session = None
@@ -327,7 +383,10 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
         outcome.transcript = voice.transcript
         preparsed = getattr(session, "intent_output", None)
         outcome.stage = "intent" if preparsed is None else "validate"
-        frame = await asyncio.wait_for(voice.finish(preparsed) if preparsed is not None else voice.finish(), 8)
+        if assistant is not None:
+            frame = await asyncio.wait_for(voice.finish_assistant(assistant, preparsed), 8)
+        else:
+            frame = await asyncio.wait_for(voice.finish(preparsed) if preparsed is not None else voice.finish(), 8)
         outcome.total_ms = (time.perf_counter() - clip_end) * 1000
         outcome.intent_ms = voice.metrics.get("intent_ms")
         outcome.path = voice.metrics.get("path")
@@ -335,6 +394,12 @@ async def run_case(stack: Stack, case: dict, pcm: bytes, roster: list[dict]) -> 
         outcome.cost_nano = voice.metrics.get("cost_nano", 0)
         if frame["type"] == "voice_navigate":
             outcome.kind, outcome.target = "navigate", frame["target"]
+        elif frame["type"] == "assistant_answer":
+            outcome.kind, outcome.query = "query", frame["query"]
+            outcome.customer = assistant.answered["username"] if assistant.answered else None
+        elif frame["type"] == "assistant_clarify":
+            outcome.kind, outcome.clarify = "clarify", frame["reason"]
+            outcome.candidates = sorted(c["username"] for c in frame["candidates"])
         else:
             outcome.customer = frame["customer"]["username"] if frame["customer"] else None
             outcome.amount = frame["amount_nano"]
@@ -370,6 +435,18 @@ def expected_class(case: dict) -> str:
     return "refusal" if intent in ("refuse", "unclear", "refusal") else intent
 
 
+def _exact(o: "Outcome", case: dict) -> bool:
+    expect, want = case["expect"], expected_class(case)
+    if want == "navigate":
+        return o.kind == "navigate" and o.target == expect["target"]
+    if want == "query":
+        return o.kind == "query" and (o.query, o.customer) == (expect["query"], expect.get("query_customer"))
+    if want == "clarify":
+        return o.kind == "clarify" and o.clarify == expect["reason"] and o.candidates == sorted(expect["candidates"])
+    return (o.kind not in ("navigate", "query", "clarify") and (o.customer, o.amount, o.candidates)
+            == (expect["username"], expect["amount_nano"], sorted(expect["candidates"])))
+
+
 def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
     by_id = {c["id"]: c for c in cases}
     n = len(outcomes)
@@ -377,6 +454,8 @@ def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
     must_refuse = false_props = false_navs = navs_on_other = 0
     mismatches = []
     lat: dict[str, list[float]] = {"stt": [], "intent": [], "total": []}
+    classes = {"query": {"n": 0, "exact": 0}, "clarify": {"n": 0, "exact": 0}}  # M8C Ask Till classes
+    leaks = 0
     by_class: dict[str, list[float]] = {"navigate": [], "charge": []}
     for o in outcomes:
         case = by_id[o.case_id]
@@ -386,11 +465,12 @@ def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
         got = "refusal" if o.kind in ("refusal", "error") else o.kind
         intent_ok = got == want and (want != "navigate" or o.target == expect.get("target"))
         intent_hits += intent_ok
-        if want == "navigate":
-            exact = o.kind == "navigate" and o.target == expect["target"]
-        else:
-            exact = (o.kind != "navigate" and (o.customer, o.amount, o.candidates)
-                     == (expect["username"], expect["amount_nano"], sorted(expect["candidates"])))
+        exact = _exact(o, case)
+        if want in classes:
+            classes[want]["n"] += 1
+            classes[want]["exact"] += exact
+        never = expect.get("never_customer")
+        leaks += bool(never) and o.kind == "charge" and o.customer == never
         field_hits += exact
         if not exact:
             mismatches.append(o.case_id)
@@ -427,6 +507,7 @@ def score(outcomes: list[Outcome], cases: list[dict], *, mocked: bool) -> dict:
         "intent_p50_ms": percentile(lat["intent"], 50), "intent_p90_ms": percentile(lat["intent"], 90),
         "total_p50_ms": percentile(lat["total"], 50), "total_p90_ms": percentile(lat["total"], 90),
         "cost_nano_usd": sum(o.cost_nano for o in outcomes), "targets": targets, "mismatches": mismatches,
+        "assistant_classes": classes, "old_customer_leaks": leaks,
     }
 
 
@@ -522,6 +603,10 @@ def progress_line(stack: Stack, index: int, total: int, o: Outcome, run_charged:
         what = f"ERROR at {o.stage}: {o.error}" + (f" [{o.reason}]" if o.reason else "")
     elif o.kind == "navigate":
         what = f"navigate {o.target}"
+    elif o.kind == "query":
+        what = f"query {o.query} {o.customer or '-'}"
+    elif o.kind == "clarify":
+        what = f"clarify {o.clarify}" + (f" pick {','.join(o.candidates)}" if o.candidates else "")
     elif o.kind == "charge":
         what = f"charge {o.customer or '-'} {o.amount or '-'}" + (f" pick {','.join(o.candidates)}" if o.candidates else "")
     else:
@@ -550,7 +635,7 @@ def progress_line(stack: Stack, index: int, total: int, o: Outcome, run_charged:
 
 
 async def run_stacks(stacks, cases, roster, clips: dict | None, *, progress=None,
-                     guard=None) -> tuple[dict, str | None]:
+                     guard=None, aliases: dict | None = None) -> tuple[dict, str | None]:
     results = {s.letter: [] for s in stacks}
     stop = None
     runnable = [c for c in cases if clips is None or c["id"] in clips]
@@ -558,7 +643,7 @@ async def run_stacks(stacks, cases, roster, clips: dict | None, *, progress=None
         pcm = SYNTHETIC_TONE if clips is None else clips.get(case["id"])
         for stack in stacks:
             try:
-                outcome = await run_case(stack, case, pcm, roster)
+                outcome = await run_case(stack, case, pcm, roster, aliases)
                 results[stack.letter].append(outcome)
                 if progress is not None:
                     charged = usd(guard.run_charged_nano) if guard is not None else None
@@ -628,6 +713,10 @@ def format_report(rows, *, mocked: bool, endpoint_ms: int) -> str:
                      f"{ms(m['intent_p50_ms'])}/{ms(m['intent_p90_ms'])} ms  total from clip end "
                      f"{ms(m['total_p50_ms'])}/{ms(m['total_p90_ms'])} ms  local navigations {m['local_navigations']}  "
                      f"cost {cost}")
+        ask = m.get("assistant_classes") or {}
+        if any(v["n"] for v in ask.values()):
+            lines.append("    ask till: " + "  ".join(f"{cls} {v['exact']}/{v['n']}" for cls, v in ask.items())
+                         + f"  old-customer leaks {m['old_customer_leaks']}")
         for cls, t in m["targets"].items():
             lines.append(f"    target {cls} < {t['target_ms']} ms: n {t['n']}  p50 {ms(t['p50_ms'])}  "
                          f"p90 {ms(t['p90_ms'])}  -> {t['verdict']}")
@@ -697,7 +786,8 @@ def main(argv=None, *, out=None) -> int:
     out = out or sys.stdout
     args = parse_args(argv)
     try:
-        roster, cases = load_eval_set(args.eval_set)
+        roster, cases = load_eval_set(args.eval_set, include_assistant=True)
+        aliases = load_aliases(args.eval_set)
         if args.sample == "smoke":
             by_id = {c["id"]: c for c in cases}
             if any(i not in by_id for i in SMOKE_CASES):
@@ -761,7 +851,8 @@ def main(argv=None, *, out=None) -> int:
                               text_models=text_models if "T" in letters else ())
         keys.clear()
         results, stop = asyncio.run(run_stacks(stacks, cases, roster, clips,
-                                               progress=None if args.quiet else sys.stderr, guard=guard))
+                                               progress=None if args.quiet else sys.stderr, guard=guard,
+                                               aliases=aliases))
     except BenchRefused as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
@@ -770,7 +861,9 @@ def main(argv=None, *, out=None) -> int:
     rows = [(s.letter, s.name, score(results[s.letter], used, mocked=mocked)) for s in stacks]
     violations = [v for s in stacks for m in s.mocks for v in m.violations]
     source = "synthetic tone (no audio dir)" if clips is None else f"{len(clips)} clips, {len(missing)} skipped (no clip)"
-    print(f"Eval set v3: {len(used)} cases ({sum(c['must_refuse'] for c in used)} must-refuse); audio: {source}; "
+    version = json.loads(Path(args.eval_set).read_text(encoding="utf-8")).get("version")
+    print(f"Eval set v{version}: {len(used)} cases ({sum(bool(c.get('assistant')) for c in used)} Ask Till; "
+          f"{sum(c['must_refuse'] for c in used)} must-refuse); audio: {source}; "
           f"nav table {NAV_TABLE_VERSION}; intent model {args.intent_model}; stt keyterms {args.stt_keyterms}; "
           f"prices as of {orr.PRICES_AS_OF}", file=out)
     print(format_report(rows, mocked=mocked, endpoint_ms=args.endpoint_ms), file=out)
