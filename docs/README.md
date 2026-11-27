@@ -103,6 +103,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 68 | [M8C backend and capture notes](68-m8c-backend-and-capture-notes.md) | E-1..E-5 reproduced on M8B code (+E-7 in-flight frame), endpointer tuning (margin 7 dB, floor -60 dBFS), Ask Till engine, read-only queries, context, aliases, eval v4, deviations C-1..C-17 |
 | 69 | [M8C Ask Till interface](69-m8c-ask-till-interface.md) | Frontend: Ask Till as Home row 1 and the single voice entry, Answer/Clarification states, strict assistant frame parsing and stale rules, `listen_start` context and `assistant_reset`, companion capture diagnostics, disabled long-press design, safety tests, renderer dump, deviations U-1..U-13 |
 | 70 | [M8C integration and review](70-m8c-integration-and-review.md) | Workers (GLM-5.3 frontend after Argon quota), contract amendments (clarify amount_nano, late_frames), Argon review of d2ae585 approved with findings; F-1 model-independent unknown-name guard, F-2, F-3 fixed; regressions |
+| 71 | [M8C closeout](71-m8c-closeout.md) | Provisionally accepted for simulator use: 11 real-mic sessions all silence-stopped, 0 timeouts, 0 late frames, 9/11 transcripts, US$0.2305/5; deferred acoustics; I-1 moved to M9 S-1; not claimed: physical G2 or complete real-mic validation |
+| 72 | [M9 multi-merchant plan and contract](72-m9-multi-merchant-plan-and-contract.md) | Existing seller-scoped schema inspected; merchant key vs glasses session; schema v6 merchant layer and migration; wallet/timezone rules; merchant API; per-merchant Telegram links; per-merchant watchers and mock chain; switch-merchant reset; S-1 pure-correction rule; work split; acceptance |
 
 ## References
 
