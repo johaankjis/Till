@@ -1859,6 +1859,7 @@ async function bootstrap(): Promise<void> {
     dashboardCache = rebindDashboardCache(dashboardCache, state.merchant?.id ?? null)
     if (companionView === 'dashboard') {
       renderActiveTab(state)
+      if (!orderDetailPanel.classList.contains('hidden')) renderDetailPanel(state)
     } else {
       renderOnboarding()
     }
@@ -2148,22 +2149,29 @@ async function bootstrap(): Promise<void> {
   function renderDetailPanel(state: TillFlowState): void {
     const d = dashboardCache.detail
     if (d === null) return
+    // M10 integration: an open panel always shows the latest authoritative order (snapshot first,
+    // then loaded history), so a payment that settles while it is open is shown at once and the
+    // developer-mode mock action disappears once the order is no longer awaiting payment.
+    const order =
+      mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders).find(
+        o => o.code === d.code,
+      ) ?? d.order
     const tz = snapshotTz(state)
     detailTitle.textContent = `Order ${state.displayRefs.get(d.code) ?? d.code}`
-    setPill(detailPill, statusPill(d.order.status, d.order.remaining_nano))
+    setPill(detailPill, statusPill(order.status, order.remaining_nano))
     clearElement(detailGrid)
     detailGrid.append(
-      detailLine('Full code', d.order.code, true),
-      detailLine('Customer', `@${d.order.customer}`),
-      detailLine('Amount', formatGram(d.order.amount_nano, { includeAsset: true })),
-      detailLine('Received', formatGram(d.order.received_nano, { includeAsset: true })),
-      detailLine('Remaining', formatGram(d.order.remaining_nano, { includeAsset: true })),
-      detailLine('Created', formatTimeInZone(d.order.created_at, tz)),
-      detailLine('Expires', formatTimeInZone(d.order.expires_at, tz)),
+      detailLine('Full code', order.code, true),
+      detailLine('Customer', `@${order.customer}`),
+      detailLine('Amount', formatGram(order.amount_nano, { includeAsset: true })),
+      detailLine('Received', formatGram(order.received_nano, { includeAsset: true })),
+      detailLine('Remaining', formatGram(order.remaining_nano, { includeAsset: true })),
+      detailLine('Created', formatTimeInZone(order.created_at, tz)),
+      detailLine('Expires', formatTimeInZone(order.expires_at, tz)),
     )
-    if (d.order.paid_at) detailGrid.appendChild(detailLine('Paid', formatTimeInZone(d.order.paid_at, tz)))
-    if (d.order.cancelled_at) {
-      detailGrid.appendChild(detailLine('Cancelled', formatTimeInZone(d.order.cancelled_at, tz)))
+    if (order.paid_at) detailGrid.appendChild(detailLine('Paid', formatTimeInZone(order.paid_at, tz)))
+    if (order.cancelled_at) {
+      detailGrid.appendChild(detailLine('Cancelled', formatTimeInZone(order.cancelled_at, tz)))
     }
     detailReconciliation.textContent =
       d.audit === 'loaded' && d.reconciliation !== null
@@ -2186,7 +2194,7 @@ async function bootstrap(): Promise<void> {
       mode: state.snapshot?.mode ?? '',
       hasSession: activeSession !== null,
     }
-    const awaiting = isAwaitingStatus(d.order.status)
+    const awaiting = isAwaitingStatus(order.status)
     const allowed = canSimulateCustomerPayment(gateInput)
     setVisible(btnDetailMockPay, config.previewMode && allowed && awaiting)
     btnDetailMockPay.title =
@@ -2237,7 +2245,16 @@ async function bootstrap(): Promise<void> {
         detailMockStatus.textContent = `Simulation unavailable: ${mockPaymentGateReason(gateInput)}`
         return
       }
-      const remaining = d.order.remaining_nano
+      // Use the latest authoritative order (a payment may already have landed while the panel was open).
+      const latest =
+        mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders).find(
+          o => o.code === d.code,
+        ) ?? d.order
+      if (!isAwaitingStatus(latest.status)) {
+        renderDetailPanel(state)
+        return
+      }
+      const remaining = latest.remaining_nano
       btnDetailMockPay.disabled = true
       detailMockStatus.textContent = '[SIMULATION] Enqueuing the mock customer payment…'
       void (async () => {
