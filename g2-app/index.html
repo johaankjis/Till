@@ -1084,6 +1084,9 @@
         .app-bar-left { flex: 1 1 0; }
         .app-bar-right { flex-wrap: wrap; justify-content: flex-end; }
       }
+      @media (min-width: 640px) and (max-width: 1023px) {
+        .app-shell { flex-direction: column; }
+      }
       @media (min-width: 1280px) {
         body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .app-shell { padding-right: 504px; }
         body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .main-view { max-width: none; }

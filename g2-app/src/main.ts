@@ -1993,6 +1993,9 @@ async function bootstrap(): Promise<void> {
 
   function renderCustomersPanel(state: TillFlowState, profile: MerchantProfile | null): void {
     const roster = fullCustomerRoster(state)
+    // M10 integration: the search box mirrors the cache, so a reset (switch, logout, merchant change)
+    // also clears the visible query instead of leaving the previous merchant's search text behind.
+    if (customerSearch.value !== dashboardCache.customerQuery) customerSearch.value = dashboardCache.customerQuery
     const list = filterCustomers(roster, dashboardCache.customerQuery)
     clearElement(customersList)
     if (list !== null) {
