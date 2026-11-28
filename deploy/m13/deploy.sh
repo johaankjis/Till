@@ -180,7 +180,8 @@ PY
 }
 
 telegram_prereq_gate() {  # metadata only: existence, type, mode, size; contents are never read
-  python3 -I - "$TILL_ROOT/secrets" "$TILL_ROOT/config/testnet-public.json" "$(origin)" <<'PY'
+  python3 -I - "$TILL_ROOT/secrets" "$TILL_ROOT/config/testnet-public.json" "$(origin)" <<'PY' \
+    || die "Telegram prerequisites not met (reason above); nothing was changed"
 import json, os, stat, sys
 secrets, config, origin = sys.argv[1:4]
 for name in ("telegram.token", "telegram-webhook.secret"):
