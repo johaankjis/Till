@@ -951,6 +951,200 @@ class OrderEngine:
             raise DomainError(f"Provisioning refused (schema_guard): {exc}") from None
         return summary
 
+    # -- M11 (docs/84): additional audited testnet merchants --------------------
+
+    #: The v3 creation guard that keeps a LIVE boundary to a pristine whole file. It is the only schema
+    #: v6 rule that stops a second audited receiver; every per-seller key and invariant suffices.
+    PRISTINE_TRIGGER = "provisioning_boundary_pristine"
+    LIVE_KINDS = (boundary.CAPTURED_HEAD, boundary.EMPTY_ACCOUNT)
+    #: Tables whose rows name a receiving account: a new merchant's wallet must appear in none.
+    _ACCOUNT_TABLES = ("payments", "history_evidence", "history_window_observations", "history_batches",
+                       "history_dispositions", "pre_boundary_evidence", "provisioning_boundary")
+
+    @staticmethod
+    def merchant_state_rows(conn: Any) -> list[list[Any]]:
+        """Every merchant's identity, wallet and boundary record (the approval's database binding)."""
+        rows = conn.execute(
+            "SELECT s.id, s.network, s.wallet_address, b.kind, b.boundary_digest, u.unattested_digest "
+            "FROM sellers s LEFT JOIN provisioning_boundary b ON b.seller_id = s.id "
+            "LEFT JOIN legacy_unattested_boundary u ON u.seller_id = s.id ORDER BY s.id").fetchall()
+        return [[r[0], r[1], r[2], r[3], r[4], r[5]] for r in rows]
+
+    @classmethod
+    def merchant_state_digest(cls, conn: Any) -> str:
+        return history.digest_of({"state_version": "till-merchant-state.v1", "merchants": cls.merchant_state_rows(conn)})
+
+    @classmethod
+    def additional_merchant_problem(cls, conn: Any, receiver: str) -> tuple[str, str] | None:
+        """``(code, message)`` if this database cannot take another audited testnet receiver, else None.
+
+        Seller 1 is the bootstrap merchant (an audited live boundary, or the M6C legacy unattested
+        disclosure). Every other existing merchant must have its own audited live boundary. A
+        ``simulation_empty`` (mock) merchant anywhere refuses. The wallet must be unused everywhere."""
+        state = cls.merchant_state_rows(conn)
+        if not state or state[0][0] != 1:
+            return "not_provisioned", "the database has no provisioned bootstrap merchant"
+        for sid, network, wallet, kind, _digest, unattested in state:
+            if network != boundary.NETWORK or wallet == SYNTHETIC_RECEIVER:
+                return "not_testnet", "the database is not a verified testnet database"
+            live = kind in cls.LIVE_KINDS
+            if not (live or (sid == 1 and kind is None and unattested is not None)):
+                return "not_testnet", "every existing merchant needs its audited testnet boundary"
+            if conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone() is None:
+                return "not_testnet", "every existing merchant needs its verified checkpoint"
+        if conn.execute("SELECT 1 FROM sellers WHERE wallet_address = ?", (receiver,)).fetchone() is not None:
+            return "wallet_in_use", merchants.MSG_WALLET_IN_USE
+        for table in cls._ACCOUNT_TABLES:
+            if conn.execute(f"SELECT 1 FROM {table} WHERE receiving_account = ? LIMIT 1", (receiver,)).fetchone():
+                return "wallet_in_use", merchants.MSG_WALLET_IN_USE
+        return None
+
+    @staticmethod
+    def _schema_objects(conn: Any) -> list[tuple]:
+        return [tuple(r) for r in conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master "
+                                               "ORDER BY type, name")]
+
+    def _canonical_pristine_sql(self) -> str:
+        for statement in db._statements(db.BOUNDARY_SCHEMA_PATH.read_text(encoding="utf-8")):
+            if re.match(rf"CREATE\s+TRIGGER\s+{self.PRISTINE_TRIGGER}\b", statement):
+                return statement[:-1].rstrip() if statement.endswith(";") else statement
+        raise db.SchemaError("v3 pristine guard is missing from the schema script")
+
+    @_locked
+    def provision_additional_merchant(self, display_name: object, timezone_name: object,
+                                      capture: "boundary.BoundaryCapture", acknowledged_plan_digest: str, *,
+                                      expected_state: str, key_hash: str | None = None) -> dict[str, Any]:
+        """Add one audited testnet merchant to an existing verified testnet database (docs/84) in ONE
+        ``BEGIN IMMEDIATE`` transaction: seller, active profile (validated name and IANA zone), optional
+        console-key hash, the immutable live ``provisioning_boundary`` with every pre-boundary evidence
+        row in chain order, and the checkpoint at exactly the boundary head.
+
+        Refused, with every row untouched, unless the capture re-derives to ``acknowledged_plan_digest``,
+        its kind is ``captured_head`` or ``empty_account``, the database state still equals
+        ``expected_state`` (what the operator approved), and :meth:`additional_merchant_problem` finds
+        nothing. Inside the transaction the v3 pristine guard (whole-file scope for live kinds) is
+        replaced for exactly the one boundary INSERT and restored byte-identically; the complete schema
+        object list is compared before commit, and the boundary, evidence and checkpoint triggers stay in
+        force throughout. The checks the guard makes per seller hold trivially for the seller created in
+        this transaction; the whole-file condition is replaced by the checks above."""
+        name = merchants.validate_display_name(display_name)
+        merchants.refuse_secret_like(name)
+        tz_name = merchants.validate_timezone(timezone_name)
+        if key_hash is not None and (not isinstance(key_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", key_hash)):
+            raise ValueError("key_hash must be SHA-256 hex")
+        try:
+            verified = boundary.verify_capture(capture)
+        except boundary.CaptureRefused as exc:
+            raise DomainError(f"Provisioning refused ({exc.reason_code}): {exc}") from None
+        if verified.kind not in self.LIVE_KINDS:
+            raise DomainError("Provisioning refused (capture_invalid): an audited testnet capture is required")
+        if not isinstance(acknowledged_plan_digest, str) or verified.plan_digest != acknowledged_plan_digest:
+            raise DomainError("Provisioning refused (plan_mismatch): the captured history differs from the "
+                              "acknowledged plan; run merchant-plan again")
+        receiver = canonical_raw_address(verified.receiver)
+        canonical_sql = self._canonical_pristine_sql()
+        try:
+            with self._tx.transaction() as conn:
+                if self.merchant_state_digest(conn) != expected_state:
+                    raise DomainError("Provisioning refused (state_changed): merchants changed since the plan "
+                                      "was approved; run merchant-plan again")
+                problem = self.additional_merchant_problem(conn, receiver)
+                if problem is not None:
+                    if problem[0] == "wallet_in_use":
+                        raise merchants.MerchantError("wallet_in_use", merchants.MSG_WALLET_IN_USE, 409)
+                    raise DomainError(f"Provisioning refused ({problem[0]}): {problem[1]}")
+                stored = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+                                      (self.PRISTINE_TRIGGER,)).fetchone()
+                if stored is None or stored[0] != canonical_sql:
+                    raise DomainError("Provisioning refused (schema_guard): the pristine guard is not the "
+                                      "released v3 definition")
+                before = self._schema_objects(conn)
+                sid = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM sellers").fetchone()[0]
+                now = self._now_ts()
+                conn.execute("INSERT INTO sellers (id, display_name, network, wallet_address, created_at) "
+                             "VALUES (?, ?, 'testnet', ?, ?)", (sid, name, receiver, now))
+                self._insert_profile(conn, sid, tz_name)
+                if key_hash is not None:
+                    conn.execute("INSERT INTO merchant_credentials (seller_id, key_hash, created_at) "
+                                 "VALUES (?, ?, ?)", (sid, key_hash, now))
+                self._fault("after_merchant_seller")
+                conn.execute(f"DROP TRIGGER {self.PRISTINE_TRIGGER}")
+                try:
+                    boundary_id = self._insert_boundary(
+                        conn, sid, receiver, verified.kind, verified.head, verified.rows, verified.disclosure,
+                        verified.provider, verified.endpoint, verified.captured_at, now, verified.plan_digest)
+                finally:
+                    # Restored even when the INSERT fails (the whole transaction then rolls back anyway).
+                    conn.execute(canonical_sql)
+                if self._schema_objects(conn) != before:
+                    raise DomainError("Provisioning refused (schema_guard): schema objects changed")
+                self._fault("after_merchant_boundary")
+                for row in verified.rows:
+                    conn.execute(
+                        "INSERT INTO pre_boundary_evidence (boundary_id, receiving_account, position, tx_hash, "
+                        "tx_lt, prev_tx_hash, prev_tx_lt, encoding_version, raw_json, raw_bytes, raw_sha256) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (boundary_id, receiver, row.position, row.tx_hash, row.tx_lt, row.prev_tx_hash,
+                         row.prev_tx_lt, boundary.ENCODING_VERSION, row.raw_text, row.raw_bytes, row.raw_sha256))
+                    self._fault("after_merchant_evidence")
+                head = verified.head or (None, None)
+                conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
+                             "VALUES (?, ?, ?, ?)", (sid, head[0], head[1], now))
+                self._fault("after_merchant_checkpoint")
+                try:
+                    db.verify_current(conn)
+                except db.SchemaError as exc:
+                    raise DomainError(f"Provisioning refused (verification_failed): {exc}") from None
+                self._fault("before_merchant_commit")
+                return {"merchant": self._merchant(conn, sid), "boundary": boundary.summary(conn, sid)}
+        except sqlite3.IntegrityError as exc:
+            raise DomainError(f"Provisioning refused (schema_guard): {exc}") from None
+
+    @_locked
+    def live_receiver_problem(self, seller_id: int) -> str | None:
+        """None when this merchant's immutable receiver is backed by its own audited live boundary and
+        checkpoint (recomputed digest); otherwise a short reason. Used before a testnet watcher polls."""
+        sid = self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            seller = conn.execute("SELECT network, wallet_address FROM sellers WHERE id = ?", (sid,)).fetchone()
+            if seller is None:
+                return "unknown merchant"
+            if seller["network"] != boundary.NETWORK or seller["wallet_address"] == SYNTHETIC_RECEIVER:
+                return "receiver is simulated or not on testnet"
+            b = conn.execute("SELECT * FROM provisioning_boundary WHERE seller_id = ?", (sid,)).fetchone()
+            if b is None:
+                return "no audited provisioning boundary"
+            if b["kind"] not in self.LIVE_KINDS:
+                return "boundary is simulated, not audited"
+            if b["receiving_account"] != seller["wallet_address"] or b["network"] != seller["network"]:
+                return "boundary does not match the receiver"
+            if b["boundary_digest"] != boundary.boundary_digest({k: b[k] for k in boundary.BOUNDARY_COLUMNS}):
+                return "boundary digest does not verify"
+            evidence = conn.execute("SELECT count(*) FROM pre_boundary_evidence WHERE boundary_id = ?",
+                                    (b["id"],)).fetchone()[0]
+            if evidence != b["row_count"]:
+                return "boundary evidence is incomplete"
+            if conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone() is None:
+                return "no verified checkpoint"
+            return None
+
+    AUDITED, LEGACY_UNATTESTED, UNVERIFIED = "audited", "legacy_unattested", "unverified"
+
+    @_locked
+    def receiver_audit_state(self, seller_id: int) -> str:
+        """``audited`` (own verified live boundary), ``legacy_unattested`` (the M6C seller-1 disclosure:
+        a checkpoint without any captured pre-Till history) or ``unverified`` (simulated, missing or
+        inconsistent). Truthful per merchant; never inherited from seller 1 or the configuration."""
+        sid = self._seller_id(seller_id)
+        if self.live_receiver_problem(sid) is None:
+            return self.AUDITED
+        with self._tx.transaction() as conn:
+            legacy = conn.execute(
+                "SELECT 1 FROM legacy_unattested_boundary u JOIN sellers s ON s.id = u.seller_id "
+                "WHERE u.seller_id = ? AND u.receiving_account = s.wallet_address", (sid,)).fetchone()
+            checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone()
+        return self.LEGACY_UNATTESTED if legacy is not None and checkpoint is not None else self.UNVERIFIED
+
     @_locked
     def boundary_summary(self, seller_id: int) -> dict[str, Any] | None:
         """Redacted provisioning-boundary summary (no raw evidence) for authenticated diagnostics."""

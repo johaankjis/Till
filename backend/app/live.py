@@ -9,6 +9,13 @@ Provisioning is two-phase (docs/39 §3.3): ``provision-plan`` is read-only, crea
 file and prints the disclosure and the exact ``--confirm-boundary <head_lt>:<plan_digest>``
 value; ``provision --confirm-boundary ...`` recaptures, refuses any difference and
 publishes a new database atomically (``app.provision.provision_testnet_database``).
+
+M11 (docs/84): additional merchants on an existing verified testnet database, operator only:
+``merchant-plan --name N --wallet W --timezone Z`` is read-only (database opened read-only,
+one paced capture of the new receiver) and prints ``--confirm-merchant <head_lt>:<approval_digest>``;
+``merchant-provision ... --confirm-merchant ...`` recaptures, refuses any difference and commits the
+merchant, its audited boundary, checkpoint and console key in one transaction. ``merchants``,
+``merchant-key``, ``suspend``, ``activate`` and ``pair``/``revoke --merchant ID`` are local only.
 """
 import argparse
 import json
@@ -122,6 +129,101 @@ def webhook_admin(config, token, *, secret=None):
             'scope': 'Webhook configuration only; no customer or credential details returned'}
 
 
+def format_merchant_plan(plan):
+    """Operator-facing additional-merchant plan: boundary facts, merchant details, approval value."""
+    approval = plan['approval']
+    lines = ['TESTNET ADDITIONAL MERCHANT PLAN (read-only; nothing was written)',
+             f'merchant: {approval["display_name"]} ({approval["timezone"]})']
+    boundary_text = format_plan(plan['capture']).splitlines()[1:-1]  # facts, without the bootstrap value
+    lines += [line for line in boundary_text if not line.startswith('All rows above')]
+    lines.append(f'database state: {approval["database_state"]}')
+    lines.append(f'approval digest: {plan["approval_digest"]}')
+    lines.append('All pre-Till rows above are excluded from Till forever: no payment, disposition or allocation.')
+    lines.append('Till never receives a seed phrase or private key; only this receiving address is watched.')
+    lines.append(f'To provision exactly this merchant: --confirm-merchant {plan["confirmation"]}')
+    return '\n'.join(lines)
+
+
+def _merchant_command(args, config, chain):
+    from datetime import datetime, timezone
+    from .boundary import CaptureRefused
+    from .merchants import MerchantError, onboarding_payload, wallet_short
+    from .provision import plan_merchant, provision_merchant
+    clock = lambda: datetime.now(timezone.utc)  # noqa: E731
+    try:
+        if args.command == 'merchant-plan':
+            print(format_merchant_plan(plan_merchant(config, chain, args.name, args.wallet, args.timezone,
+                                                     clock=clock)))
+            return 0
+        result = provision_merchant(config, chain, args.name, args.wallet, args.timezone, args.confirm_merchant,
+                                    clock=clock, key_file=args.key_file)
+    except MerchantError as exc:
+        print(f'BLOCKED ({exc.code}): {exc.message} Nothing was provisioned.', file=sys.stderr)
+        return 2
+    except CaptureRefused as exc:
+        print(f'BLOCKED ({exc.reason_code}): {exc} Nothing was provisioned; no row was changed.', file=sys.stderr)
+        return 2
+    m = result['merchant']
+    print(f'TESTNET merchant {m["id"]} provisioned: {m["display_name"]} · {wallet_short(m["wallet_address"])} · '
+          f'{m["timezone"]} · {onboarding_payload(m["onboarding_slug"])}; {result["boundary"]["summary"]}; '
+          f'boundary {result["boundary"]["kind"]}, digest {result["boundary"]["boundary_digest"]}.')
+    if result['key_file']:
+        print(f'Merchant console key written once to {result["key_file"]} (mode 0600). Till stores only its hash.')
+    else:
+        print('Merchant console key (shown ONCE; Till stores only its hash):', result['merchant_key'])
+    print(f'Next: pair --merchant {m["id"]}. The running server starts watching it at its next poll.')
+    return 0
+
+
+def _local_merchant_command(args, config):
+    """Local operator commands on the provisioned testnet database (no service, no credential)."""
+    from .merchants import (MerchantError, STATUS_ACTIVE, STATUS_SUSPENDED, key_hash, new_key, onboarding_payload,
+                            wallet_short)
+    from .orders import OrderEngine
+    from .auth import Auth
+    if not Path(config.database_path).is_file():
+        raise ValueError('Provision this testnet database first')
+    with OrderEngine(config.database_path) as engine:
+        check_database_alignment(config, engine)
+        sid = args.merchant
+        if args.command != 'merchants':
+            engine.merchant(sid)
+            if sid != 1 and engine.live_receiver_problem(sid) is not None:
+                raise ValueError('That merchant has no audited testnet boundary')
+        if args.command == 'merchants':
+            for m in engine.merchants():
+                audited = {'audited': 'audited', 'legacy_unattested': 'legacy-unattested'}.get(
+                    engine.receiver_audit_state(m['id']), 'UNVERIFIED')
+                print(f'{m["id"]}\t{m["display_name"]}\t{wallet_short(m["wallet_address"])}\t{m["timezone"]}\t'
+                      f'{m["status"]}\t{audited}\t{onboarding_payload(m["onboarding_slug"])}')
+        elif args.command == 'pair':
+            print(f'TESTNET DEMO — one-use pairing code for merchant {sid} (5 minutes):',
+                  Auth(engine).issue_pairing_code(sid))
+        elif args.command == 'revoke':
+            Auth(engine).revoke_all(sid)
+            print(f'Sessions of merchant {sid} revoked.')
+        elif args.command == 'merchant-key':
+            if args.key_file and Path(args.key_file).exists():
+                raise ValueError('The key file already exists; choose a new path')
+            from .provision import commit_with_key_file
+            key = new_key()
+            # The key file is durable BEFORE the rotation commits; a failed write rotates nothing.
+            commit_with_key_file(args.key_file or None, key, lambda: engine.set_merchant_key(sid, key_hash(key)))
+            print(f'Merchant {sid}: a new console key replaces any previous one (the old key stops working).')
+            if args.key_file:
+                print(f'Merchant key written once to {args.key_file} (mode 0600). Till stores only its hash.')
+            else:
+                print('Merchant key (shown ONCE; Till stores only its hash):', key)
+        else:
+            status = STATUS_SUSPENDED if args.command == 'suspend' else STATUS_ACTIVE
+            try:
+                merchant = engine.set_merchant_status(sid, status)
+            except MerchantError as exc:
+                raise ValueError(exc.message) from None
+            print(f'Merchant {merchant["id"]}: {merchant["status"]} (orders, payments and history are kept).')
+    return 0
+
+
 def _provision_command(args, config, chain):
     from datetime import datetime, timezone
     from .boundary import CaptureRefused
@@ -146,11 +248,19 @@ def _provision_command(args, config, chain):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('diagnose', 'provision-plan', 'provision', 'pair', 'revoke', 'serve',
-                                            'set-webhook', 'webhook-info'))
+                                            'set-webhook', 'webhook-info', 'merchant-plan', 'merchant-provision',
+                                            'merchants', 'merchant-key', 'suspend', 'activate', 'backup-check'))
     parser.add_argument('--config', required=True, help='Public settings JSON; no secrets')
     parser.add_argument('--authorize-live-services', action='store_true', help='Operator approval for testnet reads and Telegram delivery')
     parser.add_argument('--authorize-webhook-write', action='store_true')
     parser.add_argument('--confirm-boundary', help='provision: <head_lt>:<plan_digest> exactly as printed by provision-plan')
+    parser.add_argument('--merchant', type=int, default=1, help='pair, revoke, merchant-key, suspend, activate: merchant id')
+    parser.add_argument('--name', help='merchant-plan/-provision: display name')
+    parser.add_argument('--wallet', help='merchant-plan/-provision: testnet RECEIVING address only (never a seed phrase or key)')
+    parser.add_argument('--timezone', help='merchant-plan/-provision: IANA time zone, e.g. Europe/London')
+    parser.add_argument('--confirm-merchant', help='merchant-provision: <head_lt>:<approval_digest> exactly as printed by merchant-plan')
+    parser.add_argument('--key-file', help='merchant-provision, merchant-key: write the console key to this NEW file (0600)')
+    parser.add_argument('--backup', help='backup-check: the verified backup file to compare with the live database')
     parser.add_argument('--telegram-token-file')
     parser.add_argument('--webhook-secret-file')
     parser.add_argument('--toncenter-key-file')
@@ -163,7 +273,8 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args(argv)
     # Gate before reading any file, including public config. Diagnose has no I/O beyond that file.
-    if args.command in ('serve', 'provision-plan', 'provision', 'set-webhook', 'webhook-info') \
+    if args.command in ('serve', 'provision-plan', 'provision', 'set-webhook', 'webhook-info', 'merchant-plan',
+                        'merchant-provision') \
             and not args.authorize_live_services:
         print('BLOCKED: obtain operator approval, then pass --authorize-live-services. No files or services accessed.', file=sys.stderr)
         return 2
@@ -171,6 +282,19 @@ def main(argv=None):
         print('BLOCKED: provision requires --confirm-boundary <head_lt>:<plan_digest> from a reviewed '
               'provision-plan; no files or services accessed.', file=sys.stderr)
         return 2
+    if args.command == 'merchant-provision' and not args.confirm_merchant:
+        print('BLOCKED: merchant-provision requires --confirm-merchant <head_lt>:<approval_digest> from a reviewed '
+              'merchant-plan; no files or services accessed.', file=sys.stderr)
+        return 2
+    if args.command in ('merchant-plan', 'merchant-provision'):
+        # Inputs first: key material, invalid wallets, names or zones never reach a file or service.
+        from .merchants import MerchantError
+        from .provision import _merchant_inputs
+        try:
+            _merchant_inputs(args.name, args.wallet, args.timezone)
+        except MerchantError as exc:
+            print(f'BLOCKED ({exc.code}): {exc.message} No files or services accessed.', file=sys.stderr)
+            return 2
     if args.command == 'set-webhook' and not args.authorize_webhook_write:
         print('BLOCKED: webhook registration requires separate --authorize-webhook-write approval; no files accessed.', file=sys.stderr)
         return 2
@@ -191,9 +315,23 @@ def main(argv=None):
                     raise ValueError('Webhook secret must be 32-256 URL-safe characters')
             print(json.dumps(webhook_admin(config, token, secret=secret)))
             return 0
+        if args.command == 'backup-check':
+            from .provision import compare_backup
+            try:
+                result = compare_backup(config.database_path, args.backup, expected_receiver=config.canonical_receiver)
+            except ValueError as exc:
+                print(f'BLOCKED (backup_refused): {exc}. Do not restore it.', file=sys.stderr)
+                return 2
+            print(json.dumps(result, indent=2))
+            if not result['safe_to_restore_without_loss']:
+                print('WARNING: restoring this backup would discard or roll back the live data counted above. Restore '
+                      'only while Till is stopped, with the matching binary, after an explicit operator decision.',
+                      file=sys.stderr)
+                return 3
+            return 0
         from .orders import OrderEngine
         from .auth import Auth
-        if args.command in ('pair', 'revoke'):
+        if args.command in ('pair', 'revoke') and args.merchant == 1:
             if not Path(config.database_path).is_file():
                 raise ValueError('Provision this testnet database first')
             with OrderEngine(config.database_path) as engine:
@@ -204,8 +342,29 @@ def main(argv=None):
                     Auth(engine).revoke_all()
                     print('Seller sessions revoked.')
             return 0
+        if args.command in ('pair', 'revoke', 'merchants', 'merchant-key', 'suspend', 'activate'):
+            return _local_merchant_command(args, config)
+        if args.command in ('merchant-plan', 'merchant-provision'):
+            # Local preflight (read-only) before any credential is read or service contacted.
+            from .boundary import CaptureRefused
+            from .merchants import MerchantError
+            from .provision import merchant_preflight, parse_merchant_confirmation
+            try:
+                if args.command == 'merchant-provision':
+                    parse_merchant_confirmation(args.confirm_merchant)
+                    if args.key_file and Path(args.key_file).exists():
+                        raise CaptureRefused('key_file_exists', 'the key file already exists; choose a new path')
+                merchant_preflight(config, args.name, args.wallet, args.timezone)
+            except MerchantError as exc:
+                print(f'BLOCKED ({exc.code}): {exc.message} No services accessed.', file=sys.stderr)
+                return 2
+            except CaptureRefused as exc:
+                print(f'BLOCKED ({exc.reason_code}): {exc} No services accessed; no row was changed.', file=sys.stderr)
+                return 2
         # Ensure existing database cannot be mistaken for a fresh live receiver.
-        if args.command == 'serve':
+        if args.command in ('merchant-plan', 'merchant-provision'):
+            pass  # the existing verified database was checked read-only above
+        elif args.command == 'serve':
             if not Path(config.database_path).is_file():
                 raise ValueError('Provision this testnet database first')
             with OrderEngine(config.database_path) as engine:
@@ -223,6 +382,8 @@ def main(argv=None):
         chain = ToncenterClient(api_key=key)
         if args.command in ('provision-plan', 'provision'):
             return _provision_command(args, config, chain)
+        if args.command in ('merchant-plan', 'merchant-provision'):
+            return _merchant_command(args, config, chain)
         from .telegram import TelegramHTTPTransport
         if not args.telegram_token_file or not args.webhook_secret_file:
             raise ValueError('Provide both Telegram bot token and webhook secret file arguments')

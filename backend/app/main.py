@@ -141,6 +141,9 @@ class Runtime:
                           if config.simulation else chain_client)
             self._watcher_class = Watcher
             self.watches = {}  # seller_id -> MerchantWatch (one Watcher per active merchant)
+            # M11 (docs/84): testnet merchants whose receiver is not backed by an audited live boundary
+            # are never polled and never charge (seller_id -> fixed reason).
+            self.refused = {}
             self._sync_watchers()
             self.transport = (PersistentMockTelegram(str(database) + ".mock-telegram.json")
                               if config.simulation else telegram_transport)
@@ -187,7 +190,17 @@ class Runtime:
                 if self.config.simulation:
                     self.chain.add_account(self.engine.get_seller(sid)["wallet_address"])
                 elif sid != 1:
-                    continue  # testnet-demo stays single-seller (the audited boundary is single-seller)
+                    # M11 (docs/84): every additional testnet merchant needs its own audited live
+                    # boundary (verified digest, matching immutable receiver, checkpoint) before its
+                    # watcher may poll. Seller 1 keeps the startup alignment check (and the M6C legacy
+                    # disclosure). Missing, simulated or inconsistent evidence refuses that merchant only.
+                    problem = self.engine.live_receiver_problem(sid)
+                    if problem is not None:
+                        if self.refused.get(sid) != problem:
+                            logger.warning("Till merchant %s not watched: %s", sid, problem)
+                        self.refused[sid] = problem
+                        continue
+                self.refused.pop(sid, None)
                 watcher = self._new_watcher(sid)
                 if getattr(self, "stopping", False):
                     watcher.request_stop()
@@ -195,6 +208,8 @@ class Runtime:
         for sid in [sid for sid in self.watches if sid not in active]:
             if self.watches[sid].watcher is not getattr(self, "_polling_watcher", None):
                 del self.watches[sid]
+        for sid in [sid for sid in self.refused if sid not in active]:
+            del self.refused[sid]
 
     @property
     def primary_seller(self):
@@ -245,6 +260,8 @@ class Runtime:
             return "error"
         if self.supervisor is not None and self.supervisor.done():
             return "error"  # supervisor died: never keep reporting the last value
+        if seller in self.refused:
+            return "error"  # M11: receiver not backed by an audited boundary; never charges
         watch = self.watches.get(seller)
         if watch is None or watch.last_poll_ok is None:
             return "catching_up"
@@ -286,6 +303,11 @@ class Runtime:
         action = None
         if self.fault is not None:
             blocked, action = "runtime_fault", "Charges blocked; inspect server logs and restart after storage is verified."
+        elif seller in self.refused:
+            blocked = "receiver_unverified"
+            error = f"receiver not audited: {self.refused[seller]}"
+            action = ("Charges blocked for this merchant only; it is not polled. Its receiver has no verified "
+                      "audited testnet boundary; provision it with merchant-plan and merchant-provision.")
         elif poll_error is not None:
             if poll_status == "provider_lagging":
                 blocked = "provider_lagging"
@@ -769,7 +791,24 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                                   watcher_status=rt.watcher_detail_status_for(seller))
         # Authenticated only: redacted boundary summary (kind, head LT, counts, digests; no raw evidence).
         report["provisioning_boundary"] = rt.engine.boundary_summary(seller)
+        merchant_receiver_facts(rt, report, seller)
         return report
+
+    def merchant_receiver_facts(rt, report, seller):
+        """M11 audit repair: the payments entry describes the SESSION merchant's receiver, never the
+        bootstrap configuration's. Same keys and types; no address is added. The operator's ownership
+        acknowledgement covers only the configured receiver, so another merchant never inherits it."""
+        from .orders import SYNTHETIC_RECEIVER
+        from .provision import SYNTHETIC_RECEIVER_2
+        wallet = rt.engine.get_seller(seller)["wallet_address"]
+        entry = report["providers"]["payments"]
+        receiver = entry["receiver"]
+        receiver["configured"] = True
+        receiver["synthetic"] = wallet in (SYNTHETIC_RECEIVER, SYNTHETIC_RECEIVER_2)
+        receiver["owned_acknowledged"] = bool(config.receiver_owned) and wallet == config.canonical_receiver
+        receiver["ownership_verified"] = False
+        if not config.simulation:
+            entry["configured"] = rt.engine.receiver_audit_state(seller) != rt.engine.UNVERIFIED
 
     @app.post("/telegram/webhook")
     async def telegram_webhook(request: Request):
