@@ -100,6 +100,16 @@ def public_order(engine, code, *, simulation=True):
     return result
 
 
+#: M12 (docs/88 §3.B): with SEVERAL merchants, one poll cycle waits at most this long (seconds) for one
+#: merchant's poll before it moves on to the next merchant. The slow poll is never cancelled or retried in
+#: parallel: it continues on that merchant's own thread from its own checkpoint (single flight per
+#: merchant) and its result is recorded when it finishes. A merchant whose last poll took longer is
+#: "slow": it is polled last and not waited for at all (its poll still runs, paced with the others), until
+#: one of its polls completes within the budget again. A single merchant (nothing to starve) is awaited
+#: exactly as before. ``None`` disables it.
+MERCHANT_POLL_BUDGET = 8.0
+
+
 class MerchantWatch:
     """One merchant's watcher and its derived health (M9: health is per merchant)."""
 
@@ -110,6 +120,17 @@ class MerchantWatch:
         self.last_success_at = None
         self.last_poll_error = None
         self.reported_error = None
+        # M12: the merchant's in-flight poll (None or a concurrent.futures.Future) and scheduling facts.
+        self.future = None
+        self.started_at = None
+        self.continuing = False  # True while a poll that overran the budget runs on in the background
+        self.slow = False  # the last poll overran the budget: polled after the others
+        self.overruns = 0
+        self.last_poll_seconds = None
+
+    @property
+    def in_flight(self):
+        return self.future is not None and not self.future.done()
 
 
 class Runtime:
@@ -130,6 +151,9 @@ class Runtime:
         from .mock_state import PersistentMockChain, PersistentMockTelegram
         self.monotonic = monotonic or time.monotonic
         self.engine = OrderEngine(database, clock=clock)
+        from .watcher import ProviderPacer
+        # M12: one read pacing for every merchant's watcher on this provider (never faster than one client).
+        self.pacer = ProviderPacer()
         try:
             if config.simulation:
                 require_mock_seller(self.engine)
@@ -168,7 +192,9 @@ class Runtime:
         self.stopping = False
         self.engine_closed = False
         self.shutdown_incomplete = False
-        self._poll_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="till-watcher")
+        # M12: one single-thread executor per merchant: a merchant's polls are serialized on its own thread,
+        # so a slow merchant can run on while the others are polled (the engine serializes storage itself).
+        self._executors = {}
         self._poll_future = None
         self.notifier = SingleFlight(self._sync_notifications, on_error=self._record_notification_error)
 
@@ -179,7 +205,8 @@ class Runtime:
         # chain offers it too, so both modes compare listing and account heads.
         return self._watcher_class(self.engine, self.chain, seller_id=seller_id, clock=self.engine.now,
                                    max_poll_seconds=POLL_DEADLINE, monotonic=self.monotonic,
-                                   verify_account_head=True if not self.config.simulation else None)
+                                   verify_account_head=True if not self.config.simulation else None,
+                                   pacer=self.pacer)
 
     def _sync_watchers(self):
         """One watcher per ACTIVE merchant; a suspended merchant is no longer polled (its sessions are
@@ -209,7 +236,8 @@ class Runtime:
                     watcher.request_stop()
                 self.watches[sid] = MerchantWatch(watcher)
         for sid in [sid for sid in self.watches if sid not in active]:
-            if self.watches[sid].watcher is not getattr(self, "_polling_watcher", None):
+            watch = self.watches[sid]
+            if watch.watcher is not getattr(self, "_polling_watcher", None) and not watch.in_flight:
                 del self.watches[sid]
         for sid in [sid for sid in self.refused if sid not in active]:
             del self.refused[sid]
@@ -225,8 +253,10 @@ class Runtime:
         return self.watches.get(self.primary_seller)
 
     def _ordered_watches(self):
+        """Primary merchant first, then by id; M12: merchants whose last poll overran the cycle budget go
+        after the others, so a slow provider never delays a fast merchant's poll within a cycle."""
         primary = self.primary_seller
-        return sorted(self.watches.items(), key=lambda item: (item[0] != primary, item[0]))
+        return sorted(self.watches.items(), key=lambda item: (item[1].slow, item[0] != primary, item[0]))
 
     # Single-merchant compatibility views: the primary merchant's watcher and health.
     @property
@@ -433,41 +463,106 @@ class Runtime:
 
     # -- polling ------------------------------------------------------------
 
+    def _executor_for(self, sid):
+        executor = self._executors.get(sid)
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"till-watcher-{sid}")
+            self._executors[sid] = executor
+        return executor
+
+    def _record_poll(self, sid, watch, summary):
+        """Record one completed poll of ``sid`` (health, error, latch) and return whether it was healthy."""
+        ok = isinstance(summary, dict) and summary.get("status") == "healthy"
+        watch.last_poll_ok = ok
+        watch.last_poll_status = summary.get("status") if isinstance(summary, dict) else None
+        if watch.started_at is not None:
+            watch.last_poll_seconds = self.monotonic() - watch.started_at
+        if ok:
+            watch.last_success_at = self.monotonic()
+            watch.last_poll_error = None
+        else:
+            watch.last_poll_error = watch.watcher.last_error or "watcher poll failed"
+            failure = watch.watcher.last_failure
+            if failure is not None and not is_transient(failure):
+                self._latch(failure)
+        self._report(sid)
+        return ok
+
+    def _finish_continuation(self, sid, watch, future):
+        """Record a poll that the cycle did not wait for once it completes (event-loop thread)."""
+        if not watch.continuing or watch.future is not future:
+            return
+        watch.continuing = False
+        try:
+            summary = future.result()
+        except BaseException as exc:  # poll_once never raises; defensive
+            summary = {"status": "error", "error": f"unexpected watcher failure: {type(exc).__name__}"}
+        self._record_poll(sid, watch, summary)
+        budget = MERCHANT_POLL_BUDGET
+        # Fast again (a poll completed within the budget): back to its normal place, awaited again.
+        watch.slow = budget is not None and watch.last_poll_seconds is not None \
+            and watch.last_poll_seconds > budget
+
+    def _collect_continuations(self):
+        for sid, watch in list(self.watches.items()):
+            if watch.continuing and watch.future is not None and watch.future.done():
+                self._finish_continuation(sid, watch, watch.future)
+
     async def poll(self):
-        """Poll every active merchant once, serialized in the dedicated watcher thread.
+        """Poll every active merchant once, each on its own watcher thread.
 
         Returns True only when every merchant's poll was healthy. Health is recorded per merchant;
-        a non-transient (storage/integrity) failure of any merchant latches the global fault."""
+        a non-transient (storage/integrity) failure of any merchant latches the global fault.
+
+        M12 (docs/88 §3.B): with several merchants each poll is awaited for at most
+        ``MERCHANT_POLL_BUDGET`` (a merchant already known to be slow: not at all); a poll still running
+        then continues in the background (never twice at once for one merchant) while the cycle moves on,
+        and is recorded when it finishes."""
         async with self.poll_lock:
             if self.stopping:
                 return False
+            self._collect_continuations()
             self._sync_watchers()
+            budget = MERCHANT_POLL_BUDGET if len(self.watches) > 1 else None
+            loop = asyncio.get_running_loop()
             oks = []
             for sid, watch in self._ordered_watches():
                 if self.stopping:
                     oks.append(False)
                     break
+                if watch.in_flight:
+                    oks.append(False)  # its earlier poll is still continuing: one flight per merchant
+                    continue
                 self._polling_watcher = watch.watcher
                 try:
-                    future = self._poll_executor.submit(watch.watcher.poll_once)
+                    future = self._executor_for(sid).submit(watch.watcher.poll_once)
+                    watch.future, watch.started_at, watch.continuing = future, self.monotonic(), False
                     self._poll_future = future
-                    # Shield: cancelling this await never pretends the thread stopped.
-                    summary = await asyncio.shield(asyncio.wrap_future(future))
+                    if budget is None:
+                        # Shield: cancelling this await never pretends the thread stopped.
+                        summary = await asyncio.shield(asyncio.wrap_future(future))
+                    else:
+                        waiter = asyncio.wrap_future(future)
+                        done, _ = await asyncio.wait({waiter}, timeout=0 if watch.slow else budget)
+                        if not done:
+                            if not watch.slow:
+                                watch.overruns += 1
+                                logger.warning("Till watcher of merchant %s exceeded the %.1f s cycle budget; it "
+                                               "continues from its own checkpoint while the others are polled",
+                                               sid, budget)
+                            watch.continuing, watch.slow = True, True
+
+                            def finished(_, sid=sid, watch=watch, future=future):
+                                with suppress(RuntimeError):  # the loop may already be closed at shutdown
+                                    loop.call_soon_threadsafe(self._finish_continuation, sid, watch, future)
+                            future.add_done_callback(finished)
+                            oks.append(False)
+                            continue
+                        summary = waiter.result()
+                        watch.slow = False
                 finally:
                     self._polling_watcher = None
-                ok = isinstance(summary, dict) and summary.get("status") == "healthy"
-                watch.last_poll_ok = ok
-                watch.last_poll_status = summary.get("status") if isinstance(summary, dict) else None
-                if ok:
-                    watch.last_success_at = self.monotonic()
-                    watch.last_poll_error = None
-                else:
-                    watch.last_poll_error = watch.watcher.last_error or "watcher poll failed"
-                    failure = watch.watcher.last_failure
-                    if failure is not None and not is_transient(failure):
-                        self._latch(failure)
-                self._report(sid)
-                oks.append(ok)
+                oks.append(self._record_poll(sid, watch, summary))
             self._last_cycle_any_ok = any(oks)
             return bool(oks) and all(oks)
 
@@ -538,12 +633,15 @@ class Runtime:
             with suppress(asyncio.CancelledError, Exception):
                 await task
         await self.notifier.cancel()
-        future = self._poll_future
+        # M12: every merchant's in-flight poll (including one continuing past the cycle budget) is joined.
+        pending = {f for f in [self._poll_future] + [w.future for w in self.watches.values()]
+                   if f is not None and not f.done()}
         joined = True
-        if future is not None and not future.done():
-            done, _ = await asyncio.wait([asyncio.wrap_future(future)], timeout=SHUTDOWN_JOIN)
-            joined = bool(done)
-        self._poll_executor.shutdown(wait=False)
+        if pending:
+            done, not_done = await asyncio.wait([asyncio.wrap_future(f) for f in pending], timeout=SHUTDOWN_JOIN)
+            joined = not not_done
+        for executor in self._executors.values():
+            executor.shutdown(wait=False)
         for socket in list(self.clients):
             with suppress(Exception):
                 await socket.close(code=CLOSE_GOING_AWAY)
@@ -1087,8 +1185,14 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                         detail = rt.engine.order_detail(seller, data.get("code"))
                         if detail is None:
                             raise DomainError("Unknown order")
-                        await channel.send({"type": "order_detail", "order": detail["order"],
-                                            "reconciliation": detail["reconciliation"]})
+                        frame = {"type": "order_detail", "order": detail["order"],
+                                 "reconciliation": detail["reconciliation"]}
+                        # M12 (docs/88 §2.1): additive and optional. Sent whenever at least one payment
+                        # references the order; an order without any (nothing to explain) keeps the exact
+                        # M11 frame, which clients and the pinned M7C frame test already accept.
+                        if detail["exceptions"]["payments"]:
+                            frame["exceptions"] = detail["exceptions"]
+                        await channel.send(frame)
                     else:
                         raise DomainError("Unsupported command")
                 except (ValueError, DomainError) as exc:

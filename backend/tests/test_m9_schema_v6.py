@@ -169,7 +169,7 @@ def quiet_migrate(path, capsys=None):
 
 
 def assert_migrated(path, from_version, before, sellers):
-    assert user_version(path) == db.SCHEMA_VERSION == mc.MERCHANT_SCHEMA_VERSION == 6
+    assert user_version(path) == db.SCHEMA_VERSION == 7 and mc.MERCHANT_SCHEMA_VERSION == 6
     assert ledger_digest(path) == before  # docs/72 §3: no existing row rewritten
     profiles = rows(path, "SELECT seller_id, timezone, status, onboarding_slug, created_at = updated_at "
                           "FROM merchant_profiles ORDER BY seller_id")
@@ -189,13 +189,13 @@ def assert_migrated(path, from_version, before, sellers):
 
 def test_fresh_database_is_created_at_v6_with_the_exact_object_set(tmp_path):
     with OrderEngine(tmp_path / "fresh.db") as engine, engine.transaction() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert conn.execute("SELECT origin, from_schema_version, profiles_created FROM merchant_schema_origin"
                             ).fetchone()[:] == ("created_v6", 0, 0)
         tables, triggers = db._expected_objects(*db.CURRENT_SCRIPTS)
         assert {"merchant_profiles", "merchant_credentials", "merchant_schema_origin"} <= tables
         assert tables == db._objects(conn, "table") and triggers == db._objects(conn, "trigger")
-    assert db.MIGRATABLE_VERSIONS == (1, 2, 3, 4, 5)
+    assert db.MIGRATABLE_VERSIONS == (1, 2, 3, 4, 5, 6)
 
 
 def test_new_sellers_always_get_their_profile(tmp_path):
@@ -213,7 +213,7 @@ def test_new_sellers_always_get_their_profile(tmp_path):
 def test_synthetic_legacy_database_migrates_with_identical_ledger_digest(tmp_path, version, second_seller):
     path = build_legacy(tmp_path / f"v{version}.db", version, second_seller=second_seller)
     before = ledger_digest(path)
-    with pytest.raises(db.SchemaError, match="offline audited migration to v6"):
+    with pytest.raises(db.SchemaError, match="offline audited migration to v7"):
         OrderEngine(path)  # never implicit
     assert user_version(path) == version and ledger_digest(path) == before
     with OrderEngine(path, migrate_legacy=True):
@@ -233,7 +233,7 @@ def test_v5_single_merchant_database_from_the_old_binary_migrates_unchanged(tmp_
         OrderEngine(path)
     assert user_version(path) == 5 and ledger_digest(path) == before
     out = quiet_migrate(path, capsys)
-    assert out.startswith("Schema v6 ready") and "merchant layer migrated_v5" in out
+    assert out.startswith("Schema v7 ready") and "merchant layer migrated_v5" in out
     assert "1 merchant profile(s) created (Asia/Dubai, active, no console key)" in out and "(identical)" in out
     assert_migrated(path, 5, before, [1])
     # Seller 1 behaviour is unchanged: same business day, time zone, totals and open orders.
@@ -259,10 +259,10 @@ def test_the_old_binary_refuses_a_v6_database_and_leaves_it_unchanged(tmp_path, 
     quiet_migrate(path)
     before = ledger_digest(path)
     done = run_old(old_backend, "from app.orders import OrderEngine\nOrderEngine(sys.argv[2])\n", path)
-    assert done.returncode != 0 and "SchemaError: unsupported schema version 6" in done.stderr
+    assert done.returncode != 0 and "SchemaError: unsupported schema version 7" in done.stderr
     migrate = run_old(old_backend, "from app import cli\ncli.migrate(sys.argv[2], True)\n", path)
-    assert migrate.returncode != 0 and "unsupported schema version 6" in migrate.stderr
-    assert user_version(path) == 6 and ledger_digest(path) == before
+    assert migrate.returncode != 0 and "unsupported schema version 7" in migrate.stderr
+    assert user_version(path) == 7 and ledger_digest(path) == before
 
 
 def test_rollback_is_restoring_the_verified_backup(tmp_path, old_backend):
@@ -279,7 +279,7 @@ def test_rollback_is_restoring_the_verified_backup(tmp_path, old_backend):
     assert rows(backup, "PRAGMA integrity_check") == [("ok",)]
     assert user_version(backup) == 5 and ledger_digest(backup) == before
     quiet_migrate(path)
-    assert user_version(path) == 6
+    assert user_version(path) == 7
     # Roll back.
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(str(path) + suffix).unlink(missing_ok=True)
@@ -307,7 +307,7 @@ def test_interrupted_v5_migration_leaves_the_previous_schema(tmp_path, old_backe
     assert user_version(path) == 5 and ledger_digest(path) == before
     assert rows(path, "SELECT name FROM sqlite_master WHERE name LIKE 'merchant_%'") == []
     quiet_migrate(path)
-    assert user_version(path) == 6
+    assert user_version(path) == 7
 
 
 def test_hard_crash_mid_migration_then_reopen(tmp_path, old_backend):
@@ -322,7 +322,7 @@ def test_hard_crash_mid_migration_then_reopen(tmp_path, old_backend):
     assert done.returncode == 9
     assert user_version(path) == 5 and ledger_digest(path) == before
     quiet_migrate(path)
-    assert user_version(path) == 6 and ledger_digest(path) == before
+    assert user_version(path) == 7 and ledger_digest(path) == before
 
 
 def test_a_ledger_change_during_the_layer_aborts_the_migration(tmp_path):

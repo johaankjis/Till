@@ -118,10 +118,10 @@ def merchant_command(args):
 
 
 def migrate(database, backup_verified):
-    """Offline additive schema v1/v2/v3/v4/v5 -> v6 (audited history journal, docs/34 §7, the
+    """Offline additive schema v1/v2/v3/v4/v5/v6 -> v7 (audited history journal, docs/34 §7, the
     provisioning-boundary layer, docs/39 §3.2, the M6D-R2 chain-time reconciliation layer,
-    docs/42 §6, the audited allocation-correction layer, docs/43, and the multi-merchant layer,
-    docs/72 §3).
+    docs/42 §6, the audited allocation-correction layer, docs/43, the multi-merchant layer,
+    docs/72 §3, and the persistent provisioning audit layer, docs/88 §3.A).
 
     Atomic: an interruption leaves the valid previous schema. Existing payments, orders,
     receiver, journal and checkpoint are preserved; a v1 source also gets the immutable
@@ -144,13 +144,16 @@ def migrate(database, backup_verified):
             correction = conn.execute("SELECT origin FROM allocation_correction_schema_origin").fetchone()
             merchant = conn.execute("SELECT origin, profiles_created, ledger_digest FROM merchant_schema_origin"
                                     ).fetchone()
+            audit = conn.execute("SELECT origin, ledger_digest FROM provisioning_audit_schema_origin").fetchone()
+            audit_rows = conn.execute("SELECT count(*) FROM provisioning_audit").fetchone()[0]
             current = [conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                        for table in ("payments", "orders", "watcher_checkpoints", "allocation_corrections")]
             _, ledger, _ = db._ledger_digest(conn)
             merchant_ledger = db.merchant_ledger_digest(conn)
     print(f"Schema v{db.SCHEMA_VERSION} ready (journal {row['origin']} at {row['migrated_at']}; "
           f"boundary layer {layer['origin']}; reconciliation layer {reconciliation['origin']}; "
-          f"correction layer {correction['origin']}; merchant layer {merchant['origin']}); "
+          f"correction layer {correction['origin']}; merchant layer {merchant['origin']}; "
+          f"provisioning audit layer {audit['origin']}); "
           f"{row['payment_count']} existing payment(s) preserved; legacy ledger digest {row['ledger_digest']}.")
     print(f"Now: {current[0]} payment(s), {current[1]} order(s) and {current[2]} checkpoint(s), all preserved "
           "unchanged (the migration adds tables and guards only; it rewrites no row); "
@@ -162,6 +165,9 @@ def migrate(database, backup_verified):
           f"console key); merchant ledger digest {merchant['ledger_digest']} recorded before the layer, "
           f"{merchant_ledger} now"
           f"{' (identical)' if merchant_ledger == merchant['ledger_digest'] else ' (the ledger changed after the migration was recorded)'}.")
+    print(f"Provisioning audit layer (v7): {audit_rows} audit record(s); merchant ledger digest {audit['ledger_digest']} "
+          f"recorded before the layer, {merchant_ledger} now"
+          f"{' (identical)' if merchant_ledger == audit['ledger_digest'] else ' (the ledger changed after the layer was recorded)'}.")
 
 
 if __name__ == "__main__":

@@ -210,3 +210,74 @@ def check_database_alignment(config: AppConfig, engine: Any, seller_id: int = 1)
         raise ValueError("Database network does not match the configured network")
     if engine.get_checkpoint(seller_id) is None:
         raise ValueError("Database has no initialized watcher checkpoint; provision the verified checkpoint first")
+
+
+# ---------------------------------------------------------------------------
+# M12 (docs/88 §3.B): per-merchant startup readiness (local state only)
+# ---------------------------------------------------------------------------
+
+def merchant_readiness_rows(conn: Any, *, testnet: bool) -> list[dict[str, Any]]:
+    """One row per merchant from local state only (no service, no credential): audit state, whether the
+    runtime would watch it (the ``Runtime._sync_watchers`` rule: active, and on testnet a receiver that is
+    not ``unverified``), and whether its watcher checkpoint exists. Works on a read-only connection."""
+    from .orders import OrderEngine
+    rows = []
+    for record in conn.execute("SELECT s.id, s.display_name, p.status FROM sellers s "
+                               "JOIN merchant_profiles p ON p.seller_id = s.id ORDER BY s.id").fetchall():
+        sid = record[0]
+        state = OrderEngine.audit_state_in(conn, sid)
+        checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone() \
+            is not None
+        reason = None
+        if record[2] != "active":
+            reason = "suspended"
+        elif testnet and state == OrderEngine.UNVERIFIED:
+            reason = OrderEngine.receiver_problem_in(conn, sid) or "receiver evidence does not verify"
+        elif not checkpoint:
+            reason = "no watcher checkpoint"
+        rows.append({"merchant": sid, "name": record[1], "status": record[2], "audit_state": state,
+                     "watcher_eligible": reason is None, "checkpoint": checkpoint, "reason": reason})
+    return rows
+
+
+def format_merchant_readiness(rows: list[dict[str, Any]], *, heading: str) -> str:
+    """Operator-facing table (stderr). No receiver address, key, path or customer data."""
+    lines = [heading, "merchant\tstatus\taudit\twatcher\tcheckpoint\tname\treason"]
+    for r in rows:
+        lines.append(f"{r['merchant']}\t{r['status']}\t{r['audit_state']}\t"
+                     f"{'eligible' if r['watcher_eligible'] else 'NOT WATCHED'}\t"
+                     f"{'present' if r['checkpoint'] else 'MISSING'}\t{r['name']}\t{r['reason'] or '-'}")
+    if not rows:
+        lines.append("(no merchant provisioned)")
+    return "\n".join(lines)
+
+
+def database_readiness_text(config: AppConfig) -> str:
+    """``diagnose``: the per-merchant table read from the configured database READ-ONLY (it is never
+    created, migrated or written), or a one-line explanation of why it cannot be read."""
+    import sqlite3
+    from pathlib import Path
+    from . import db
+    heading = "MERCHANT READINESS (local database, read-only; no service contacted)"
+    path = Path(config.database_path)
+    if not path.is_file():
+        return heading + "\nno database at the configured path yet; provision it first"
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+    except sqlite3.Error:
+        return heading + "\nthe database cannot be opened read-only"
+    try:
+        conn.row_factory = sqlite3.Row
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != db.SCHEMA_VERSION:
+            return (heading + f"\nthe database is schema v{version}; this binary needs v{db.SCHEMA_VERSION}. Stop Till, "
+                    "back up and verify the whole database, then run 'python -m app.cli migrate --backup-verified'")
+        db.verify_current(conn)
+        return format_merchant_readiness(merchant_readiness_rows(conn, testnet=config.mode == TESTNET_DEMO),
+                                         heading=heading)
+    except db.SchemaError:
+        return heading + "\nthe database does not verify; do not start Till on it"
+    except sqlite3.Error:
+        return heading + "\nthe database could not be read"
+    finally:
+        conn.close()

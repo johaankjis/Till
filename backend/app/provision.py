@@ -370,12 +370,14 @@ def _reverify_readonly(path: Path, capture: boundary.BoundaryCapture) -> dict:
 
 
 def provision_testnet_database(config, client, confirm: str, *, clock, engine_factory=None,
-                               fault: Callable[[str], None] | None = None, **bounds) -> dict:
+                               fault: Callable[[str], None] | None = None, audit=None, **bounds) -> dict:
     """Two-phase commit of the audited boundary into a NEW database file (atomic publish).
 
     ``confirm`` is ``<head_lt>:<plan_digest>`` exactly as printed by the plan
     (``empty:<digest>`` for an empty account). ``fault`` is a test-only seam called
-    with each step name. Returns the redacted boundary summary.
+    with each step name. ``audit`` (M12, a ``provisioning_audit.OperatorContext`` with action
+    ``provision``) commits the provisioning audit row in the boundary's own transaction.
+    Returns the redacted boundary summary.
     """
     from .orders import OrderEngine
     _require_testnet(config)
@@ -419,7 +421,7 @@ def provision_testnet_database(config, client, confirm: str, *, clock, engine_fa
             previous_fault = engine._history_fault
             engine._history_fault = lambda stage: hook(stage)
             try:
-                engine.provision_boundary(TESTNET_SELLER_NAME, capture, want_digest)
+                engine.provision_boundary(TESTNET_SELLER_NAME, capture, want_digest, audit=audit)
             finally:
                 engine._history_fault = previous_fault
             hook("commit")
@@ -573,9 +575,12 @@ def plan_merchant(config, client, name, wallet, timezone_name, *, clock, **bound
 
 
 def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, clock, key_file=None,
-                       engine_factory=None, fault=None, **bounds) -> dict:
+                       engine_factory=None, fault=None, audit=None, **bounds) -> dict:
     """Commit the approved merchant (all or nothing). Returns ``{"merchant", "boundary", "merchant_key",
-    "key_file"}``; the key is returned only when no ``key_file`` was given (print it once)."""
+    "key_file"}``; the key is returned only when no ``key_file`` was given (print it once).
+
+    ``audit`` (M12, an ``OperatorContext`` with action ``merchant-provision``) commits the provisioning
+    audit row, bound to the recomputed approval digest, in the merchant's own transaction."""
     from . import merchants
     from .orders import OrderEngine
     _require_testnet(config)
@@ -611,8 +616,9 @@ def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, 
             previous = engine._history_fault
             engine._history_fault = hook
             try:
-                result = engine.provision_additional_merchant(display, zone, capture, capture.plan_digest,
-                                                              expected_state=state, key_hash=merchants.key_hash(key))
+                result = engine.provision_additional_merchant(
+                    display, zone, capture, capture.plan_digest, expected_state=state,
+                    key_hash=merchants.key_hash(key), audit=None if audit is None else audit.with_approval(digest))
             finally:
                 engine._history_fault = previous
         except DomainError as exc:
@@ -638,13 +644,14 @@ _BACKUP_VERIFIERS = {}  # filled lazily: schema version -> exact verifier of tha
 
 
 def _verify_schema(conn, label: str) -> int:
-    """Exact verification of a current or historical (v1..v5) Till schema; refuse anything else."""
+    """Exact verification of a current (v7) or historical (v1..v6) Till schema; refuse anything else."""
     from . import db
     if not _BACKUP_VERIFIERS:
         _BACKUP_VERIFIERS.update({db.LEGACY_SCHEMA_VERSION: db._verify_v1, db.JOURNAL_SCHEMA_VERSION: db._verify_v2,
                                   db.BOUNDARY_SCHEMA_VERSION: db._verify_v3,
                                   db.RECONCILIATION_SCHEMA_VERSION: db._verify_v4,
-                                  db.CORRECTION_SCHEMA_VERSION: db._verify_v5, db.SCHEMA_VERSION: db.verify_current})
+                                  db.CORRECTION_SCHEMA_VERSION: db._verify_v5,
+                                  db.MERCHANT_SCHEMA_VERSION: db._verify_v6, db.SCHEMA_VERSION: db.verify_current})
     if [tuple(r) for r in conn.execute("PRAGMA integrity_check").fetchall()] != [("ok",)]:
         raise ValueError(f"{label} failed integrity_check")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -671,7 +678,7 @@ def compare_backup(live_path, backup_path, *, expected_receiver: str | None = No
     """Read-only restore rehearsal (docs/84; M11 audit repair: fail closed).
 
     Each file is read inside ONE read transaction (a consistent snapshot even while Till writes in WAL
-    mode). Both must pass ``integrity_check`` and the exact verifier of their schema version (v1..v6);
+    mode). Both must pass ``integrity_check`` and the exact verifier of their schema version (v1..v7);
     both must be the same database (seller 1 identity, network, receiver and creation time; and, when
     given, the configured receiver). Then EVERY table present in either file is compared row by row over
     every column, so a same-key change (a rotated key hash, a revoked or expired session, a suspended

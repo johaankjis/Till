@@ -489,6 +489,43 @@ class ToncenterClient:
             connection.close()
 
 
+class ProviderPacer:
+    """M12 (docs/88 §3.B): ONE read pacing shared by every watcher that reads from one provider.
+
+    The docs/42 §3 spacing is per watcher: it spaces one merchant's reads. With several merchants on one
+    provider, a merchant's first read used to follow the previous merchant's last read immediately. A
+    shared pacer keeps every request START at least ``spacing`` seconds after the previous request's
+    start and after the latest completed read, across all watchers and threads, so N merchants never read
+    faster than one client may. Only the slot is reserved under the lock: a slow in-flight read does not
+    hold the pacer, so it cannot block the other merchants' reads. Thread-safe."""
+
+    def __init__(self, *, clock=None) -> None:
+        self._lock = threading.Lock()
+        self._clock = clock or time.monotonic
+        self._mark: float | None = None
+        self.reads = 0
+        self.waited = 0.0
+
+    def reserve(self, spacing: float) -> float:
+        """Reserve the next request slot; returns how many seconds to wait before starting it."""
+        with self._lock:
+            now = self._clock()
+            if self._mark is None or spacing <= 0:
+                start = now
+            else:
+                start = max(now, self._mark + spacing)
+            self._mark = start if self._mark is None else max(self._mark, start)
+            self.reads += 1
+            self.waited += start - now
+            return start - now
+
+    def completed(self) -> None:
+        """A read finished (successfully or not): the next start is spaced from now at the earliest."""
+        with self._lock:
+            now = self._clock()
+            self._mark = now if self._mark is None else max(self._mark, now)
+
+
 class MockChainClient:
     """Offline fabricated receiving history; no network access and no signing.
 
@@ -664,7 +701,7 @@ class Watcher:
                  page_size: int = 20, max_pages: int = 100, *, clock=None,
                  max_poll_seconds: float | None = None, monotonic=None,
                  verify_account_head: bool | None = None, min_request_interval: float | None = None,
-                 sleep=None, pacing_monotonic=None) -> None:
+                 sleep=None, pacing_monotonic=None, pacer: "ProviderPacer | None" = None) -> None:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 20:
             raise ValueError("page_size must be an integer between 1 and 20")
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
@@ -699,6 +736,10 @@ class Watcher:
         self._sleep = sleep if sleep is not None else self._stop.wait
         self._pace_clock = pacing_monotonic or time.monotonic
         self._last_read_end: float | None = None
+        # M12: optional pacing shared with the other merchants' watchers of the same provider.
+        if pacer is not None and not isinstance(pacer, ProviderPacer):
+            raise ValueError("pacer must be a ProviderPacer")
+        self._pacer = pacer
         self._rate_waited = 0.0
         self.rate_limited = 0
         self._status = STATUS_CATCHING_UP
@@ -824,7 +865,12 @@ class Watcher:
         retries = 0
         spacing = self._min_interval
         while True:
-            self._space(spacing)
+            if self._pacer is None:
+                self._space(spacing)
+            else:
+                wait = self._pacer.reserve(spacing)
+                if wait > 0:
+                    self._sleep(wait)
             self._check_continue()
             try:
                 return fn(*args)
@@ -853,6 +899,8 @@ class Watcher:
                 spacing = wait
             finally:
                 self._last_read_end = self._pace_clock()
+                if self._pacer is not None:
+                    self._pacer.completed()
 
     def _client_read(self, method: str, *args):
         fn = getattr(self._client, method, None)

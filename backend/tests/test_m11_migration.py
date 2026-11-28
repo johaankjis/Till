@@ -184,7 +184,7 @@ def test_populated_v5_testnet_history_migrates_then_takes_a_second_merchant_unch
     done = subprocess.run([sys.executable, "-m", "app.cli", "migrate", "--backup-verified", "--database", path],
                           cwd=str(BACKEND), capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert "Schema v6 ready" in done.stdout and "(identical)" in done.stdout
+    assert "Schema v7 ready" in done.stdout and "(identical)" in done.stdout
     migrated = dump(path)
     for table, rows in before_migration.items():
         if table != "__schema__":
@@ -216,7 +216,7 @@ def test_populated_v5_testnet_history_migrates_then_takes_a_second_merchant_unch
     refused = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
                               "from app.orders import OrderEngine; OrderEngine(sys.argv[2])", str(pre_m9), path],
                              capture_output=True, text=True, timeout=120, cwd=str(pre_m9))
-    assert refused.returncode != 0 and "unsupported schema version 6" in refused.stderr
+    assert refused.returncode != 0 and "unsupported schema version 7" in refused.stderr
 
 
 def test_backup_check_lists_post_backup_history_and_restore_reproduces_the_backup(tmp_path, capsys):
@@ -229,7 +229,7 @@ def test_backup_check_lists_post_backup_history_and_restore_reproduces_the_backu
     add_merchant(config, chain, "Noor Bakery", WALLET_B, "Europe/London")
     backup = tmp_path / "till.db.backup"
     backup_api(config.database_path, backup)
-    verify_backup(backup, 6)
+    verify_backup(backup, 7)
     backup_dump = dump(backup)
     assert provision.compare_backup(config.database_path, backup)["safe_to_restore_without_loss"] is True
     # Post-backup history: a third merchant and a reconciled order of merchant B.
