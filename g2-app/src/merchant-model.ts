@@ -521,10 +521,15 @@ export interface AssistantClarifyView {
   readonly simulation: boolean
 }
 
-/** Answer rows: page 0..(linesPages-1) show the sent lines, then one row per 2-item page. */
+/**
+ * Answer rows: page 0..(linesPages-1) show the sent lines, then one row per 2-item page.
+ * M11 (docs/84 "concise lens answer pages"): line pages exist only for ACTUAL sent
+ * lines, so an answer with no lines never pads a blank first page - items start at page 0
+ * and an answer that fits shows no redundant pagination at all.
+ */
 export function answerPageCount(answer: AssistantAnswerView | null): number {
   if (answer === null) return 0
-  const linesPages = Math.max(1, Math.ceil(answer.lines.length / 2))
+  const linesPages = answer.lines.length > 0 ? Math.ceil(answer.lines.length / 2) : 0
   const itemPages = Math.ceil(answer.items.length / 2)
   return linesPages + itemPages
 }

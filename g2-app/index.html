@@ -1216,6 +1216,12 @@
               <button id="btn-ob-pair" class="btn btn-quiet" type="button"><span class="nav-icon" data-icon="link" aria-hidden="true"></span><span>I have a pairing code</span></button>
             </div>
             <p id="ob-env-note" class="stat-caption"></p>
+            <div id="ob-provisioning-note" class="notice notice-warning hidden" role="note" aria-label="Testnet operator provisioning instructions">
+              <strong>TESTNET &middot; operator provisioning.</strong>
+              Additional merchants are provisioned by the operator with the offline command pair against a
+              verified testnet database; this page never registers a testnet merchant. Sign in with your
+              merchant key, or pair with a pairing code issued for a provisioned merchant.
+            </div>
           </div>
 
           <ol id="ob-steps" class="ob-steps hidden" aria-label="Onboarding steps">
@@ -1516,6 +1522,13 @@
                   <div id="badge-voice-mode" class="badge info">M2 Hardcoded Fallback</div>
                   <div id="detail-voice-mode" class="muted">Backend voice capability: unknown. Native G2 mic gated OFF.</div>
                 </div>
+                <div class="provenance-item">
+                  <div class="provenance-label">4. Verified Backend Mode (M11)</div>
+                  <div id="badge-verified-mode" class="badge err">Unverified (fail closed)</div>
+                  <div id="detail-verified-mode" class="muted">
+                    Awaiting verification from GET /health and the authenticated GET /seller/readiness.
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -1743,6 +1756,18 @@
                 <button class="demo-preset" data-nano="600000000" type="button">0.6 GRAM Overpay (600000000)</button>
                 <button id="btn-use-selected-code" type="button">Use Selected Order Code</button>
               </div>
+              <div class="row" id="demo-scenario-row">
+                <button id="btn-demo-late" type="button" disabled>[SIMULATION] LATE payment (expired order)</button>
+                <button id="btn-demo-excess" type="button" disabled>[SIMULATION] EXCESS payment (+25% over due)</button>
+              </div>
+              <div id="demo-scenario-status" class="mono muted" role="status" aria-live="polite"></div>
+              <p class="muted" id="demo-scenario-note">
+                Developer-only payment scenarios (?preview=1, verified mock mode only), separate from the
+                default outstanding-order selection above: <strong>LATE</strong> enqueues a payment to the newest
+                expired order (the watcher classifies it late; nothing is reopened) and <strong>EXCESS</strong>
+                overpays the selected outstanding order by an exact +25% of what is due. Both are explicitly
+                labelled [SIMULATION], user-initiated single requests; no automatic timers exist.
+              </p>
               <div id="demo-tx-result" class="mono muted"></div>
               <div class="row">
                 <button id="btn-demo-messages" type="button">Refresh Mock Telegram Messages</button>
