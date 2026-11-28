@@ -100,3 +100,17 @@ State left on the host: M7D stopped, the database at v7, the source not swapped.
 **Argon review of `git diff 11d7ef4 77371fb -- deploy/m13`:** **APPROVED, 0 findings**. Argon's own recovery rehearsal also passed R1–R3e.
 
 **Recovery package:** `/home/node/artifacts/till-m13-recovery/`, `SHA256SUMS` `dee4b0d7de21f9588da46c5c81a199d0e4fec39656174c74505829990f702703`.
+
+## 9. Stage 6 stopped on the preservation proof (2026-11-28)
+
+**Operator report.** Recovery package (scripts `af6ca4f`): `resume-3` and stages 4–5 PASS. Stage 6 passed every functional check (poll, stop/restart, ledger, probe, webhook, edge, console routes), then `preserved_gate` stopped: `700619 till`, `2175966 other` unchanged, `+2792777 other`, `STOP: cloudflared.txt changed`. The RC is running and serving; `stage6.ok` absent.
+
+**Cause.** The gate demanded byte-identical lists of all cloudflared processes and non-Till containers, so any third-party process started during the deployment window failed it permanently. It also stopped at the first differing file, so config digests, secret metadata and the database inode were never compared on the host. The package's promise is narrower: it never touches a non-Till container or cloudflared process.
+
+**Fix (backend `d58c7ea`, `8a3825a`, `87a4f38`; merged `1e5534d`; deploy/m13 only, application identical to `11d7ef4`).** All five files are compared and every difference is listed. Config, secret metadata and inode stay strictly identical. Every stage-1 cloudflared line and non-Till container line must survive unchanged; the Till tunnel must be exactly the stage-1 PID. A new process is a STOP if it has the Till role or its arguments reference `:18680/1/2` or the origin host, otherwise a `NOTE`; arguments are never printed. Earlier `after-*` files are kept as `*.failed-<TS>`. Snapshot format unchanged, so the host's stage-1 files stay valid.
+
+**Rehearsal (`rehearse-preserve.sh`, manager and Argon independently):** P reproduces the live stop with `af6ca4f`, then a rerun of stage 6 with `87a4f38` from that state gives NOTE + `M13 DEPLOYMENT VERIFIED`; N1 replaced Till tunnel STOP; N2 pre-existing tunnel gone STOP; N3 new tunnel targeting :18680 STOP; N4 token argument NOTE, token in no log; N5 config + secret metadata both listed, STOP; N6 new container NOTE; N7 stopped container STOP. Backend suite 2018 passed (worker).
+
+**Argon review of `git diff af6ca4f 87a4f38 -- deploy/m13`:** **APPROVED, 0 findings.**
+
+**Recovery package 2:** `/home/node/artifacts/till-m13-recovery-2/` (`TARGET_SHA` 11d7ef4, `SCRIPTS_SHA` 87a4f38, bundle byte-identical), `SHA256SUMS` `1ffc0b338bb519d093226162fa69ed7e99ed192823a86285426b139f4bb32707`.
