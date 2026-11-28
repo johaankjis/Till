@@ -1928,7 +1928,12 @@ async function bootstrap(): Promise<void> {
     })
     overviewHealth.append(
       detailLine('Connection', conn.label),
-      detailLine('Payment watcher', watcher ? watcher.status : 'unknown'),
+      detailLine(
+        'Payment watcher',
+        watcher
+          ? ({ healthy: 'Healthy', catching_up: 'Catching up', error: 'Error: charges paused' } as Record<string, string>)[watcher.status] ?? watcher.status
+          : 'Unknown',
+      ),
       detailLine(
         'Watcher last check',
         watcher?.last_checked_at ? formatTimeInZone(watcher.last_checked_at, snapshotTz(state)) : 'never',
@@ -2383,7 +2388,10 @@ async function bootstrap(): Promise<void> {
       const note = statusNote(
         'Customers who open this link join your roster and appear under Customers once they join.',
       )
-      obTelegramBody.append(anchor, copyBtn, note)
+      const row = document.createElement('div')
+      row.className = 'invite-row'
+      row.append(anchor, copyBtn)
+      obTelegramBody.append(row, note)
     } else {
       const note = statusNote(
         'A Telegram bot is not configured in this environment; this is the start payload customers would open.',
@@ -2398,7 +2406,10 @@ async function bootstrap(): Promise<void> {
       copyBtn.addEventListener('click', () => {
         void navigator.clipboard?.writeText(profile.onboarding_payload)
       })
-      obTelegramBody.append(note, payload, copyBtn)
+      const row = document.createElement('div')
+      row.className = 'invite-row'
+      row.append(payload, copyBtn)
+      obTelegramBody.append(row, note)
     }
   }
 
@@ -2491,10 +2502,25 @@ async function bootstrap(): Promise<void> {
   btnObTgSkip.addEventListener('click', () => dispatchOnboarding({ type: 'telegram-skip' }))
   btnObTgContinue.addEventListener('click', () => dispatchOnboarding({ type: 'telegram-continue' }))
 
+  /** M10 integration: the issued code as a large, readable block with a local expiry time. */
+  function renderObPairCode(code: string, expiresAt: string): void {
+    clearElement(obPairStatus)
+    const big = document.createElement('div')
+    big.className = 'pair-code'
+    big.setAttribute('aria-label', `Pairing code ${code.split('').join(' ')}`)
+    big.textContent = code
+    const t = new Date(expiresAt)
+    const at = Number.isNaN(t.getTime()) ? expiresAt : t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    obPairStatus.append(
+      big,
+      statusNote(`Enter this code on the device that runs Till for your glasses, or choose "Pair this device". It works once and expires at ${at}.`),
+    )
+  }
+
   async function issueCodeForOnboarding(target: HTMLElement): Promise<boolean> {
     const existing = merchantConsole.getState().lastIssuedCode
     if (existing !== null) {
-      obPairStatus.textContent = `Pairing code ${existing.pairingCode} — enter it on the other device, or pair this companion now. Expires ${existing.expiresAt}.`
+      renderObPairCode(existing.pairingCode, existing.expiresAt)
       return true
     }
     const issued = await merchantConsole.issuePairingCode()
@@ -2502,7 +2528,7 @@ async function bootstrap(): Promise<void> {
       target.textContent = issued.message
       return false
     }
-    obPairStatus.textContent = `Pairing code ${issued.value.pairingCode} — enter it on the other device, or pair this companion now. Expires ${issued.value.expiresAt}.`
+    renderObPairCode(issued.value.pairingCode, issued.value.expiresAt)
     return true
   }
 

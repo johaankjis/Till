@@ -1064,6 +1064,30 @@
         }
       }
 
+
+      /* ---- M10 integration fixes (manager, docs/80 §3) ---- */
+      [role="tabpanel"]:not([hidden]) { display: flex; flex-direction: column; gap: 16px; }
+      button.stat { color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
+      button.stat:hover { background: var(--c-surface-2); }
+      .stat .stat-value { color: var(--c-text); font-size: 24px; }
+      #ob-wallet-form, #ob-return-form, #ob-pair-code-form, #ob-business-form { display: flex; flex-direction: column; gap: 16px; }
+      #detail-pill { align-self: flex-start; }
+      .invite-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px;
+        background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: var(--radius-ctl); }
+      .invite-row code { font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace); font-size: 15px; flex: 1 1 auto; word-break: break-all; }
+      .pair-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 36px; font-weight: 600;
+        letter-spacing: 0.18em; color: var(--c-text); padding: 12px 18px; background: var(--c-surface-2);
+        border: 1px solid var(--c-border); border-radius: var(--radius-card); align-self: flex-start; font-variant-numeric: tabular-nums; }
+      #ob-pair-status { display: flex; flex-direction: column; gap: 10px; }
+      @media (max-width: 639px) {
+        .app-bar { flex-wrap: wrap; row-gap: 6px; }
+        .app-bar-left { flex: 1 1 0; }
+        .app-bar-right { flex-wrap: wrap; justify-content: flex-end; }
+      }
+      @media (min-width: 1280px) {
+        body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .app-shell { padding-right: 504px; }
+        body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .main-view { max-width: none; }
+      }
       /* ---- Simulated glasses dock (§4.4, ?preview=1 only) ---- */
       .developer-dock {
         position: fixed;
