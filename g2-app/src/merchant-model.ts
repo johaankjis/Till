@@ -17,7 +17,7 @@
 
 import { displayRefForCode, toAsciiSafe } from './codes'
 import type { TillFlowState } from './flow-state'
-import { validateConfirmCustomerIdentity } from './lens-view-model'
+import { LENS_SINGLE_LINE_BUDGET, validateConfirmCustomerIdentity } from './lens-view-model'
 import { formatGram, isValidNanoString } from './money'
 import { DEFAULT_SILENCE_MS, type AssistantItem, type ClarifyReason, type QueryKind } from './assistant-contract'
 import {
@@ -532,12 +532,54 @@ export interface AssistantClarifyView {
  * M11 (docs/84 "concise lens answer pages"): line pages exist only for ACTUAL sent
  * lines, so an answer with no lines never pads a blank first page - items start at page 0
  * and an answer that fits shows no redundant pagination at all.
+ * M12 (docs/88 §4.C, manager order on 8f124d1): answer lines up to the shared contract's
+ * MAX_LINE_CHARS (44) are WRAPPED at the 28-char lens line budget (word boundaries, a
+ * single over-long token hard-split), so the pages count WRAPPED lens lines, never raw
+ * answer lines. A 31-44 char line therefore takes the two lines of its page instead of
+ * degrading to the '(see companion)' placeholder (docs/87 observation 4, kit rehearsal).
  */
 export function answerPageCount(answer: AssistantAnswerView | null): number {
   if (answer === null) return 0
-  const linesPages = answer.lines.length > 0 ? Math.ceil(answer.lines.length / 2) : 0
+  const wrapped = wrappedAnswerLines(answer)
+  const linesPages = wrapped.length > 0 ? Math.ceil(wrapped.length / 2) : 0
   const itemPages = Math.ceil(answer.items.length / 2)
   return linesPages + itemPages
+}
+
+/**
+ * M12: wraps one answer line onto 1 or 2 lens lines of at most `LENS_SINGLE_LINE_BUDGET`
+ * (28) printable characters. Word boundaries are preferred; a single over-long token is
+ * hard-split. Any line up to 56 chars (the whole contract range is 44) fits with ZERO
+ * character loss. Only a line even two lens lines cannot hold (defensive; the wire parse
+ * caps lines at 44) drops its tail, and then only with an explicit trailing `..`.
+ * Pure; never truncates silently and never renders a placeholder.
+ */
+export function wrapAnswerLine(text: string): readonly string[] {
+  const budget = LENS_SINGLE_LINE_BUDGET
+  if (text.length === 0) return []
+  if (text.length <= budget) return [text]
+  if (text.length <= 2 * budget) {
+    // A word boundary p fits BOTH halves when p <= budget and the rest after it <= budget.
+    const minP = Math.max(0, text.length - budget - 1)
+    for (let p = Math.min(budget, text.length - 1); p >= minP; p -= 1) {
+      if (text[p] === ' ') return [text.slice(0, p), text.slice(p + 1)]
+    }
+    // No usable space (a single over-long token, or a comma-run with no break that fits):
+    // hard-split at the budget - the second line is then <= budget; nothing is dropped.
+    return [text.slice(0, budget), text.slice(budget)]
+  }
+  // Even two lines cannot hold it: keep the leading 56 characters and say so with '..'.
+  return [text.slice(0, budget), `${text.slice(budget, budget + budget - 2)}..`]
+}
+
+/** The flattened lens lines of an answer (every line wrapped at the 28-char budget). */
+export function wrappedAnswerLines(answer: Pick<AssistantAnswerView, 'lines'>): readonly string[] {
+  const out: string[] = []
+  for (const raw of answer.lines) {
+    if (raw.length === 0) continue // M11: an empty line carries nothing to read
+    out.push(...wrapAnswerLine(raw))
+  }
+  return out
 }
 
 export function answerPageRowId(page: number): string {

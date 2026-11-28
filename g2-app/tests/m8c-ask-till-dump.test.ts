@@ -245,7 +245,7 @@ describe('M8C Ask Till renderer dump', () => {
     expect(checked).toBeGreaterThan(200)
   })
 
-  it('an answer line that exceeds the lens budget is never truncated: placeholder + violation, and the frame is not an action', () => {
+  it('an answer line that exceeds the lens budget is never truncated: it WRAPS onto two lens lines, all characters kept, zero violations, and the frame is not an action', () => {
     const h = createVoiceHarness()
     bootVoice(h, assistantSnapshot())
     open(h, 'voice')
@@ -254,13 +254,20 @@ describe('M8C Ask Till renderer dump', () => {
     click(h)
     h.app.handleVoiceProcessing(processing('long'))
     // 44 printable chars is legal on the wire (docs/67 §3.2) but over the 28-char lens
-    // line budget: the lens shows the placeholder and records a violation (never truncates).
+    // line budget. M12 (docs/88 §4.C, manager order on 8f124d1): the line is WRAPPED at
+    // the budget (here hard-split: a single over-long token), never the old
+    // '(see companion)' placeholder, and never a dropped character.
     h.app.handleAssistantAnswer(
       answerFrame('long', { title: 'TODAY', lines: ['x'.repeat(44), 'ok line'] }),
     )
     const view = h.app.getState().lensView
-    expect(view.regions.primary.split('\n')[0]).toBe('(see companion)')
-    expect(view.budgetViolations.length).toBeGreaterThan(0)
+    expect(view.regions.primary.split('\n')).toEqual(['x'.repeat(28), 'x'.repeat(16)])
+    expect(view.budgetViolations).toEqual([])
+    // The wrapped halves own both lines of page 1; the short line follows on page 2.
+    down(h)
+    const page2 = h.app.getState().lensView
+    expect(page2.regions.primary.split('\n')).toEqual(['ok line', ''])
+    expect(page2.budgetViolations).toEqual([])
     expect(h.sent.filter(c => c.type === 'prepare_charge' || c.type === 'confirm' || c.type === 'cancel')).toEqual([])
   })
 })

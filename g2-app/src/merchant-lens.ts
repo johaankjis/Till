@@ -54,6 +54,7 @@ import {
   silenceLine,
   voiceChargeSubstate,
   voiceGate,
+  wrappedAnswerLines,
   type AssistantAnswerView,
   type MerchantGateFlags,
   type VoiceChargeSubstate,
@@ -1748,6 +1749,9 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       // M8C (docs/67 §5): the title and up to 4 lines render EXACTLY as sent (page 0..1 of
       // the row ring hold two lines each), then one row per 2-item read-only page follows;
       // Down pages, Click on a page does nothing, and nothing here is ever actionable.
+      // M12 (docs/88 §4.C): a 29..44-char line (legal on the wire, MAX_LINE_CHARS) is
+      // WRAPPED at the 28-char lens line budget (word boundary; a single over-long token
+      // hard-split), so no answer line ever degrades to the '(see companion)' placeholder.
       const a = v.answer
       if (a === null) {
         return {
@@ -1767,7 +1771,8 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
           l2Override: notice,
         }
       }
-      const linesPages = a.lines.length > 0 ? Math.ceil(a.lines.length / 2) : 0
+      const wrapped = wrappedAnswerLines(a)
+      const linesPages = wrapped.length > 0 ? Math.ceil(wrapped.length / 2) : 0
       const itemPages = Math.ceil(a.items.length / 2)
       const onPage = focused !== null && focused.startsWith('page:')
       const page = onPage ? Number(focused.slice('page:'.length)) : 0
@@ -1817,10 +1822,11 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         return normalLine(text ?? '')
       }
       if (page < linesPages) {
-        const l0 = a.lines[page * 2]
-        const l1 = a.lines[page * 2 + 1]
-        // Lines render exactly as sent; a missing (or empty) line renders as a blank
+        // M12: the WRAPPED lens lines render exactly as wrapped (each is <= 28 chars, so
+        // the fit can never fail); a missing (or empty) second line renders as a blank
         // lens line instead of a placeholder, so answers never record spurious violations.
+        const l0 = wrapped[page * 2]
+        const l1 = wrapped[page * 2 + 1]
         const lineOr = (value: string | undefined): LensLine =>
           value !== undefined && value.length > 0 ? b.normal('primary', [value]) : normalLine('')
         return {
