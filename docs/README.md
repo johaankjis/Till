@@ -109,7 +109,12 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 74 | [M9 frontend notes](74-m9-frontend-notes.md) | Companion merchant console, in-memory key, pairing identity, lens identity lines, full session-reset inventory, defensive merchant-id reset, deviations U-1..U-11 |
 | 75 | [M9 integration and review](75-m9-integration-and-review.md) | Workers, merges, real-backend three-merchant test, manager decisions (D-1, D-2 kept; D-8 suspend/activate added), regressions, Argon review of 59e28bd (approved with findings; F-1..F-3 fixed), re-check of 26ff4a8 APPROVED, kit rehearsal |
 | 76 | [M9 closeout](76-m9-closeout.md) | M9 provisionally accepted for simulation; the user's Mac evidence (migration, two merchants, isolation); the extended checklist not verified |
-| 77 | [M10 design and contract](77-m10-design-and-contract.md) | Product UI design system, onboarding, dashboard, developer mode, lens polish, demo, file ownership, acceptance |
+| 77 | [M10 design and contract](77-m10-design-and-contract.md) | Glasses-first scope adjustment (§0, §5.9), companion design system and onboarding, developer mode, lens polish, demo, file ownership, acceptance. Screenshots: [m10-screenshots/](m10-screenshots/README.md) |
+| 78 | [M10 companion UI notes](78-m10-companion-ui-notes.md) | GLM worker notes: onboarding, dashboard modules, data sources, developer-mode gating, deviations C-1..C-8 |
+| 79 | [M10 glasses UI](79-m10-glasses-ui.md) | Lens text polish (phase 1) and the glasses-first phase 2: Telegram status, finite motion, operations audit; deviations G-1..G-13, G2-1..G2-11 |
+| 80 | [M10 integration and review](80-m10-integration-and-review.md) | Workers, merges, browser-verified fixes, decisions, Argon reviews, tests, open items |
+| 81 | [M10 90-second demo script](81-m10-demo-script.md) | Glasses-first demo with deterministic `s demo-prepare` setup and evidence labels |
+| 82 | [Hackathon submission readiness](82-hackathon-submission-readiness.md) | What is ready, what needs the user, and the claims to make or avoid |
 
 ## References
 
