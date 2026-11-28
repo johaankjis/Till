@@ -29,6 +29,7 @@ import {
   fetchSellerReadiness,
   mockActionGateReason,
   modeStatusCopy,
+  shouldRetryHealthVerification,
   TESTNET_PROVISIONING_NOTICE,
   verifyBackendMode,
   verifyUnpairedBackendMode,
@@ -585,6 +586,8 @@ async function bootstrap(): Promise<void> {
   let backendHealth: BackendHealthFields | null = null
   let backendReadiness: SellerReadinessFields | null = null
   let backendVerifyGeneration = 0
+  let backendVerifyInFlight = false
+  let backendVerifyLastAttemptMs: number | null = null
   let demoCodeSelectionMirror: DemoSelectionMirror | null = null
 
   /** The paired-session verified mode: snapshot + /health + /seller/readiness must agree. */
@@ -617,6 +620,10 @@ async function bootstrap(): Promise<void> {
   async function refreshBackendVerify(): Promise<void> {
     const generation = ++backendVerifyGeneration
     const session = activeSession
+    // Every attempt marks itself synchronously (before the first await) so the
+    // F-2 retry hook can see it in flight and never stacks a second fetch.
+    backendVerifyInFlight = true
+    backendVerifyLastAttemptMs = Date.now()
     let health: BackendHealthFields | null = null
     let readiness: SellerReadinessFields | null = null
     try {
@@ -635,6 +642,8 @@ async function bootstrap(): Promise<void> {
     } catch {
       // A failing fetch leaves both sources unverified: fail closed.
       return
+    } finally {
+      backendVerifyInFlight = false
     }
     // A newer request superseded this one, or the session changed mid-flight (its own
     // first-snapshot refresh owns the state): never cache stale evidence.
@@ -642,6 +651,32 @@ async function bootstrap(): Promise<void> {
     backendHealth = health
     backendReadiness = readiness
     renderUi(app.getState())
+  }
+
+  /**
+   * F-2 (Argon review of 55be3ed): while UNPAIRED and still unverified (e.g. the backend
+   * was unreachable at first load), retry the public `/health` verification from the gated
+   * onboarding entries - the Welcome screen render and the blocked Create / register
+   * clicks. `shouldRetryHealthVerification` is the whole tight-loop guard: never while
+   * paired (a paired session verifies on its first snapshot), never once verified, never
+   * while an attempt is in flight, and at most once per
+   * HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS. A successful retry re-renders through
+   * `refreshBackendVerify`, which re-runs the onboarding gate.
+   *
+   * Fail closed by construction: this path only refetches the PUBLIC mode evidence;
+   * registration stays gated on a positive verification and `/merchants/register` is
+   * never reachable from it.
+   */
+  function retryBackendVerifyIfUnverified(): void {
+    const allowed = shouldRetryHealthVerification({
+      paired: activeSession !== null,
+      healthVerified: backendHealth !== null,
+      inFlight: backendVerifyInFlight,
+      sinceLastAttemptMs:
+        backendVerifyLastAttemptMs === null ? null : Date.now() - backendVerifyLastAttemptMs,
+    })
+    if (!allowed) return
+    void refreshBackendVerify()
   }
 
   // -------------------------------------------------------------------------
@@ -1637,6 +1672,9 @@ async function bootstrap(): Promise<void> {
         'err',
         'Registration unavailable (fail closed): the backend mode is not a verified simulation.',
       )
+      // F-2: retry the still-unverified public /health source from the blocked submit
+      // (rate-limited; never registration).
+      retryBackendVerifyIfUnverified()
       return
     }
     setRegisterFeedback('warn', 'Registering merchant with the backend...')
@@ -2758,6 +2796,15 @@ async function bootstrap(): Promise<void> {
     if (s.screen === 'return-ready') {
       renderReturnProfile(s.registeredProfile)
     }
+    if (s.screen === 'welcome') {
+      // F-2: while the seller sits on Welcome still unverified (e.g. the backend was
+      // unreachable at first load), retry the public /health verification so a backend
+      // that came up later is picked up without a page reload. The pure policy is the
+      // tight-loop guard (at most one attempt per interval, none while in flight or
+      // already verified); a successful retry re-renders through refreshBackendVerify.
+      // Never registration: that stays gated on a positive verification.
+      retryBackendVerifyIfUnverified()
+    }
   }
 
   function renderTelegramBody(profile: MerchantProfile | null): void {
@@ -2822,6 +2869,10 @@ async function bootstrap(): Promise<void> {
     // outside verified simulation) - only positively verified simulation may start a
     // registration; a testnet backend never exposes an HTTP registration path.
     if (!canOfferRegistration(m11RegistrationMode(flow.getState()))) {
+      // F-2: the blocked click is also the natural retry trigger while the public
+      // /health source is still unverified (rate-limited by the pure policy; the retry
+      // only refetches evidence - registration itself stays gated and is never called).
+      retryBackendVerifyIfUnverified()
       renderOnboarding()
       return
     }
@@ -2856,6 +2907,9 @@ async function bootstrap(): Promise<void> {
       if (!canOfferRegistration(m11RegistrationMode(flow.getState()))) {
         obWalletError.textContent =
           'Registration unavailable: the backend mode is not a verified simulation. Ask the operator to provision your merchant, or pair with a pairing code.'
+        // F-2: retry the still-unverified public /health source from the blocked submit
+        // (rate-limited; never registration).
+        retryBackendVerifyIfUnverified()
         return
       }
       const result = await merchantConsole.register(
@@ -3210,9 +3264,12 @@ async function bootstrap(): Promise<void> {
   if (activeSession) {
     wsClient.connect(activeSession)
   } else {
-    app.setUnpaired()
     // M11: pre-pair mode verification (public /health) for the first-merchant bootstrap.
+    // F-2: started BEFORE the first render, so the Welcome-screen retry hook inside
+    // `app.setUnpaired()`'s synchronous emit sees the attempt in flight (no duplicate
+    // boot fetch) while the initial render still shows the fail-closed unverified state.
     void refreshBackendVerify()
+    app.setUnpaired()
   }
 
   // 1-second local countdown display refresh only (never triggers any payment or network mutation).
