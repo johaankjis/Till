@@ -198,7 +198,7 @@ describe.skipIf(!enabled)('M3 G2 voice frontend over localhost backend WebSocket
     expect(p.customer?.username).toBe('alex')
     expect(p.amountNano).toBe('12000000000')
     expect(p.simulation).toBe(true)
-    expect(state().lensView.regions.status).toBe('SIM VOICE | SET BOTH')
+    expect(state().lensView.regions.status).toBe('ASK TILL | SIM SET BOTH')
     expect(screen()).toBe('VOICE_CHARGE') // a proposal screen, never a confirm card
     expect(financial()).toEqual([])
 
