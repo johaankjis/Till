@@ -533,17 +533,28 @@
           background: var(--c-surface);
           padding: 0 12px;
           z-index: 20;
+          /* M12: the base sidebar rule's `overflow-y: auto` would make this sticky bar a
+             horizontal scroll container too (clipping the tabs). The tab row WRAPS. */
+          overflow: visible;
         }
         .nav-tabs {
           flex-direction: row;
           gap: 2px;
-          overflow-x: auto;
+          /* M12 (docs/88 §4.C): no clipped labels at intermediate widths. The row WRAPS
+             instead of horizontally scrolling, so every tab label stays fully visible
+             between 640 and 1023 px (the scroll row cut "Transactions"/"Developer" in
+             half at ~640-700 px). */
+          flex-wrap: wrap;
+          overflow-x: visible;
         }
         .nav-item {
           width: auto;
           white-space: nowrap;
           border-radius: var(--radius-ctl) var(--radius-ctl) 0 0;
           border-bottom: 2px solid transparent;
+          flex: 1 1 auto;
+          justify-content: center;
+          padding: 8px 10px;
         }
         .nav-item[aria-selected="true"] {
           background: transparent;
@@ -1062,6 +1073,77 @@
           width: 100vw;
           border-left: none;
         }
+      }
+
+      /* ---- M12 transaction exceptions (docs/88 §2.1 + §4.B) ---- */
+      .detail-exceptions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 14px;
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-card);
+        background: var(--c-surface);
+      }
+      .ex-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .ex-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--c-text);
+      }
+      .ex-line {
+        margin: 0;
+        font-size: 13px;
+        color: var(--c-text-2);
+      }
+      .ex-refund-note {
+        margin: 0;
+        font-size: 13px;
+        color: var(--c-text-3);
+      }
+      .ex-amounts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .ex-amount {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      .ex-amount .ex-amt-label { color: var(--c-text-3); }
+      .ex-amount .amt-requested { color: var(--c-text); font-weight: 600; }
+      .ex-amount .amt-applied { color: var(--c-success); font-weight: 600; }
+      .ex-amount .amt-extra { color: var(--c-warning); font-weight: 600; }
+      .ex-pay-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .ex-pay-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+      }
+      .ex-pay-kind { flex: 0 0 auto; color: var(--c-text-3); }
+      .ex-pay-amount { flex: 0 0 auto; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-text); }
+      .ex-pay-row.needs-attention .ex-pay-amount { color: var(--c-danger); }
+      .ex-pay-time { flex: 1 1 auto; color: var(--c-text-3); text-align: right; }
+      .ex-pay-ref { flex: 0 0 auto; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--c-text-3); }
+      .ex-truncated {
+        margin: 0;
+        font-size: 12px;
+        color: var(--c-text-3);
       }
 
 
@@ -1890,6 +1972,7 @@
       <span id="detail-pill" class="pill pill-neutral"></span>
       <dl id="detail-grid" class="detail-grid"></dl>
       <div id="detail-reconciliation" class="stat-caption"></div>
+      <div id="detail-exceptions" class="detail-exceptions hidden"></div>
       <div id="detail-problem" class="notice notice-danger hidden"></div>
       <div class="ob-actions">
         <button id="btn-detail-mock-pay" class="btn btn-secondary hidden" type="button">Simulate customer payment (mock chain)</button>
