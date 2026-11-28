@@ -1689,7 +1689,9 @@ async function bootstrap(): Promise<void> {
     const code = problem.fullCode
     const knownOrder =
       code !== null &&
-      (state.openOrders.some(o => o.code === code) || state.recentTerminalOrders.some(o => o.code === code))
+      (state.openOrders.some(o => o.code === code) ||
+        state.recentTerminalOrders.some(o => o.code === code) ||
+        dashboardCache.history.orders.some(o => o.code === code))
     const row = document.createElement(
       code !== null && knownOrder ? 'button' : 'div',
     ) as HTMLElement & { type?: string }
@@ -1817,6 +1819,14 @@ async function bootstrap(): Promise<void> {
   function exitToOnboarding(notice: string | null): void {
     companionView = 'onboarding'
     dashboardCache = emptyDashboardCache(null)
+    // Review R-1: a session ended by any path (unpair, auth rejection, switch) also drops the
+    // in-memory merchant key and profile, so the next pairing can never show a previous merchant.
+    merchantConsole.clearKey()
+    // Review R-2: no transient onboarding or search text survives into the next session.
+    obName.value = ''
+    obBusinessName = ''
+    customerSearch.value = ''
+    for (const note of obKey.querySelectorAll('.copied-note')) note.remove()
     onboarding = initialOnboarding(notice)
     obKeyText.textContent = '' // the one-time reveal is never allowed to survive
     closeDetailPanel()
@@ -1829,7 +1839,12 @@ async function bootstrap(): Promise<void> {
   function renderCompanion(appState: MerchantAppState): void {
     if (!companionReady) return
     const state = appState.flow
-    const profile = merchantConsole.getState().profile
+    let profile = merchantConsole.getState().profile
+    if (profile !== null && state.merchant != null && profile.id !== state.merchant.id) {
+      // Review R-1: the console key/profile belongs to a different merchant than this session.
+      merchantConsole.clearKey()
+      profile = null
+    }
     appBarMerchant.textContent =
       state.merchant?.display_name ?? profile?.display_name ?? ''
     const env = envPill({ snapshot: state.snapshot, connected: state.connection === 'authenticated' })
@@ -1967,6 +1982,10 @@ async function bootstrap(): Promise<void> {
 
   function renderTransactionsPanel(state: TillFlowState): void {
     ensureTxFilters()
+    // Review R-2: the pressed filter always mirrors the cache (a reset returns to 'all').
+    for (const btn of txFilters.querySelectorAll<HTMLButtonElement>('button')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.filter === dashboardCache.filter))
+    }
     const caps = backendCapabilities(state)
     const merged = mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders)
     const rows = transactionRows({
@@ -2478,7 +2497,10 @@ async function bootstrap(): Promise<void> {
         .writeText(key)
         .then(() => {
           obWalletError.textContent = ''
-          obKey.append(statusNote('Key copied to the clipboard.'))
+          for (const note of obKey.querySelectorAll('.copied-note')) note.remove()
+          const copied = statusNote('Key copied to the clipboard.')
+          copied.classList.add('copied-note')
+          obKey.append(copied)
         })
         .catch(() => {
           obKey.append(statusNote('Clipboard unavailable; select and copy the key manually.'))
@@ -2633,6 +2655,14 @@ async function bootstrap(): Promise<void> {
 
   // ---- Settings (§4.3) -------------------------------------------------------
 
+  // M10 integration: Enter in the key field unlocks, like the other masked forms.
+  settingsKeyInput.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      btnSettingsUnlock.click()
+    }
+  })
+
   btnSettingsUnlock.addEventListener('click', () => {
     const key = settingsKeyInput.value
     settingsKeyInput.value = ''
@@ -2651,9 +2681,8 @@ async function bootstrap(): Promise<void> {
     ev.preventDefault()
     const name = settingsName.value
     const tzValue = settingsTz.value
-    settingsName.value = ''
-    settingsTz.value = ''
     settingsSaveStatus.textContent = ''
+    settingsSaveStatus.className = 'field-error'
     void (async () => {
       const result = await merchantConsole.saveProfile({
         ...(name.trim().length > 0 ? { display_name: name } : {}),
@@ -2663,6 +2692,7 @@ async function bootstrap(): Promise<void> {
         settingsSaveStatus.textContent = result.message
         return
       }
+      settingsSaveStatus.className = 'field-help'
       settingsSaveStatus.textContent = `Profile saved: "${result.value.display_name}" (${result.value.timezone}).`
       renderSettingsPanel(flow.getState(), result.value, true)
     })()

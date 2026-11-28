@@ -1231,7 +1231,7 @@
             <form id="ob-business-form" novalidate>
               <div class="field">
                 <label class="field-label" for="ob-name">Display name</label>
-                <input id="ob-name" class="field-input" type="text" maxlength="64" autocomplete="organization" aria-describedby="ob-name-help" />
+                <input id="ob-name" class="field-input" type="text" maxlength="64" autocomplete="organization" aria-describedby="ob-name-help ob-business-error" />
                 <span id="ob-name-help" class="field-help">1–64 characters. This is the name customers and staff will see.</span>
               </div>
               <div class="ob-actions" style="margin-top: 12px;">
@@ -1248,7 +1248,7 @@
             <form id="ob-wallet-form" novalidate>
               <div class="field">
                 <label class="field-label" for="ob-wallet-input">Receiving wallet address (TON)</label>
-                <input id="ob-wallet-input" class="field-input" type="text" autocomplete="off" aria-describedby="ob-wallet-help" />
+                <input id="ob-wallet-input" class="field-input" type="text" autocomplete="off" aria-describedby="ob-wallet-help ob-wallet-error" />
                 <span id="ob-wallet-help" class="field-help">The raw 0:<lt;64 hex> form or the 48-character friendly form. Payments go directly to this wallet.</span>
               </div>
               <div class="field">
@@ -1316,7 +1316,7 @@
             <form id="ob-return-form" novalidate>
               <div class="field">
                 <label class="field-label" for="ob-return-key-input">Merchant key</label>
-                <input id="ob-return-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="ob-return-key-help" />
+                <input id="ob-return-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="ob-return-key-help ob-return-error" />
                 <span id="ob-return-key-help" class="field-help">Held in memory for this page only; never stored or displayed again.</span>
               </div>
               <div class="ob-actions" style="margin-top: 12px;">
@@ -1342,7 +1342,7 @@
             <form id="ob-pair-code-form" novalidate>
               <div class="field">
                 <label class="field-label" for="ob-pair-code-input">Pairing code</label>
-                <input id="ob-pair-code-input" class="field-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="ob-pair-code-help" />
+                <input id="ob-pair-code-input" class="field-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="ob-pair-code-help ob-pair-code-error" />
                 <span id="ob-pair-code-help" class="field-help">The masked 6-digit code issued for your merchant. Cleared immediately on submit.</span>
               </div>
               <div class="ob-actions" style="margin-top: 12px;">
@@ -1447,7 +1447,7 @@
               <div id="settings-locked" class="hidden">
                 <div class="field">
                   <label class="field-label" for="settings-key-input">Merchant key</label>
-                  <input id="settings-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="settings-key-help" />
+                  <input id="settings-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="settings-key-help settings-unlock-error" />
                   <span id="settings-key-help" class="field-help">Unlock with your merchant key to edit your display name and time zone.</span>
                 </div>
                 <div class="ob-actions" style="margin-top: 10px;">
@@ -1467,7 +1467,7 @@
                 <div class="ob-actions" style="margin-top: 10px;">
                   <button class="btn btn-primary" type="submit">Save profile</button>
                 </div>
-                <div id="settings-save-status" class="field-error" role="alert"></div>
+                <div id="settings-save-status" class="field-error" role="status" aria-live="polite"></div>
               </form>
             </section>
             <section class="m10-card" aria-label="Receiving wallet">
