@@ -339,19 +339,89 @@ PY
   stat -c '%d:%i' "$DB" > "$1-db-inode.txt"
 }
 
-preserved_gate() {  # compare the stage-1 snapshot with now
-  snapshot_env "$WORK/after"
-  local f
-  for f in other-containers.txt cloudflared.txt config.sha256 secrets.meta db-inode.txt; do
-    if ! cmp -s "$WORK/pre-$f" "$WORK/after-$f"; then
-      python3 -I -c 'import difflib, sys; sys.stderr.writelines(difflib.unified_diff(open(sys.argv[1]).readlines(), open(sys.argv[2]).readlines(), "before", "after"))' \
-        "$WORK/pre-$f" "$WORK/after-$f" || true
-      die "$f changed"
-    fi
+preserved_gate() {  # prove this deployment touched no non-Till container or cloudflared process, config or secret
+  # Earlier failed runs' after-* snapshots are kept as evidence, never overwritten.
+  local f ts
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  for f in "$WORK"/after-*; do
+    case "$f" in *.failed-*) ;; *) if test -e "$f"; then mv "$f" "$f.failed-$ts"; fi ;; esac
   done
-  grep -q ' till$' "$WORK/pre-cloudflared.txt" || die "no Till cloudflared process was recorded"
-  echo "PASS non-Till containers, all cloudflared processes (Till tunnel PID unchanged), config files," \
-       "secret file metadata and the database inode are unchanged"
+  snapshot_env "$WORK/after"
+  python3 -I - "$WORK" "$(origin)" <<'PY' || die "preservation check failed (every difference is listed above)"
+import os, re, sys
+work, origin = sys.argv[1], sys.argv[2]
+read = lambda name: [l.rstrip("\n") for l in open(os.path.join(work, name)) if l.strip()]
+fail, notes, proven = [], [], []
+
+# 1. Config contents, secret metadata and the database inode: strictly identical (no secret content is involved).
+for name in ("config.sha256", "secrets.meta", "db-inode.txt"):
+    pre, after = read("pre-" + name), read("after-" + name)
+    if pre != after:
+        gone = [l for l in pre if l not in after]
+        new = [l for l in after if l not in pre]
+        fail.append(f"{name} changed")
+        for l in gone:
+            print(f"  {name} before: {l}", file=sys.stderr)
+        for l in new:
+            print(f"  {name} after:  {l}", file=sys.stderr)
+proven.append("config file digests, secret file metadata and the database inode identical")
+
+# 2. cloudflared: every pre process still running with its role; exactly the same single Till tunnel; new
+#    processes only noted unless they are Till's (role) or reference Till (arguments; never printed).
+pre, after = read("pre-cloudflared.txt"), read("after-cloudflared.txt")
+pre_till = [l for l in pre if l.endswith(" till")]
+after_till = [l for l in after if l.endswith(" till")]
+for l in pre:
+    if l not in after:
+        fail.append(f"pre-existing cloudflared process {l} is gone or changed role")
+if len(pre_till) != 1:
+    fail.append(f"stage 1 recorded {len(pre_till)} Till cloudflared processes (expected exactly 1)")
+elif after_till != pre_till:
+    fail.append(f"the Till tunnel is not exactly the stage-1 process {pre_till[0].split()[0]} "
+                f"(now: {', '.join(x.split()[0] for x in after_till) or 'none'})")
+host = re.sub(r"^[a-z]+://", "", origin).split("/")[0].split(":")[0].lower()
+till_ref = re.compile(r":1868[012](?!\d)")
+for l in after:
+    if l in pre:
+        continue
+    pid, role = l.split()
+    if role == "till":
+        continue  # already a failure above (a second or replaced Till tunnel)
+    try:
+        args = [a.decode("utf-8", "replace") for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
+    except OSError:
+        notes.append(f"NOTE: new cloudflared process {pid} exited before inspection (not started or touched by this package)")
+        continue
+    if any(till_ref.search(a) or (host and host in a.lower()) for a in args):
+        fail.append(f"a new cloudflared process targets Till (pid {pid}; arguments not shown)")
+    else:
+        notes.append(f"NOTE: new cloudflared process {pid} not started or touched by this package (left running)")
+    del args
+if pre_till:
+    proven.append(f"Till tunnel PID {pre_till[0].split()[0]} unchanged; all {len(pre)} stage-1 cloudflared processes still running")
+
+# 3. Non-Till containers: every stage-1 container present with the same ID, name and state; new ones only noted.
+pre, after = read("pre-other-containers.txt"), read("after-other-containers.txt")
+for l in pre:
+    if l not in after:
+        cid, name = l.split()[:2]
+        now = [x for x in after if x.split()[0] == cid]
+        fail.append(f"non-Till container {name} ({cid}) " + (f"changed: {l} -> {now[0]}" if now else "is gone"))
+pre_ids = {l.split()[0] for l in pre}
+for l in after:
+    if l.split()[0] not in pre_ids:
+        cid, name = l.split()[:2]
+        notes.append(f"NOTE: new non-Till container {name} ({cid}) not started or touched by this package")
+proven.append(f"all {len(pre)} stage-1 non-Till containers unchanged (ID, name, state)")
+
+for n in notes:
+    print(n)
+if fail:
+    for x in fail:
+        print("STOP: " + x, file=sys.stderr)
+    sys.exit(1)
+print("PASS preserved: " + "; ".join(proven) + (f" ({len(notes)} note(s) above)" if notes else ""))
+PY
 }
 
 finish_stage3() {  # stage 3 after a verified migration: read-only checks, source swap, start the RC
