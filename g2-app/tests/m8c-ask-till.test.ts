@@ -408,8 +408,8 @@ describe('M8C Answer state (docs/67 §5)', () => {
     // Item pages: read-only list, two items per page.
     down(h)
     expect(lines(h)).toEqual({
-      status: 'ASK TILL | LIST 1/1',
-      primary: ['@alex 1.5 PAID', '@bob 2 PENDING'],
+      status: 'ASK TILL | TODAY | ORDERS',
+      primary: ['@alex 1.5 GRAM PAID', '@bob 2 GRAM WAITING'],
       footer: ['Page 3/3 | read only', 'Down: [Speak Again]'],
     })
     assertMirrorAndBudget(h)

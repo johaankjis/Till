@@ -1,6 +1,7 @@
 # 79. M10 glasses UI (lens text polish)
 
 **Status:** implemented offline on branch `m10/glasses` (from `0a152f2`, the M10 contract commit). Not pushed or merged.
+**Phase 2** (docs/77 §5.9, glasses-first): branch `m10/glasses2` from `f110bc2`. See [§8 Phase 2](#8-phase-2-glasses-first-docs77-59). Sections 1-7 describe phase 1; where phase 2 changed a phase-1 frame, §8.2 shows it.
 **Contract:** [`docs/77-m10-design-and-contract.md`](77-m10-design-and-contract.md) §5 (glasses UI polish), §2 (invariants), §7 (file ownership).
 **Scope:** visible lens text only. Changed `g2-app/src/merchant-lens.ts` (formatter) and `g2-app/src/merchant-model.ts` (row **labels** only). Updated expected text in existing lens/voice tests. Added `g2-app/tests/m10-lens-screens.test.ts`.
 **Unchanged:** `lens-view-model.ts`, `companion-mirror.ts`, `merchant-nav.ts`, every frozen file, the backend, `index.html`, `main.ts`. See G-11 and G-12.
@@ -1650,3 +1651,408 @@ violations: none
 +------------------------------------+
 violations: none
 ```
+
+---
+
+## 8. Phase 2: glasses-first (docs/77 §5.9)
+
+**Branch:** `m10/glasses2` from `f110bc2`. Local commit only; not pushed or merged.
+
+**Changed source:**
+- `g2-app/src/merchant-lens.ts`: payment and Ask Till text, the Telegram state, and the motion decoration.
+- `g2-app/src/merchant-nav.ts`: the motion state only (§8.4).
+
+**Unchanged:** `lens-view-model.ts`, `companion-mirror.ts`, `merchant-model.ts` (no row, label, focus or command change was needed), every frozen file (`flow-state.ts`, `sdk-bridge.ts`, …), `backend/**`, `index.html`, `main.ts`, the package files.
+
+**New tests:**
+- `tests/m10-lens-motion.test.ts`: 20 tests.
+- `tests/m10-lens-telegram.test.ts`: 14 tests.
+
+**Updated expected text** (5 files): `m10-lens-screens`, `m7b-merchant-navigation`, `m7c-capability`, `m7c-closeout`, `m8c-ask-till`. Details in G2-9.
+
+### 8.1 What did not change
+
+- **The phase-1 parity table.** The 83-frame table (`PRE_M10_PARITY`: row IDs, row order, focus, and the command digest per frame) passes **unedited**. In `m10-lens-screens.test.ts` only expected text changed: 2 lines.
+- **Frozen property tests.** `m7b-safety.property` and `m8-voice-safety.property` pass unedited. So do the frozen `CONFIRM_BLOCKED` text, the offline guard text, and the queue status that keeps the ref.
+- **Rows, focus and commands under Telegram fields.** Telegram fields never change rows, focus or commands. `m10-lens-telegram` › "Telegram fields never change rows, focus or commands" checks this for every state. In both dumps below, every frame's `[screen / focus / rows]` is identical before and after.
+- **Rows, focus and commands under motion.** Motion never changes rows, focus or commands either. `m10-lens-motion` › "behaviour parity" runs a full charge twice, with motion on and off, and gestures between frames: Prepare, the card, Up/Down, Send, created, Cancel card, Keep, paid, and the 4 s return. The screen/focus/rows sequence and every sent command are identical.
+- **Public API.** The public `MerchantApp` API, `renderCompanionMirror`, and every `merchant-model.ts` export are unchanged. `merchant-lens.ts` adds these exports: `orderWord`, `telegramRequestState`, `TelegramRequestState`, `MerchantMotionKind`, `MerchantMotionFrame`, `MERCHANT_MOTION_STEPS_MS`, `MERCHANT_MOTION_SCREEN`, `accentHeroLine`. `MerchantLensInput` gains an optional `motion` field.
+- **Budgets.** Budgets are unchanged: status 1×28, primary 2×28 (34 for a handle-only line), footer 2×28, printable ASCII only. There are zero violations in all 83 tour frames, the 21 phase-2 dump frames, and a 288-render Telegram sweep. The sweep covers 6 Telegram states × 3 handles × 4 amounts × 4 screens: queue, paid, waiting detail and paid detail.
+
+### 8.2 Payment and Ask Till polish (second pass)
+
+**One order vocabulary on the lens: `orderWord`.**
+
+| Order state | Lens word |
+|---|---|
+| pending | `WAITING` |
+| underpaid | `UNDERPAID` |
+| paid | `PAID` |
+| expired, or an open order whose expiry passed on the local clock | `EXPIRED` |
+| cancelled | `CANCELLED` |
+
+Home counts keep the noun: `1 PENDING`. Ask Till order items use the same words: `pending` reads `WAITING`.
+
+**One hero line per order** (primary line 1): the state and the amount first.
+
+| State | Hero line |
+|---|---|
+| WAITING | `DUE 0.5 GRAM` |
+| UNDERPAID | `DUE 1 OF 1.5 GRAM` |
+| PAID | `PAID 0.5 GRAM`; an overpayment adds the exact extra: `PAID 0.5 GRAM +0.1 EXTRA` |
+| EXPIRED | `UNPAID 0.5 GRAM`, or `GOT 0.5 OF 1.5 GRAM` after a partial payment |
+| CANCELLED | `CANCELLED 0.5 GRAM`, or `GOT x OF y GRAM` |
+
+The same line serves the queue, the paid screen and order detail page 1. On a history row it is `<STATE> <amount>`. The second line carries the order's identity: the customer with the Telegram state (§8.3) on order screens, and `<ref> <time> @customer` on history rows.
+
+**One footer grammar.**
+- Line 1 is always `i/N > [Focused Row]`.
+- Line 2, in priority order:
+  1. a notice;
+  2. an in-flight state (`Waiting for server...`);
+  3. on a card's deliberate action, what the tap does: `Tap: send | Up: [Discard]` on the confirm card, and now `Tap: cancel order` on the cancel card;
+  4. otherwise the next row, `Down: [..]`, or `Up: [..]` at a clamped end.
+- Read-only answer pages keep `Page n/N | read only`. Ask Till item pages no longer carry a second page counter on the status row (§8.2 frames).
+
+**Companion pointers replaced on day-to-day screens:**
+
+| Where | Before | After |
+|---|---|---|
+| Empty queue with alerts | `1 alert(s): see companion` | `1 ALERT: SEE HOME` |
+| Home alert fallback (an alert with no amount) | `N alert(s): see companion` | `N ALERTS OPEN` |
+| Detail page 2, audit unavailable | `Audit: see companion` | `Audit: not available` |
+| Cancel card that cannot render the customer | `Cancel via companion only` | `Cannot cancel: let it expire` (the companion has no cancel control, docs/77 §2.2) |
+
+**Before / after, phase-1 tour.** Generated by `tests/m10-lens-screens.test.ts` at `f110bc2` and on this branch. 4 of 83 frames changed; the phase-1 fixtures carry no Telegram fields, so the Telegram lines appear only in the phase-2 dump below.
+
+```text
+# HISTORY list [HISTORY_LIST / focus=order:TILL-7F3K9Q2M6R8X / rows=filter,order:TILL-7F3K9Q2M6R8X,order:TILL-AB2CD3EF4V8M,older,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    HISTORY (ALL: 2) (2/5)              HISTORY (ALL: 2) (2/5)
+primary * ...2M6R8X PENDING 11:59             WAITING 0.5 GRAM
+        * 0.5 GRAM                            ...2M6R8X 11:59 @alex
+footer    2/5 > [Inspect ...2M6R8X]           2/5 > [Inspect ...2M6R8X]
+          Down: [Inspect ...EF4V8M]           Down: [Inspect ...EF4V8M]
+# HISTORY detail P1 [HISTORY_DETAIL / focus=page / rows=page,repeat,list,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ...2M6R8X PENDING P1/2              ...2M6R8X WAITING P1/2
+primary * 0 / 0.5 GRAM                        DUE 0.5 GRAM
+          @alex                               @alex
+footer    1/4 > [Page 2: Audit Info]          1/4 > [Page 2: Audit Info]
+          Down: [Repeat Charge]               Down: [Repeat Charge]
+# ASK TILL answer page 3/4 (payments) [VOICE_CHARGE / focus=page:2 / rows=page:0,page:1,page:2,page:3,again,new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ASK TILL | LIST 1/2                 ASK TILL | TODAY | ORDERS
+primary * @alex 1.5 PAID                      @alex 1.5 GRAM PAID
+        * @bob 2 PENDING                      @bob 2 GRAM WAITING
+footer    Page 3/4 | read only                Page 3/4 | read only
+          Down: more                          Down: more
+# ASK TILL answer page 4/4 (payments, last) [VOICE_CHARGE / focus=page:3 / rows=page:0,page:1,page:2,page:3,again,new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ASK TILL | LIST 2/2                 ASK TILL | TODAY | ORDERS
+primary   @merchant_vip_customer_dubai_2026   @merchant_vip_customer_dubai_2026
+        *                                     19.999999999 GRAM WAITING
+footer    Page 4/4 | read only                Page 4/4 | read only
+          Down: [Speak Again]                 Down: [Speak Again]
+```
+
+**Before / after, phase-2 dump.** Generated by `tests/m10-lens-telegram.test.ts` (`TILL_DUMP_LENS=1 npx vitest run tests/m10-lens-telegram.test.ts -t "phase-2 dump"`). The "before" column is the same script run against `f110bc2`. All 21 frames have zero violations, and rows/focus are identical in every pair.
+
+```text
+# QUEUE request queued (TELEGRAM PENDING) [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    WAITING 1/1 | ...2M6R8X 9:40        WAITING 1/1 | ...2M6R8X 9:40
+primary   DUE 0.5 GRAM                        DUE 0.5 GRAM
+        * @alex                               TELEGRAM PENDING | @alex
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE request on Telegram (sent) [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    WAITING 1/1 | ...2M6R8X 9:40        WAITING 1/1 | ...2M6R8X 9:40
+primary   DUE 0.5 GRAM                        DUE 0.5 GRAM
+        * @alex                               SENT TO @alex ON TELEGRAM
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE Telegram failed [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    WAITING 1/1 | ...2M6R8X 9:40        WAITING 1/1 | ...2M6R8X 9:40
+primary   DUE 0.5 GRAM                        DUE 0.5 GRAM
+        * @alex                               TELEGRAM FAILED | @alex
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE Telegram edit failed [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    WAITING 1/1 | ...2M6R8X 9:40        WAITING 1/1 | ...2M6R8X 9:40
+primary   DUE 0.5 GRAM                        DUE 0.5 GRAM
+        * @alex                               TG UPDATE FAILED | @alex
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE 32-char handle, sent (tag on status) [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * WAITING 1/1 | ...2M6R8X 9:40        WAITING 1/1 | TG SENT 9:40
+primary   DUE 0.5 GRAM                        DUE 0.5 GRAM
+          @merchant_vip_customer_dubai_2026   @merchant_vip_customer_dubai_2026
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE underpaid, update pending [ACTIVE_ORDER_QUEUE / focus=inspect / rows=inspect,cancel,new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    ! UNDERPAID 1/1 | ...2M6R8X         ! UNDERPAID 1/1 | ...2M6R8X
+primary   DUE 1 OF 1.5 GRAM                   DUE 1 OF 1.5 GRAM
+        * @alex                               TELEGRAM UPDATING | @alex
+footer    1/4 > [Inspect ...2M6R8X]           1/4 > [Inspect ...2M6R8X]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE expired unpaid [ACTIVE_ORDER_QUEUE / focus=new / rows=new,cancel,inspect,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    EXPIRED 1/1 | ...2M6R8X             EXPIRED 1/1 | ...2M6R8X
+primary * 0 / 0.5 GRAM                        UNPAID 0.5 GRAM
+        * @alex                               SENT TO @alex ON TELEGRAM
+footer    1/4 > [+ New Charge]                1/4 > [+ New Charge]
+          Down: [Cancel ...2M6R8X]            Down: [Cancel ...2M6R8X]
+# QUEUE empty with an alert [ACTIVE_ORDER_QUEUE / focus=new / rows=new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    ACTIVE QUEUE | 0 OPEN               ACTIVE QUEUE | 0 OPEN
+primary   NO OPEN ORDERS                      NO OPEN ORDERS
+        * 1 alert(s): see companion           1 ALERT: SEE HOME
+footer    1/2 > [+ New Charge]                1/2 > [+ New Charge]
+          Down: [< Home]                      Down: [< Home]
+# CANCEL card (Cancel focused) [CANCEL_CONFIRM / focus=cancel / rows=keep,cancel]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    CANCEL ...2M6R8X?                   CANCEL ...2M6R8X?
+primary   0.5 GRAM                            0.5 GRAM
+          @alex                               @alex
+footer    2/2 > [Cancel ...2M6R8X]            2/2 > [Cancel ...2M6R8X]
+        * Up: [Keep Order]                    Tap: cancel order
+# CANCEL card (customer unrenderable) [CANCEL_CONFIRM / focus=keep / rows=keep]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    CANCEL ...2M6R8X?                   CANCEL ...2M6R8X?
+primary   0.5 GRAM                            0.5 GRAM
+          Customer unreadable                 Customer unreadable
+footer    > [Keep Order]                      > [Keep Order]
+        * Cancel via companion only           Cannot cancel: let it expire
+# PAID receipt pending [PAID_CELEBRATION / focus=done / rows=done,new]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    [OK] PAID | ...2M6R8X | SIM         [OK] PAID | ...2M6R8X | SIM
+primary   PAID 0.5 GRAM                       PAID 0.5 GRAM
+        * @alex                               RECEIPT PENDING | @alex
+footer    1/2 > [< Home]                      1/2 > [< Home]
+          Down: [+ New Charge]                Down: [+ New Charge]
+# PAID receipt sent [PAID_CELEBRATION / focus=done / rows=done,new]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    [OK] PAID | ...2M6R8X | SIM         [OK] PAID | ...2M6R8X | SIM
+primary   PAID 0.5 GRAM                       PAID 0.5 GRAM
+        * @alex                               RECEIPT SENT TO @alex
+footer    1/2 > [< Home]                      1/2 > [< Home]
+          Down: [+ New Charge]                Down: [+ New Charge]
+# PAID overpaid +0.1 [PAID_CELEBRATION / focus=done / rows=done,new]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    [OK] PAID | ...2M6R8X | SIM         [OK] PAID | ...2M6R8X | SIM
+primary * PAID 0.5 GRAM                       PAID 0.5 GRAM +0.1 EXTRA
+          @alex                               @alex
+footer    1/2 > [< Home]                      1/2 > [< Home]
+          Down: [+ New Charge]                Down: [+ New Charge]
+# PAID 19.999999999 overpaid by 1 nano [PAID_CELEBRATION / focus=done / rows=done,new]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * [OK] PAID | ...2M6R8X | SIM         [OK] +0.000000001 GRAM EXTRA
+primary   PAID 19.999999999 GRAM              PAID 19.999999999 GRAM
+          @alex                               @alex
+footer    1/2 > [< Home]                      1/2 > [< Home]
+          Down: [+ New Charge]                Down: [+ New Charge]
+# HISTORY row TILL-7F3K9Q2M6R8X [HISTORY_LIST / focus=order:TILL-7F3K9Q2M6R8X / rows=filter,order:TILL-7F3K9Q2M6R8X,order:TILL-CANCELLED0001,order:TILL-AB2CD3EF4V8M,older,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    HISTORY (ALL: 3) (2/6)              HISTORY (ALL: 3) (2/6)
+primary * ...2M6R8X PENDING 11:59             WAITING 0.5 GRAM
+        * 0.5 GRAM                            ...2M6R8X 11:59 @alex
+footer    2/6 > [Inspect ...2M6R8X]           2/6 > [Inspect ...2M6R8X]
+          Down: [Inspect ...ED0001]           Down: [Inspect ...ED0001]
+# HISTORY row TILL-AB2CD3EF4V8M [HISTORY_LIST / focus=order:TILL-AB2CD3EF4V8M / rows=filter,order:TILL-7F3K9Q2M6R8X,order:TILL-CANCELLED0001,order:TILL-AB2CD3EF4V8M,older,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    HISTORY (ALL: 3) (4/6)              HISTORY (ALL: 3) (4/6)
+primary * ...EF4V8M PAID 11:01                PAID 0.5 GRAM
+        * 0.5 GRAM                            ...EF4V8M 11:01 @alex
+footer    4/6 > [Inspect ...EF4V8M]           4/6 > [Inspect ...EF4V8M]
+          Down: [Load Older]                  Down: [Load Older]
+# HISTORY row TILL-CANCELLED0001 [HISTORY_LIST / focus=order:TILL-CANCELLED0001 / rows=filter,order:TILL-7F3K9Q2M6R8X,order:TILL-CANCELLED0001,order:TILL-AB2CD3EF4V8M,older,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    HISTORY (ALL: 3) (3/6)              HISTORY (ALL: 3) (3/6)
+primary * ...ED0001 CANCELLED 11:50           CANCELLED 0.5 GRAM
+        * 0.5 GRAM                            ...ED0001 11:50 @alex
+footer    3/6 > [Inspect ...ED0001]           3/6 > [Inspect ...ED0001]
+          Down: [Inspect ...EF4V8M]           Down: [Inspect ...EF4V8M]
+# DETAIL P1 paid, receipt sent [HISTORY_DETAIL / focus=page / rows=page,repeat,list,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status    ORDER ...EF4V8M | PAID P1/2         ORDER ...EF4V8M | PAID P1/2
+primary * 0.5 / 0.5 GRAM                      PAID 0.5 GRAM
+        * @alex                               RECEIPT SENT TO @alex
+footer    1/4 > [Page 2: Audit Info]          1/4 > [Page 2: Audit Info]
+          Down: [Repeat Charge]               Down: [Repeat Charge]
+# DETAIL P1 waiting, Telegram pending [HISTORY_DETAIL / focus=page / rows=page,repeat,list,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ...2M6R8X PENDING P1/2              ...2M6R8X WAITING P1/2
+primary * 0 / 0.5 GRAM                        DUE 0.5 GRAM
+        * @alex                               TELEGRAM PENDING | @alex
+footer    1/4 > [Page 2: Audit Info]          1/4 > [Page 2: Audit Info]
+          Down: [Repeat Charge]               Down: [Repeat Charge]
+# ASK TILL answer orders page [VOICE_CHARGE / focus=page:1 / rows=page:0,page:1,page:2,again,new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ASK TILL | LIST 1/2                 ASK TILL | TODAY | ORDERS
+primary * @alex 1.5 PAID                      @alex 1.5 GRAM PAID
+        * @bob 2 PENDING                      @bob 2 GRAM WAITING
+footer    Page 2/3 | read only                Page 2/3 | read only
+          Down: more                          Down: more
+# ASK TILL answer last page (long handle) [VOICE_CHARGE / focus=page:2 / rows=page:0,page:1,page:2,again,new,home]
+          BEFORE (f110bc2)                    AFTER (phase 2)
+status  * ASK TILL | LIST 2/2                 ASK TILL | TODAY | ORDERS
+primary   @merchant_vip_customer_dubai_2026   @merchant_vip_customer_dubai_2026
+        *                                     19.999999999 GRAM WAITING
+footer    Page 3/3 | read only                Page 3/3 | read only
+          Down: [Speak Again]                 Down: [Speak Again]
+```
+
+### 8.3 Telegram request status
+
+**Source of truth.** The lens reads only the order fields the backend serialises (`backend/app/orders.py` `_serialize_order`; read only):
+
+| Backend event | Fields |
+|---|---|
+| Order created | `telegram_sync_pending = 1`, no message id: queued for the bot |
+| `ack_notification` | Stores `telegram_message_id`. Clears the pending flag and the error only if the state it sent is still current; otherwise the order stays pending (an edit is due) |
+| `fail_notification` | Stores a redacted `telegram_error` and keeps the order pending |
+| Every paid / underpaid / cancelled / expired transition | Sets the pending flag again; the bot edits the **same** message, for example into the Paid receipt |
+| History pages (`_history_order`) | `telegram_message_id` is **removed** |
+
+In mock mode `PersistentMockTelegram` returns real message ids, so the demo reaches the sent state after the bot's outbox sync.
+
+**Mapping** (`telegramRequestState`). Delivery is never claimed without a numeric `telegram_message_id > 0`.
+
+| Fields | State | Waiting queue (line 2) | Paid screen (line 2) |
+|---|---|---|---|
+| no Telegram fields (older backend) | none | `@alex` | `@alex` |
+| id null, pending, no error | `pending` | `TELEGRAM PENDING \| @alex` | `TELEGRAM PENDING \| @alex` |
+| id, not pending, no error | `sent` | `SENT TO @alex ON TELEGRAM` | `RECEIPT SENT TO @alex` |
+| id, pending, no error | `updating` | `TELEGRAM UPDATING \| @alex` | `RECEIPT PENDING \| @alex` |
+| id null, error | `failed` | `TELEGRAM FAILED \| @alex` | `TELEGRAM FAILED \| @alex` |
+| id, error | `update_failed` | `TG UPDATE FAILED \| @alex` | `RECEIPT FAILED \| @alex` |
+| history copy (no id field) with error | `error` | `TELEGRAM ERROR \| @alex` | same |
+| history copy without error, or id null and not pending | none | `@alex` | `@alex` |
+
+**Where it shows:** the waiting/underpaid queue, the paid celebration and order detail page 1.
+- **Paid celebration.** It reads the freshest snapshot copy of the same order (display only), so the receipt can change from `RECEIPT PENDING` to `RECEIPT SENT TO @alex` while the celebration is on screen. Rows are unchanged.
+- **32-character handle.** The handle keeps its own line, and a short tag (`TG SENT`, `TG PENDING`, `TG FAILED`, `TG UPDATING`, `TG UPD FAILED`, `TG ERROR`) takes the ref's place on the status row: `WAITING 1/1 | TG SENT 9:40`. The ref stays on the Cancel and Inspect rows.
+
+### 8.4 Confirmation and settlement motion
+
+**Capabilities used.** Only `textContainerUpgrade` text updates (through the unchanged bridge) and the `MerchantApp` scheduler's finite timers. The border and brightness properties are **not** varied: on the bridge a style change means a `rebuildPageContainer`, and M5C limits rebuilds to real outline changes. Brightness travels with text upgrades, but the bridge diffs on text alone, so a brightness-only frame would never be sent. `sdk-bridge.ts` and `flow-state.ts` are unedited.
+
+**Preferences.**
+- `MerchantApp` reads `effectiveAnimationsEnabled` from the existing flow state. That is the companion Animations preference AND NOT OS reduced motion; `main.ts` already passes both.
+- A sequence starts only when it is true. Flipping either preference mid-sequence ends the sequence at the next reconcile, and the static frame is emitted at once.
+
+**Three sequences.** Each decorates only the hero line, by wrapping it.
+
+| Sequence | Screen | Trigger | t = 0 | t = 150 ms | t = 300 ms |
+|---|---|---|---|---|---|
+| `confirm_card` | CONFIRM_CHARGE | a solicited draft card is shown (not blocked) | complete static card, `[Discard]` focused | `> 0.5 GRAM <` | static |
+| `request_sent` | ACTIVE_ORDER_QUEUE | the order created by `[Send Request]` arrives | complete static queue frame | `> DUE 0.5 GRAM <` | static |
+| `paid` | PAID_CELEBRATION | a watched order becomes paid (live transition only) | complete `[OK] PAID` frame | `* PAID 0.5 GRAM *` | static |
+
+Frame tables (`TILL_DUMP_MOTION=1 npx vitest run tests/m10-lens-motion.test.ts -t "three finite sequences"`; times from the test's manual clock, columns `status | primary | footer`):
+
+```text
+# confirm_card (CONFIRM_CHARGE, 0.5 GRAM @alex)
+t=  0ms | CONFIRM | GRAM ON SIM | 0.5 GRAM | @alex | 1/2 > [Discard] | Down: [Send Request]
+t=150ms | CONFIRM | GRAM ON SIM | > 0.5 GRAM < | @alex | 1/2 > [Discard] | Down: [Send Request]
+t=300ms | CONFIRM | GRAM ON SIM | 0.5 GRAM | @alex | 1/2 > [Discard] | Down: [Send Request]
+
+# request_sent (ACTIVE_ORDER_QUEUE, new order)
+t=1200ms | WAITING 1/2 | ...D00001 9:40 | DUE 0.5 GRAM | @alex | 1/5 > [+ New Charge] | Down: [Cancel ...D00001]
+t=1350ms | WAITING 1/2 | ...D00001 9:40 | > DUE 0.5 GRAM < | @alex | 1/5 > [+ New Charge] | Down: [Cancel ...D00001]
+t=1500ms | WAITING 1/2 | ...D00001 9:40 | DUE 0.5 GRAM | @alex | 1/5 > [+ New Charge] | Down: [Cancel ...D00001]
+
+# paid (PAID_CELEBRATION, 0.5 GRAM @alex)
+t=500ms | [OK] PAID | ...2M6R8X | SIM | PAID 0.5 GRAM | @alex | 1/2 > [< Home] | Down: [+ New Charge]
+t=650ms | [OK] PAID | ...2M6R8X | SIM | * PAID 0.5 GRAM * | @alex | 1/2 > [< Home] | Down: [+ New Charge]
+t=800ms | [OK] PAID | ...2M6R8X | SIM | PAID 0.5 GRAM | @alex | 1/2 > [< Home] | Down: [+ New Charge]
+t=4500ms | [TILL] SIM | TODAY 1 GRAM | TODAY 1 GRAM | 2 PAID | 0 PENDING | READY TO CHARGE | 2/6 > [+ New Charge] | Down: [Active Queue (0)]
+```
+
+**M5C rules and how they are met:**
+- **Finite.** Exactly 2 extra decorative updates, at 150 and 300 ms, both 1-region `textContainerUpgrade`s (primary). Fewer when the accent does not fit 28 characters: `accentHeroLine` returns `null` and the frame is skipped, as for `PAID 19.999999999 +0.5 EXTRA`. After 300 ms there are no timers left. Tests: "finite", "an accent that does not fit", and "motion off: the bridge writes exactly the static frames" (0 upgrades off, 2 on).
+- **Complete financial data in the first frame.** Frame 0 is the static frame itself. With motion on it is byte-identical to the motion-off frame, including 19.999999999 GRAM, 32-character handles and overpayments (test "first frame"). The accent only wraps the line: no figure is removed, moved relative to its words, or interpolated.
+- **No settlement delay.** Nothing waits on decoration: the PAID screen appears at once, and the 4 s return is unchanged.
+- **Cancellation.** A sequence ends on any of these; tests cover each:
+  - navigation (`go()`);
+  - any gesture (Tap and Up/Down are handled exactly as with motion off, and the frame they produce is static);
+  - replacement (a new draft, order or paid code starts a new generation; the old one never writes);
+  - disconnect or reconnect (the card is blocked; a settled order never replays);
+  - the preference off, or reduced motion on;
+  - double-tap exit, system exit, `dispose()`, and the session reset (switch merchant).
+- **Off (the default) and reduced motion.** No motion state, no timer, and every frame identical to static. The test compares a whole charge script under off, reduced, and on minus accent frames.
+
+**Delivery identity.**
+- `confirmDeliveryIdentity`, `sendAvailable`, `confirmationBlocked` and the budget audit are computed from the **static** frame. The accent frame therefore carries the same identity, so a delivered card stays confirmable through it. A new or undelivered proposal stays blocked by the unchanged bridge.
+- Tests over the real SDK bridge (labelled mock transport):
+  - the accent is written natively (`> 0.5 GRAM <`) while the committed identity equals the static identity, and a native Tap on the focused `[Discard]` only discards;
+  - Down while the accent write is held in flight: focus moves to Send on a static frame, and a Tap is ignored until that frame is delivered. Then a Tap sends `confirm` for the same `draft_id`, and the cancelled 300 ms step writes nothing.
+
+**Not verified natively.** As for M5C (docs/29), these are mock-transport and scheduler observations, not optical or BLE timing. The Mac simulator check is unchanged: Animations on, record the three sequences, interrupt each one.
+
+### 8.5 Glasses-only operations audit
+
+Every day-to-day merchant operation, the screen that does it, and its gesture path. Notation: `Tap` = temple click, `Down` / `Up` = scroll; rows are in brackets.
+
+| Operation | Screen(s) | Gesture path on the glasses | Companion needed? |
+|---|---|---|---|
+| Charge from the list | Home → New Charge hub → Select Customer → (Select Amount / Custom) → confirm card | Home `[+ New Charge]` (default focus) Tap → hub `[Customer]` Tap → Down to the customer, Tap `[Select Customer]` → hub `[Prepare Draft ->]` (optional: Down `[Amount]` Tap → preset Tap, or `[Custom Stepper...]`) → Tap `[Prepare Draft ->]` → card opens on `[Discard]` → Down → Tap `[Send Request]` → queue on the new order | No |
+| Charge by voice | Home → Ask Till → hub → confirm card | Home Up to `[Ask Till]` (row 1) Tap → Tap `[Start Listening]` → speak (stops on silence, or Tap `[Stop Listening]`) → Tap `[Use in New Charge ->]` (ambiguity/check: pick `[Use Customer ->]`) → hub `[Prepare Draft ->]` Tap → card → Down → Tap `[Send Request]`. Voice never sends, confirms, cancels or pays. | No (the physical mic stays gated; `?voice=sim` is the only native simulated path) |
+| Confirm / discard | Confirm card | Discard: Tap (default focus). Confirm: Down, Tap `[Send Request]`. A double-tap also discards a draft (native exit). | No |
+| Active queue | Active Queue | Home `[Active Queue (n)]` Tap. `[Next (i/n)]` cycles orders; `[Inspect ..]` opens detail. Shows `DUE`, the countdown and the Telegram state. Voice: "show pending payments". | No |
+| Cancel an order | Queue → cancel card | Queue Down `[Cancel ..]` Tap → card on `[Keep Order]` → Down → Tap `[Cancel ..]` (footer `Tap: cancel order`) | No. An order whose customer cannot be rendered has no cancel row (safety rule), and it expires on its own; see G2-6. |
+| History + detail | History list → detail P1/P2 | Home `[History]` Tap. `[Filter: ALL]` Tap cycles ALL / PAID / ALERTS. `[Inspect ..]` Tap → P1 (state, amount, Telegram); `[Page 2: Audit Info]` Tap → P2 (time, audit). `[Load Older]` pages other days. `[Repeat Charge]` pre-fills the hub. Voice: "show history". | No |
+| Today's sales | Home header + summary; Today Summary | The Home status and primary lines show the total and paid count. `[Today Summary]` Tap; `[View Today Orders]` opens History. Ask Till: "how much did I make today". | No |
+| Customers | Select Customer (hub) | Hub `[Customer]` Tap: up to 20 customers. Beyond 20: `+N more on phone`, but Ask Till charges any roster customer by voice. Voice: "show customers". | **Adding** customers (the Telegram invite) is companion onboarding by design (docs/77 §0). Picking customer 21+ needs voice. |
+| System status | System Status P1/P2 | Home `[System Status]` Tap: P1 shows connection, watcher, env, merchant, voice, problem count; `[Page 2: Gates]` Tap. Voice: "show status". | No |
+| Ask Till | Ask Till | Home `[Ask Till]` Tap → `[Start Listening]`; answers page with Down (read only); `[Speak Again]`. | No |
+| Request a snapshot / refresh | System Status; empty customer list; guards | `[Request Snapshot]` Tap (System Status); `[Refresh Snapshot]` (no customers yet); `[Retry Connection]` on every guard screen | No |
+| Telegram request status | Queue, Paid, Detail P1 | Shown on line 2 (§8.3); no gesture | No |
+| Alerts | Home; History ALERTS; System Status | The Home status shows `!N ALERTS` and the top alert; History `[Filter]` → ALERTS lists order-linked alerts; System Status shows the problem count | Partly: see G2-7 |
+| Exit | Any | Double-tap: native exit (`shutDownPageContainer(1)`) | No |
+| Pair glasses, onboarding, wallet, settings, Animations preference, switch merchant | Companion | n/a | Yes, by design (docs/77 §0: the companion is minimal and supporting) |
+
+**Fixed in phase 2:** three day-to-day screens pointed to the companion for something the glasses already have, or that the companion cannot do: the empty-queue alert pointer, the audit-unavailable line and the cancel card (§8.2). Each was fixed in the lens text, with existing commands only.
+
+### 8.6 Deviations (phase 2)
+
+- **G2-1 Motion ends static.** Each sequence is a transient accent: accent at 150 ms, static again at 300 ms. M5C's PAID reveal instead ended on a persistent `[OK]`. The settled view is therefore identical with motion on and off, and nothing decorative lingers that could be mistaken for data. Both updates still fall within the M5C budget (≤ 2 extra, ≤ 300 ms).
+- **G2-2 Any gesture settles the frame.** Tap and Up/Down cancel the running sequence before they are handled. Decoration and input therefore never coexist: what a Tap confirms is the static card, whose identity the accent shares anyway. As a consequence, an accent is never on screen while `[Send Request]` is focused (cards always open on `[Discard]`).
+- **G2-3 No border or brightness motion.** Border and brightness motion was not used; see §8.4. Text-only accents (`> x <`, `* x *`) are the supported fallback. The confirm card keeps its existing outline.
+- **G2-4 Telegram tag on the status row for 32-character handles.** It replaces the ref, which stays on the action rows. Order detail P1 uses `<ref> <STATE> | <tag>`.
+- **G2-5 Paid screen reads the fresh snapshot copy** of the celebrated order (display only, same code, still paid) for the receipt state and the exact extra. Navigation still uses the stored celebration order.
+- **G2-6 Cancel without a renderable customer.** The cancel row is absent by the existing safety rule (`cancelCardRenderable`), and the companion has no cancel control (docs/77 §2.2). The old text `Cancel via companion only` was false. It now reads `Cannot cancel: let it expire`. **Unresolved by design**: no glasses or companion path cancels such an order.
+- **G2-7 Alerts beyond the first.** Home shows the top alert and the count; History ALERTS lists alerts linked to an order (underpaid, a Telegram error, a problem referencing the order). An unmatched payment (`unknown_code`, `invalid_comment`, `predates_order`) after the first is only **counted** on the glasses. Listing every problem would need a new row or screen, and rows are frozen. **Unresolved**; it is a candidate for a later milestone.
+- **G2-8 Cancel card footer.** With `[Cancel ..]` focused, line 2 reads `Tap: cancel order` instead of `Up: [Keep Order]`. `Tap: cancel | Up: [Keep Order]` is 30 characters, over the 28 budget. Up still reaches `[Keep Order]` (clamped focus, unchanged).
+- **G2-9 Test text updates.** Expected strings changed in 5 existing files. No assertion was removed or weakened.
+  - **`m7c-closeout` distinct-refs test.** It now reads the ref from history line 2, where the ref moved; the assertion is the same.
+  - **`m7c-capability`.** A paged detail now asserts `PAID 1 GRAM` and then `PAID 1 GRAM +0.2 EXTRA`. That replaces `1 / 1` and `1.2 / 1 GRAM`, and the new expectation is stricter: the extra is exact and named.
+  - **`m7b-merchant-navigation`.** `WAITING` / `DUE` replace `PENDING` / `0 / 0.5 GRAM`.
+  - **`m8c-ask-till` and `m10-lens-screens`.** The item-page status and item lines changed, and a lone 32-character-handle item now keeps `19.999999999 GRAM WAITING` on line 2 (it was blank).
+- **G2-10 `merchant-model.ts` unchanged.** No label change was needed. The Ask Till `pending` → `WAITING` mapping is done in the formatter.
+- **G2-11 Companion motion diagnostics.** The companion's "Transition phase" readout (`main.ts`, read only) still reports the legacy flow-state motion, not these lens sequences. The view model's `motion` field does report them (`idle_to_confirm` / `confirm_to_waiting` / `waiting_to_paid`, frame 1 of 3). Wiring that readout to the merchant lens is a `main.ts` change for the companion owner.
+
+### 8.7 Verification (from `g2-app/`)
+
+- `npm run typecheck`: passes.
+- `npx vitest run`: 33 files passed, 3 skipped (the backend integration suites, by design); **551 passed, 4 skipped**. At `f110bc2` the suite was 517 passed, 4 skipped. The 34 new tests are in `m10-lens-motion` (20) and `m10-lens-telegram` (14).
+- `TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1` on `backend.integration`, `m9.backend.integration` and `voice.backend.integration`:
+  - Run against the repository's locked backend venv, linked temporarily and removed afterwards; no `backend/` file changed.
+  - Result: 3 files, **4 passed**.
+  - A first run reported one file failure in an `afterAll` hook (`Timed out: server shutdown`; uvicorn exited after the 5 s wait) with all 4 tests passing. The re-run was clean.
+  - None of these suites asserts text that phase 2 changed: the confirm card, detail P2 line 1, and Ask Till proposal and ack lines are unchanged.
+- `npm run build`: passes.
+- Reproduce the dumps:
+
+  ```sh
+  cd g2-app
+  TILL_DUMP_LENS=1 npx vitest run tests/m10-lens-screens.test.ts -t "docs/79 dump"
+  TILL_DUMP_LENS=1 npx vitest run tests/m10-lens-telegram.test.ts -t "phase-2 dump"
+  TILL_DUMP_MOTION=1 npx vitest run tests/m10-lens-motion.test.ts -t "three finite sequences"
+  ```

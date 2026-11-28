@@ -389,8 +389,8 @@ describe('M7C history paging (list_orders)', () => {
     // Focus moves from [Load Older] to the first newly loaded order.
     expect(focusOf(h)).toBe(`order:${OLD_1}`)
     const primary = h.app.getState().lensView.regions.primary.split('\n')
-    expect(primary[0]).toMatch(/^\.\.\.222222 PAID 11-25$/) // another day: MM-DD, not HH:MM
-    expect(primary[1]).toBe('0.5 GRAM')
+    expect(primary[0]).toBe('PAID 0.5 GRAM')
+    expect(primary[1]).toMatch(/^\.\.\.222222 11-25 @alex$/) // another day: MM-DD, not HH:MM
 
     // A duplicate of the processed reply is now unsolicited.
     h.app.handleOrdersPage(page(null, [pastPaid(OLD_3, 9)], null))
@@ -527,7 +527,7 @@ describe('M7C order detail and reconciliation provenance (get_order)', () => {
     expect(view.budgetViolations).toEqual([])
   })
 
-  it('standard settlement keeps the timing line; unknown order shows "see companion"', () => {
+  it('standard settlement keeps the timing line; unknown order shows "not available"', () => {
     const o = paidOrder(PAID_CODE)
     const h = detailOf(o)
     h.app.handleOrderDetail(detail(o, { kind: 'standard' }))
@@ -535,7 +535,7 @@ describe('M7C order detail and reconciliation provenance (get_order)', () => {
 
     const h2 = detailOf(o)
     h2.app.handleServerError({ type: 'error', message: 'Unknown order' })
-    expect(page2(h2)[1]).toBe('Audit: see companion')
+    expect(page2(h2)[1]).toBe('Audit: not available')
   })
 
   it('a late detail after the seller left is ignored; queue inspect also requests get_order', () => {
@@ -563,9 +563,9 @@ describe('M7C order detail and reconciliation provenance (get_order)', () => {
     click(h) // focus moved to OLD_1
     expect(screenOf(h)).toBe('HISTORY_DETAIL')
     expect(h.sent.at(-1)).toEqual({ type: 'get_order', code: OLD_1 })
-    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('1 / 1 GRAM')
+    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('PAID 1 GRAM')
     h.app.handleOrderDetail(detail({ ...old, received_nano: '1200000000', extra_nano: '200000000' }, { kind: 'standard' }))
-    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('1.2 / 1 GRAM')
+    expect(h.app.getState().lensView.regions.primary.split('\n')[0]).toBe('PAID 1 GRAM +0.2 EXTRA')
     expect(page2(h)[1]).toMatch(/^PAID at 11-23$/)
     open(h, 'list')
     expect(screenOf(h)).toBe('HISTORY_LIST')

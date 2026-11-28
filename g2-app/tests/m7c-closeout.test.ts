@@ -21,10 +21,11 @@ describe('M7C closeout fixes', () => {
     h.app.handleOrdersPage({ type: 'orders_page', before: lastListBefore(h), orders: [past('TILL-AAAAAA123456', 1)], next_before: 'c1' })
     open(h, 'older')
     h.app.handleOrdersPage({ type: 'orders_page', before: 'c1', orders: [past('TILL-BBBBBB123456', 2)], next_before: null })
+    // M10 phase 2: the ref leads the second history line (state + amount lead the first).
     focusRow(h, 'order:TILL-AAAAAA123456')
-    const first = h.app.getState().lensView.regions.primary.split('\n')[0]
+    const first = h.app.getState().lensView.regions.primary.split('\n')[1]
     focusRow(h, 'order:TILL-BBBBBB123456')
-    const second = h.app.getState().lensView.regions.primary.split('\n')[0]
+    const second = h.app.getState().lensView.regions.primary.split('\n')[1]
     expect(first).not.toContain('...123456 ')
     expect(second).not.toContain('...123456 ')
     expect(first.split(' ')[0]).not.toBe(second.split(' ')[0])
@@ -40,7 +41,7 @@ describe('M7C closeout fixes', () => {
     click(h) // page 2
     expect(h.app.getState().lensView.regions.primary).toContain('Audit: loading...')
     h.app.handleServerError({ type: 'error', message: 'Some unrelated refusal' })
-    expect(h.app.getState().lensView.regions.primary).toContain('Audit: see companion')
+    expect(h.app.getState().lensView.regions.primary).toContain('Audit: not available')
     expect(h.sent.some(c => c.type === 'confirm' || c.type === 'cancel')).toBe(false)
   })
 })

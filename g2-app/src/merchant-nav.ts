@@ -37,7 +37,14 @@ import {
   type TillFlowOptions,
   type TillFlowState,
 } from './flow-state'
-import { buildMerchantLensView, type MerchantLensViewModel } from './merchant-lens'
+import {
+  MERCHANT_MOTION_SCREEN,
+  MERCHANT_MOTION_STEPS_MS,
+  buildMerchantLensView,
+  type MerchantLensViewModel,
+  type MerchantMotionFrame,
+  type MerchantMotionKind,
+} from './merchant-lens'
 import {
   ASSISTANT_LONG_PRESS_BLOCKED_SCREENS,
   CLAMPED_FOCUS_SCREENS,
@@ -205,6 +212,13 @@ export class MerchantApp {
   private lastTimedText: string | null = null
   private lastVoiceSubstate: VoiceChargeSubstate | null = null
   private formatCheck: { voiceId: string; frames: number } | null = null
+  /**
+   * M10 phase 2 (docs/77 §5.9.3): the running decorative sequence, if any. Display only: it
+   * never touches route, focus, rows, commands or timers other than its own two finite steps.
+   */
+  private motion: (MerchantMotionFrame & { readonly key: string }) | null = null
+  private motionGeneration = 0
+  private motionTimers: Array<ReturnType<typeof setTimeout>> = []
 
   constructor(options: MerchantAppOptions) {
     const { onChange, onRetryConnection, gates, ...storeOptions } = options
@@ -316,6 +330,10 @@ export class MerchantApp {
       nowMs: this.store.getServerNowMs(),
       gates: this.gates,
       nativeAudioAttached: this.store.hasNativeAudioHooks(),
+      motion:
+        this.motion !== null && MERCHANT_MOTION_SCREEN[this.motion.kind] === screen
+          ? { kind: this.motion.kind, frame: this.motion.frame, generation: this.motion.generation }
+          : null,
     })
     return {
       flow,
@@ -372,6 +390,8 @@ export class MerchantApp {
 
   /** Navigates to `route` and applies its docs48 default focus (or an explicit focus id). */
   private go(route: MerchantRoute, focusId?: string, patch: Partial<MerchantNavState> = {}): void {
+    // M10 phase 2: navigation ends any decorative sequence (the next frame is static).
+    this.cancelMotion()
     const leavingHub = this.nav.route === 'NEW_CHARGE_HUB' && route !== 'NEW_CHARGE_HUB'
     if (this.nav.route === 'VOICE_CHARGE' && route !== 'VOICE_CHARGE') {
       // Leaving voice: close the mic and drop any running session first (discard_draft).
@@ -485,6 +505,9 @@ export class MerchantApp {
 
   private reconcile(): void {
     if (this.exited) return
+    // M10 phase 2: disconnect, Animations off / reduced motion, a replaced draft or order, or a
+    // screen change ends the sequence before anything else is reconciled.
+    if (this.motion !== null && !this.motionStillValid()) this.cancelMotion()
     const flow = this.store.getState()
     const connected = flow.connection === 'authenticated' && flow.snapshot !== null
     const healthy = connected && flow.snapshot?.watcher.status === 'healthy'
@@ -532,6 +555,7 @@ export class MerchantApp {
             confirm: null,
             queueCode: created.code,
           })
+          this.startMotion('request_sent', created.code)
         } else {
           this.block(healthy ? 'draft_invalid' : 'watcher_unhealthy', c.terms, c.draftId)
         }
@@ -550,6 +574,7 @@ export class MerchantApp {
       if (watching) {
         this.go('PAID_CELEBRATION', undefined, { celebration: paid, cancel: null })
         this.startCelebrationTimer(paid.code)
+        this.startMotion('paid', paid.code)
       }
     }
 
@@ -622,6 +647,7 @@ export class MerchantApp {
       this.lastVoiceSubstate = null
       this.lastTimedText = null
       this.formatCheck = null
+      this.cancelMotion()
       this.historyRefsKey = null
       this.historyRefsBase = null
       this.historyRefs = null
@@ -709,6 +735,10 @@ export class MerchantApp {
           ],
         },
       })
+      // M10 phase 2: the card is complete in this first frame; the accent follows (if enabled).
+      if (!this.buildState(this.store.getState()).lensView.confirmationBlocked) {
+        this.startMotion('confirm_card', draft.draft_id)
+      }
     })
   }
 
@@ -1048,6 +1078,14 @@ export class MerchantApp {
   /** Up (`direction = -1`) / Down (`+1`): focus only (or stepper value while editing). */
   handleScroll(direction: -1 | 1): void {
     if (this.exited) return
+    // M10 phase 2: input always wins over decoration: the gesture is handled exactly as with
+    // Animations off (the frame it produces is static), never delayed.
+    const settled = this.cancelMotion()
+    this.scrollInner(direction)
+    if (settled) this.emitIfChanged()
+  }
+
+  private scrollInner(direction: -1 | 1): void {
     const flow = this.store.getState()
     const screen = this.effectiveScreen(flow)
     if (screen !== this.nav.route) return // guard screens: single row
@@ -1073,6 +1111,13 @@ export class MerchantApp {
 
   /** Click: activates the focused row of the visible screen. */
   handleTap(): void {
+    if (this.exited) return
+    const settled = this.cancelMotion()
+    this.tapInner()
+    if (settled) this.emitIfChanged()
+  }
+
+  private tapInner(): void {
     if (this.exited) return
     const flow = this.store.getState()
     const screen = this.effectiveScreen(flow)
@@ -1542,6 +1587,7 @@ export class MerchantApp {
    */
   handleDoubleTapExit(): void {
     this.clearCelebrationTimer()
+    this.cancelMotion()
     this.batch(() => {
       // Closes the mic first and discards transient voice state (never navigation).
       this.store.handleDoubleTapExit()
@@ -1552,6 +1598,7 @@ export class MerchantApp {
 
   markSystemExit(label: string): void {
     this.clearCelebrationTimer()
+    this.cancelMotion()
     this.store.markSystemExit(label)
     this.exited = true
     this.emit()
@@ -1684,6 +1731,11 @@ export class MerchantApp {
 
   /** 1 s countdown refresh: re-emits only when the rendered text changed. */
   refreshCountdown(): void {
+    this.emitIfChanged()
+  }
+
+  /** Re-emits only when the rendered lens text changed (countdown ticks, motion frames). */
+  private emitIfChanged(): void {
     if (this.exited) return
     const state = this.getState()
     if (state.lensView.combinedText === this.lastTimedText) return
@@ -1693,7 +1745,76 @@ export class MerchantApp {
 
   dispose(): void {
     this.clearCelebrationTimer()
+    this.cancelMotion()
     this.store.dispose()
+  }
+
+  // -------------------------------------------------------------------------
+  // M10 phase 2 decorative motion (docs/77 §5.9.3; M5C rules, docs/29)
+  // -------------------------------------------------------------------------
+
+  /** Effective motion: the Animations preference is on AND OS reduced motion is off. */
+  private motionEnabled(): boolean {
+    return this.store.getState().effectiveAnimationsEnabled === true
+  }
+
+  /** True while the sequence still belongs to what is on screen. */
+  private motionStillValid(): boolean {
+    const m = this.motion
+    if (m === null || this.exited || !this.motionEnabled()) return false
+    const flow = this.store.getState()
+    if (flow.connection !== 'authenticated' || flow.snapshot === null) return false
+    if (this.effectiveScreen(flow) !== MERCHANT_MOTION_SCREEN[m.kind]) return false
+    switch (m.kind) {
+      case 'confirm_card':
+        return this.nav.confirm?.draftId === m.key && !this.nav.confirm.sent
+      case 'request_sent':
+        return resolveQueueOrder(this.nav, flow)?.code === m.key
+      case 'paid':
+        return this.nav.celebration?.code === m.key
+    }
+  }
+
+  /**
+   * Starts a finite sequence: frame 0 is the static frame already being emitted (complete
+   * financial data), frame 1 accents the hero line at 150 ms, frame 2 restores the static frame
+   * at 300 ms. Exactly 2 extra decorative updates (fewer when the accent does not fit), then
+   * nothing. Never started with Animations off or reduced motion on.
+   */
+  private startMotion(kind: MerchantMotionKind, key: string): void {
+    this.cancelMotion()
+    if (this.exited || !this.motionEnabled()) return
+    const generation = this.motionGeneration
+    this.motion = { kind, key, frame: 0, generation }
+    MERCHANT_MOTION_STEPS_MS.forEach((delayMs, idx) => {
+      const frame = idx + 1
+      const last = frame === MERCHANT_MOTION_STEPS_MS.length
+      const handle = this.scheduler.setTimeout(() => {
+        if (this.exited || this.motion === null || this.motion.generation !== generation) return
+        if (!this.motionStillValid()) {
+          this.cancelMotion()
+          this.emitIfChanged()
+          return
+        }
+        if (last) {
+          this.cancelMotion()
+        } else {
+          this.motion = { ...this.motion, frame }
+        }
+        this.emitIfChanged()
+      }, delayMs)
+      this.motionTimers.push(handle)
+    })
+  }
+
+  /** Ends the sequence (static from now on). Returns true when an accent frame was showing. */
+  private cancelMotion(): boolean {
+    const wasDecorated = this.motion !== null && this.motion.frame === 1
+    this.motionGeneration += 1
+    for (const handle of this.motionTimers) this.scheduler.clearTimeout(handle)
+    this.motionTimers = []
+    this.motion = null
+    return wasDecorated
   }
 
   private startCelebrationTimer(code: string): void {

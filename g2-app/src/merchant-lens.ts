@@ -23,6 +23,8 @@ import {
   normalLine,
   STATIC_MOTION_STATE,
   type LensLine,
+  type LensMotionState,
+  type LensTransitionKind,
   type LensViewModel,
 } from './lens-view-model'
 import {
@@ -43,6 +45,7 @@ import {
   evaluateConfirmTerms,
   gramLabel,
   gramNumber,
+  findSnapshotOrder,
   historyOrders,
   lensHandle,
   orderRef,
@@ -73,6 +76,11 @@ export interface MerchantLensInput {
   readonly gates: MerchantGateFlags
   /** M8: a native audio bridge is attached (mic gate input). */
   readonly nativeAudioAttached?: boolean
+  /**
+   * M10 phase 2: the decorative frame of a running sequence (`null`/absent = static). Set only by
+   * `MerchantApp` while the Animations preference is on and OS reduced motion is off.
+   */
+  readonly motion?: MerchantMotionFrame | null
 }
 
 export interface MerchantLensViewModel extends LensViewModel {
@@ -187,12 +195,203 @@ function ratioCandidates(order: OrderSnapshot): string[] {
   return out
 }
 
-function statusWord(order: OrderSnapshot, nowMs: number): string {
+/**
+ * M10 phase 2 (docs/77 §5.9.1): one per-order state vocabulary on the lens: WAITING (pending),
+ * UNDERPAID, PAID, EXPIRED (also an open order whose expiry passed on the local clock) and
+ * CANCELLED. Counts on Home keep the noun "PENDING" (`1 PENDING`).
+ */
+export function orderWord(order: OrderSnapshot, nowMs: number): string {
   if (order.status === 'pending' || order.status === 'underpaid') {
     const left = secondsLeft(order.expires_at, nowMs)
     if (left === 0) return 'EXPIRED'
   }
+  if (order.status === 'pending') return 'WAITING'
   return order.status.toUpperCase()
+}
+
+const statusWord = orderWord
+
+/**
+ * M10 phase 2: the glanceable hero line of an order, state and amount first, longest first.
+ * WAITING `DUE 0.5 GRAM`; UNDERPAID `DUE 1 OF 1.5 GRAM`; PAID `PAID 0.5 GRAM` (an overpayment
+ * keeps its exact `+x EXTRA`); EXPIRED `UNPAID 0.5 GRAM` or `GOT 0.5 OF 1.5 GRAM`; CANCELLED
+ * `CANCELLED 0.5 GRAM`. Falls back to the received/amount ratio.
+ */
+function orderHeroCandidates(order: OrderSnapshot, word: string): Array<string | null> {
+  const amount = gramLabel(order.amount_nano)
+  const amountNum = gramNumber(order.amount_nano)
+  const recNum = gramNumber(order.received_nano)
+  const remNum = gramNumber(order.remaining_nano)
+  const rem = gramLabel(order.remaining_nano)
+  const received = isValidNanoString(order.received_nano) ? BigInt(order.received_nano) : null
+  const out: Array<string | null> = []
+  switch (word) {
+    case 'WAITING':
+      out.push(amount ? `DUE ${amount}` : null)
+      break
+    case 'UNDERPAID':
+      out.push(remNum && amountNum ? `DUE ${remNum} OF ${amountNum} GRAM` : null, rem ? `DUE ${rem}` : null)
+      break
+    case 'PAID': {
+      const extra = gramNumber(order.extra_nano)
+      const hasExtra = isValidNanoString(order.extra_nano) && BigInt(order.extra_nano) > 0n
+      if (hasExtra) {
+        out.push(
+          amount && extra ? `PAID ${amount} +${extra} EXTRA` : null,
+          amountNum && extra ? `PAID ${amountNum} +${extra} EXTRA` : null,
+          amountNum && extra ? `PAID ${amountNum} +${extra}` : null,
+        )
+      }
+      out.push(amount ? `PAID ${amount}` : null)
+      break
+    }
+    case 'EXPIRED':
+    case 'CANCELLED':
+      if (received !== null && received > 0n) {
+        out.push(recNum && amountNum ? `GOT ${recNum} OF ${amountNum} GRAM` : null)
+      } else {
+        out.push(word === 'EXPIRED' && amount ? `UNPAID ${amount}` : null, amount ? `${word} ${amount}` : null)
+      }
+      break
+  }
+  return [...out, ...ratioCandidates(order)]
+}
+
+/** True when a PAID order received more than its amount (the exact extra must stay visible). */
+function hasExtra(order: OrderSnapshot): boolean {
+  return isValidNanoString(order.extra_nano) && BigInt(order.extra_nano) > 0n
+}
+
+/**
+ * M10 phase 2 (docs/77 §5.9.2): the Telegram state of an order's payment request, read ONLY from
+ * the order fields the backend serialises (`backend/app/orders.py` `_serialize_order`):
+ * - `sent`: `telegram_message_id` present, nothing pending, no error (the current state is on
+ *   Telegram: the request, a remainder update or the Paid receipt; the bot edits ONE message);
+ * - `updating`: a message exists but a newer state is still pending (`telegram_sync_pending`);
+ * - `pending`: no message yet and no error (queued for the bot);
+ * - `failed`: an error and no message (the request never reached Telegram);
+ * - `update_failed`: an error after a message exists (an edit failed);
+ * - `error`: an error on an order WITHOUT the message-id field (history pages omit it);
+ * - `null`: the backend sent no Telegram fields, or no error on a history copy: nothing claimed.
+ * Delivery is NEVER claimed without a numeric `telegram_message_id`.
+ */
+export type TelegramRequestState = 'sent' | 'updating' | 'pending' | 'failed' | 'update_failed' | 'error'
+
+export function telegramRequestState(order: OrderSnapshot): TelegramRequestState | null {
+  const hasIdField = Object.prototype.hasOwnProperty.call(order, 'telegram_message_id')
+  const error = typeof order.telegram_error === 'string' && order.telegram_error.length > 0
+  if (!hasIdField) return error ? 'error' : null
+  const id = order.telegram_message_id
+  const delivered = typeof id === 'number' && Number.isFinite(id) && id > 0
+  const pending = order.telegram_sync_pending === true || order.telegram_sync_pending === 1
+  if (delivered) {
+    if (error) return 'update_failed'
+    return pending ? 'updating' : 'sent'
+  }
+  if (error) return 'failed'
+  // No message and no error: with the pending flag the bot has it queued. Without it (an
+  // order the backend never queued, e.g. no chat identity) nothing is claimed either way.
+  return pending ? 'pending' : null
+}
+
+/**
+ * The customer line with the Telegram request state (primary line 2), longest first, plus a
+ * short status-row tag for when only a handle-only line fits (32-character handles).
+ * `paid`: the bot edits the same message into the Paid receipt, so the words say RECEIPT.
+ */
+function telegramCustomerCandidates(
+  state: TelegramRequestState | null,
+  handle: string,
+  paid: boolean,
+): { lines: string[]; tag: string | null } {
+  switch (state) {
+    case 'sent':
+      return paid
+        ? { lines: [`RECEIPT SENT TO ${handle}`, `TG RECEIPT SENT | ${handle}`, `TG SENT | ${handle}`], tag: 'TG SENT' }
+        : { lines: [`SENT TO ${handle} ON TELEGRAM`, `TG SENT | ${handle}`], tag: 'TG SENT' }
+    case 'updating':
+      return paid
+        ? { lines: [`RECEIPT PENDING | ${handle}`, `TG UPDATING | ${handle}`], tag: 'TG UPDATING' }
+        : { lines: [`TELEGRAM UPDATING | ${handle}`, `TG UPDATING | ${handle}`], tag: 'TG UPDATING' }
+    case 'pending':
+      return { lines: [`TELEGRAM PENDING | ${handle}`, `TG PENDING | ${handle}`], tag: 'TG PENDING' }
+    case 'failed':
+      return { lines: [`TELEGRAM FAILED | ${handle}`, `TG FAILED | ${handle}`], tag: 'TG FAILED' }
+    case 'update_failed':
+      return paid
+        ? { lines: [`RECEIPT FAILED | ${handle}`, `TG UPDATE FAILED | ${handle}`], tag: 'TG UPD FAILED' }
+        : { lines: [`TG UPDATE FAILED | ${handle}`], tag: 'TG UPD FAILED' }
+    case 'error':
+      return { lines: [`TELEGRAM ERROR | ${handle}`, `TG ERROR | ${handle}`], tag: 'TG ERROR' }
+    default:
+      return { lines: [], tag: null }
+  }
+}
+
+/**
+ * Primary line 2 of an order screen: the Telegram state with the customer when it fits on one
+ * normal line; otherwise the handle-only line (and `tag` for the caller's status row).
+ */
+function orderCustomerLine(
+  b: LineBuilder,
+  order: OrderSnapshot,
+  paid: boolean,
+): { line: LensLine; tgTag: string | null } {
+  const handle = lensHandle(order.customer)
+  const state = telegramRequestState(order)
+  if (handle !== null && state !== null) {
+    const { lines, tag } = telegramCustomerCandidates(state, handle, paid)
+    const fit = fitLensLine(lines, LENS_SINGLE_LINE_BUDGET)
+    if (fit !== null) return { line: normalLine(fit), tgTag: null }
+    return { line: b.handle('primary[1]', order.customer), tgTag: tag }
+  }
+  if (handle === null && state !== null) {
+    // No renderable handle: the Telegram state alone, never a claim about who received it.
+    const { tag } = telegramCustomerCandidates(state, '', paid)
+    return { line: b.handle('primary[1]', order.customer), tgTag: tag }
+  }
+  return { line: b.handle('primary[1]', order.customer), tgTag: null }
+}
+
+// ---------------------------------------------------------------------------
+// M10 phase 2 motion (docs/77 §5.9.3; M5C rules, docs/29)
+// ---------------------------------------------------------------------------
+
+/** The three finite lens sequences; each decorates ONLY the hero line (primary line 1). */
+export type MerchantMotionKind = 'confirm_card' | 'request_sent' | 'paid'
+
+export interface MerchantMotionFrame {
+  readonly kind: MerchantMotionKind
+  /** 0 = static first frame (complete), 1 = accent (t=150 ms), 2 = static again (t=300 ms). */
+  readonly frame: number
+  readonly generation: number
+}
+
+/** Nominal step offsets after the first frame: exactly 2 extra decorative updates, <= 300 ms. */
+export const MERCHANT_MOTION_STEPS_MS: readonly number[] = Object.freeze([150, 300])
+
+/** The screen each sequence belongs to; on any other screen the frame is ignored (static). */
+export const MERCHANT_MOTION_SCREEN: Readonly<Record<MerchantMotionKind, MerchantScreenId>> = Object.freeze({
+  confirm_card: 'CONFIRM_CHARGE',
+  request_sent: 'ACTIVE_ORDER_QUEUE',
+  paid: 'PAID_CELEBRATION',
+})
+
+const MOTION_TRANSITION: Readonly<Record<MerchantMotionKind, LensTransitionKind>> = Object.freeze({
+  confirm_card: 'idle_to_confirm',
+  request_sent: 'confirm_to_waiting',
+  paid: 'waiting_to_paid',
+})
+
+/**
+ * The accented hero line, or `null` when the accent does not fit 28 characters (the frame is
+ * then identical to static: no update is sent). Text is only wrapped, never changed: every
+ * figure of the static line is still on screen, unmoved relative to its words.
+ */
+export function accentHeroLine(kind: MerchantMotionKind, hero: string): string | null {
+  if (hero.length === 0) return null
+  const accented = kind === 'paid' ? `* ${hero} *` : `> ${hero} <`
+  return accented.length <= LENS_SINGLE_LINE_BUDGET ? accented : null
 }
 
 function problemTitle(kind: string): string {
@@ -423,8 +622,7 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
       b.normal('primary[0]', [`! ${title}`, '! PAYMENT ALERT']),
       b.normal('primary[1]', [
         gramLabel(problem.amount_nano ?? problem.received_nano ?? null),
-        `${alerts} alert(s): see companion`,
-        'See companion',
+        `${alerts} ALERT${alerts === 1 ? '' : 'S'} OPEN`,
       ]),
     ]
   } else if (watcher !== 'healthy') {
@@ -750,7 +948,8 @@ function buildQueue(b: LineBuilder, input: MerchantLensInput): ScreenText {
       status: [b.normal('status', ['ACTIVE QUEUE | 0 OPEN'])],
       primary: [
         b.normal('primary[0]', ['NO OPEN ORDERS']),
-        b.normal('primary[1]', [alerts > 0 ? `${alerts} alert(s): see companion` : 'All clear', 'Alerts: see companion']),
+        // M10 phase 2: point to the glasses screen that shows the top alert (not the phone).
+        b.normal('primary[1]', [alerts > 0 ? alertsPointer(alerts) : 'All clear', 'Alerts: see Home']),
       ],
       l2Override: nav.notice ? [nav.notice] : null,
     }
@@ -763,30 +962,34 @@ function buildQueue(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const label = word === 'UNDERPAID' ? '! UNDERPAID' : word === 'EXPIRED' ? 'EXPIRED' : 'WAITING'
   const clock = left !== null && word !== 'EXPIRED' ? countdownLabel(order.expires_at, nowMs) : null
   const secs = clock !== null ? ` ${clock}` : ''
-  // M10 (docs/77 §5.6): what is still due first (the full amount while pending, the
-  // remainder of the total when underpaid), then the customer; the countdown is m:ss.
-  const amount = gramLabel(order.amount_nano)
-  const amountNum = gramNumber(order.amount_nano)
-  const remNum = gramNumber(order.remaining_nano)
-  const rem = gramLabel(order.remaining_nano)
-  const due =
-    word === 'UNDERPAID'
-      ? [remNum && amountNum ? `DUE ${remNum} OF ${amountNum} GRAM` : null, rem ? `DUE ${rem}` : null]
-      : word === 'PENDING'
-        ? [amount ? `DUE ${amount}` : null]
-        : []
+  // M10 (docs/77 §5.6, §5.9): state + what is still due first (the full amount while waiting,
+  // the remainder of the total when underpaid), then the customer with the honest Telegram
+  // request state; the countdown is m:ss on the status row.
+  const customer = orderCustomerLine(b, order, false)
+  const head = `${label} ${idx}/${total}`
+  // A Telegram tag that could not share the customer line (32-character handle) takes the
+  // ref's place on the status row (the ref stays on the Cancel / Inspect rows).
+  const tgStatus = customer.tgTag
+    ? [`${head} | ${customer.tgTag}${secs}`, `${head} | ${customer.tgTag}`]
+    : []
   return {
     status: [
       b.normal('status', [
-        `${label} ${idx}/${total} | ${ref}${secs}`,
-        `${label} ${idx}/${total} | ${ref}`,
-        secs ? `${label} ${idx}/${total} |${secs}` : null,
-        `${label} ${idx}/${total}`,
+        ...tgStatus,
+        `${head} | ${ref}${secs}`,
+        `${head} | ${ref}`,
+        secs ? `${head} |${secs}` : null,
+        head,
       ]),
     ],
-    primary: [b.normal('primary[0]', [...due, ...ratioCandidates(order)]), b.handle('primary[1]', order.customer)],
+    primary: [b.normal('primary[0]', orderHeroCandidates(order, word)), customer.line],
     l2Override: nav.notice ? [nav.notice] : null,
   }
+}
+
+/** M10 phase 2: where alerts live on the glasses (Home shows the top alert and the count). */
+function alertsPointer(alerts: number): string {
+  return `${alerts} ALERT${alerts === 1 ? '' : 'S'}: SEE HOME`
 }
 
 function buildCancelConfirm(b: LineBuilder, input: MerchantLensInput): ScreenText {
@@ -805,13 +1008,22 @@ function buildCancelConfirm(b: LineBuilder, input: MerchantLensInput): ScreenTex
   const renderable = cancelCardRenderable(cancel.order)
   const amount = gramLabel(cancel.order.amount_nano)
   const handle = lensHandle(cancel.order.customer)
+  const focused = input.rows[input.focusIndex]?.id
+  // M10 phase 2: the companion has no cancel control (docs/77 §2.2), so an order this card
+  // cannot render honestly says it will simply expire. With the cancel row focused the footer
+  // says what the tap does, like `Tap: send` on the confirm card.
+  const l2 = !renderable
+    ? ['Cannot cancel: let it expire', 'Order expires on its own']
+    : focused === 'cancel'
+      ? ['Tap: cancel | Up: [Keep Order]', 'Tap: cancel order', 'Up: [Keep Order]']
+      : null
   return {
     status: [b.normal('status', [`CANCEL ${ref}?`, 'CANCEL ORDER?'])],
     primary: [
       b.normal('primary[0]', [amount, 'Amount unreadable']),
       handle !== null ? handleLine(handle) : normalLine('Customer unreadable'),
     ],
-    l2Override: renderable ? null : ['Cancel via companion only'],
+    l2Override: l2,
     key: cancel.code,
     blocked: !renderable,
     blockedReason: renderable ? null : 'identity_unrenderable',
@@ -827,18 +1039,35 @@ function buildCelebration(b: LineBuilder, input: MerchantLensInput): ScreenText 
       l2Override: null,
     }
   }
-  const ref = orderRef(order, input.flow)
+  // Display only: the freshest snapshot copy of the same order (its Telegram receipt state
+  // can change while the celebration is on screen). Amounts are the settled order's.
+  const fresh = findSnapshotOrder(input.flow, order.code)
+  const shown = fresh !== null && fresh.status === 'paid' ? fresh : order
+  const ref = orderRef(shown, input.flow)
+  const env = envTag(input.flow)
+  // M10 (docs/77 §5.6, §5.9): unambiguous PAID with the amount; an overpayment keeps its exact
+  // extra on the hero line, or on the status row when the hero has no room for it.
+  const hero = b.normal('primary[0]', [...orderHeroCandidates(shown, 'PAID'), gramLabel(shown.amount_nano)])
+  const extra = gramNumber(shown.extra_nano)
+  const extraOnStatus = hasExtra(shown) && extra !== null && !hero.text.includes(`+${extra}`)
+  const customer = orderCustomerLine(b, shown, true)
+  const tail = customer.tgTag ? ` | ${customer.tgTag}` : ''
   return {
-    status: [b.normal('status', [`[OK] PAID | ${ref} | ${envTag(input.flow)}`, `[OK] PAID | ${ref}`, '[OK] PAID'])],
-    primary: [
-      // M10 (docs/77 §5.6): unambiguous PAID with the amount.
-      b.normal('primary[0]', [
-        gramLabel(order.amount_nano) ? `PAID ${gramLabel(order.amount_nano)}` : null,
-        gramLabel(order.amount_nano),
-        'Amount: see companion',
-      ]),
-      b.handle('primary[1]', order.customer),
+    status: [
+      b.normal(
+        'status',
+        extraOnStatus
+          ? [`[OK] PAID +${extra} GRAM EXTRA`, `[OK] +${extra} GRAM EXTRA`, `[OK] +${extra} EXTRA`]
+          : [
+              tail ? `[OK] PAID | ${ref}${tail}` : null,
+              tail ? `[OK] PAID${tail}` : null,
+              `[OK] PAID | ${ref} | ${env}`,
+              `[OK] PAID | ${ref}`,
+              '[OK] PAID',
+            ],
+      ),
     ],
+    primary: [hero, customer.line],
     l2Override: null,
   }
 }
@@ -890,14 +1119,21 @@ function buildHistory(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const ref = orderRef(order, flow)
       const word = statusWord(order, input.nowMs)
       const time = historyWhen(order.terminal_at ?? order.paid_at ?? order.created_at, flow)
+      const amount = gramLabel(order.amount_nano)
+      const handle = lensHandle(order.customer)
+      // M10 phase 2: state + amount first (`PAID 0.5 GRAM`), then which order and who.
       primary = [
         b.normal('primary[0]', [
-          time ? `${ref} ${word} ${time}` : null,
-          `${ref} ${word}`,
-          time ? `${word} ${time}` : null,
+          amount ? `${word} ${amount}` : null,
+          amount,
           word,
         ]),
-        b.normal('primary[1]', [gramLabel(order.amount_nano), 'Amount: see companion']),
+        b.normal('primary[1]', [
+          time && handle ? `${ref} ${time} ${handle}` : null,
+          handle ? `${ref} ${handle}` : null,
+          time ? `${ref} ${time}` : null,
+          ref,
+        ]),
       ]
     } else {
       primary = [b.normal('primary[0]', ['ORDER NOT IN TODAY VIEW'])]
@@ -935,7 +1171,7 @@ function provenanceLine(input: MerchantLensInput): Array<string | null> | null {
   const detail = input.nav.detail
   if (!detail || detail.audit === 'snapshot') return null
   if (detail.audit === 'loading') return ['Audit: loading...']
-  if (detail.audit === 'unavailable' || detail.reconciliation === null) return ['Audit: see companion']
+  if (detail.audit === 'unavailable' || detail.reconciliation === null) return ['Audit: not available']
   switch (detail.reconciliation.kind) {
     case 'allocation_correction':
       return ['allocation_correction (v5)', 'allocation correction']
@@ -959,16 +1195,18 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const ref = orderRef(order, input.flow)
   const word = statusWord(order, input.nowMs)
   if (detail.page === 1) {
+    const customer = orderCustomerLine(b, order, word === 'PAID')
     return {
       status: [
         b.normal('status', [
+          customer.tgTag ? `${ref} ${word} | ${customer.tgTag}` : null,
           `ORDER ${ref} | ${word} P1/2`,
           `${ref} ${word} P1/2`,
           `ORDER ${word} P1/2`,
           'ORDER P1/2',
         ]),
       ],
-      primary: [b.normal('primary[0]', ratioCandidates(order)), b.handle('primary[1]', order.customer)],
+      primary: [b.normal('primary[0]', orderHeroCandidates(order, word)), customer.line],
       l2Override: null,
     }
   }
@@ -976,7 +1214,7 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const expiresTime = historyWhen(order.expires_at, input.flow)
   const createdTime = historyWhen(order.created_at, input.flow)
   const when =
-    word === 'PENDING' || word === 'UNDERPAID'
+    word === 'WAITING' || word === 'UNDERPAID'
       ? [expiresTime ? `${word} until ${expiresTime}` : null]
       : [terminalTime ? `${word} at ${terminalTime}` : null]
   const provenance = provenanceLine(input)
@@ -1434,16 +1672,30 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         if (item === undefined) return normalLine('')
         const handle = lensHandle(item.customer)
         const gram = gramNumber(item.amount_nano)
-        const status = toAsciiSafe(item.status).trim().toUpperCase()
+        const rawStatus = toAsciiSafe(item.status).trim().toUpperCase()
+        // M10 phase 2: the lens order vocabulary (pending orders read WAITING everywhere).
+        const status = rawStatus === 'PENDING' ? 'WAITING' : rawStatus
         // M10: a long (up to 32-char) handle that only fits as a handle-only line renders as
         // one, like every other customer list, instead of the companion placeholder.
         if (handle !== null && handle.length > LENS_SINGLE_LINE_BUDGET) return b.handle(role, item.customer)
         return b.normal(role, [
+          handle !== null && gram !== null && status.length > 0 ? `${handle} ${gram} GRAM ${status}` : null,
           handle !== null && gram !== null && status.length > 0 ? `${handle} ${gram} ${status}` : null,
           handle !== null && gram !== null ? `${handle} ${gram}` : null,
           handle !== null ? handle : null,
           'Item: see companion',
         ])
+      }
+      // M10 phase 2: a lone item whose long handle needs the whole first line keeps its amount
+      // and state on the free second line (they were dropped before).
+      const itemDetail = (item: AssistantAnswerView['items'][number] | undefined): LensLine => {
+        const handle = item ? lensHandle(item.customer) : null
+        if (item === undefined || handle === null || handle.length <= LENS_SINGLE_LINE_BUDGET) return normalLine('')
+        const gram = gramNumber(item.amount_nano)
+        const raw = toAsciiSafe(item.status).trim().toUpperCase()
+        const status = raw === 'PENDING' ? 'WAITING' : raw
+        const text = fitLensLine([gram !== null ? `${gram} GRAM ${status}`.trim() : null, gram !== null ? `${gram} GRAM` : null], LENS_SINGLE_LINE_BUDGET)
+        return normalLine(text ?? '')
       }
       if (page < linesPages) {
         const l0 = a.lines[page * 2]
@@ -1462,14 +1714,10 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const itemPage = Math.min(itemPages - 1, Math.max(0, page - linesPages))
       const i0 = a.items[itemPage * 2]
       const i1 = a.items[itemPage * 2 + 1]
+      // M10 phase 2: one page counter (the footer's `Page n/N`); the status row names the list.
       return {
-        status: [
-          b.normal('status', [
-            itemPages > 0 ? `ASK TILL | LIST ${itemPage + 1}/${itemPages}` : null,
-            'ASK TILL | LIST',
-          ]),
-        ],
-        primary: [itemLine(i0, 'primary[0]'), itemLine(i1, 'primary[1]')],
+        status: [b.normal('status', [`${ASK} ${a.title} | ORDERS`, `${ASK} ORDERS`])],
+        primary: [itemLine(i0, 'primary[0]'), i1 === undefined ? itemDetail(i0) : itemLine(i1, 'primary[1]')],
         l2Override: notice ?? (focused === 'again' ? [heard] : null),
         footer: pageFooter,
       }
@@ -1612,6 +1860,43 @@ function customFooter(b: LineBuilder, input: MerchantLensInput): LensLine[] | nu
 
 const joinLines = (lines: readonly LensLine[]): string => lines.map(l => l.text).join('\n')
 
+interface RegionLines {
+  readonly status: readonly LensLine[]
+  readonly primary: readonly LensLine[]
+  readonly footer: readonly LensLine[]
+}
+
+/**
+ * M10 phase 2: the decorative frame of a running sequence, or `null` for the static frame.
+ * Only frame 1 differs from static, only the hero line (primary line 1) changes, only by a
+ * wrap that fits 28 characters, and only on the sequence's own screen with a clean static
+ * frame (zero violations). Frames 0 and 2 are the static frame itself.
+ */
+function decorateMotion(
+  input: MerchantLensInput,
+  staticLines: RegionLines,
+  clean: boolean,
+): { lines: RegionLines; motion: LensMotionState } | null {
+  const m = input.motion
+  if (!m || !clean || m.frame !== 1 || MERCHANT_MOTION_SCREEN[m.kind] !== input.screen) return null
+  const hero = staticLines.primary[0]
+  if (!hero || hero.kind !== 'normal') return null
+  const accented = accentHeroLine(m.kind, hero.text)
+  if (accented === null) return null
+  const primary = [normalLine(accented), ...staticLines.primary.slice(1)]
+  if (auditLensRegion('primary', primary).length > 0) return null
+  return {
+    lines: Object.freeze({ status: staticLines.status, primary: Object.freeze(primary), footer: staticLines.footer }),
+    motion: Object.freeze({
+      transition: MOTION_TRANSITION[m.kind],
+      generation: m.generation,
+      frameIndex: 1,
+      totalFrames: MERCHANT_MOTION_STEPS_MS.length + 1,
+      active: true,
+    }),
+  }
+}
+
 /** Pure merchant state -> three-region view model (shared by native + companion). */
 export function buildMerchantLensView(input: MerchantLensInput): MerchantLensViewModel {
   const b = new LineBuilder()
@@ -1620,12 +1905,12 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
   const footer =
     customFooter(b, input) ?? text.footer ?? footerLines(b, input.rows, input.focusIndex, clamp, text.l2Override)
 
-  const lines = { status: text.status, primary: text.primary, footer }
+  const staticLines = { status: text.status, primary: text.primary, footer }
   const violations = [
     ...b.violations,
-    ...auditLensRegion('status', lines.status),
-    ...auditLensRegion('primary', lines.primary),
-    ...auditLensRegion('footer', lines.footer),
+    ...auditLensRegion('status', staticLines.status),
+    ...auditLensRegion('primary', staticLines.primary),
+    ...auditLensRegion('footer', staticLines.footer),
   ]
 
   const isCard = CARD_SCREENS.has(input.screen)
@@ -1633,11 +1918,22 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
   const cardBlocked = isCard && (text.blocked === true || violations.length > 0)
   const sendAvailable = input.screen === 'CONFIRM_CHARGE' && text.sendAvailable === true && violations.length === 0
 
-  const regions = Object.freeze({
-    status: joinLines(lines.status),
-    primary: joinLines(lines.primary),
-    footer: joinLines(lines.footer),
+  // Delivery identity, confirmability and budgets come from the STATIC frame only: a
+  // decorative frame never changes what a Tap on [Send Request] confirms (docs/29 M5C).
+  const staticRegions = Object.freeze({
+    status: joinLines(staticLines.status),
+    primary: joinLines(staticLines.primary),
+    footer: joinLines(staticLines.footer),
   })
+  const decorated = decorateMotion(input, staticLines, violations.length === 0)
+  const lines = decorated?.lines ?? staticLines
+  const regions = decorated
+    ? Object.freeze({
+        status: joinLines(lines.status),
+        primary: joinLines(lines.primary),
+        footer: joinLines(lines.footer),
+      })
+    : staticRegions
   const voiceSub =
     input.screen === 'VOICE_CHARGE'
       ? voiceChargeSubstate({ nav: input.nav, flow: input.flow, nativeAudioAttached: input.nativeAudioAttached === true })
@@ -1650,9 +1946,9 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
         input.screen,
         text.key ?? 'none',
         focusedRowId ?? 'none',
-        regions.status,
-        regions.primary,
-        regions.footer,
+        staticRegions.status,
+        staticRegions.primary,
+        staticRegions.footer,
         styles.variant,
       ].join('|')
     : null
@@ -1665,7 +1961,7 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
     styles,
     progress: Object.freeze({ kind: null, bucket: null, bar: null, includedInLayout: false }),
     accentPhase: 'static',
-    motion: STATIC_MOTION_STATE,
+    motion: decorated?.motion ?? STATIC_MOTION_STATE,
     confirmDeliveryIdentity,
     combinedText: [regions.status, regions.primary, regions.footer].filter(p => p.length > 0).join('\n'),
     confirmationBlocked: isCard ? cardBlocked || (input.screen === 'CONFIRM_CHARGE' && !sendAvailable) : false,
