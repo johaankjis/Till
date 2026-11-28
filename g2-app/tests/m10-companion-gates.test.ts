@@ -116,7 +116,7 @@ describe('M10 voice readiness mapping (§4.3 Glasses)', () => {
     })
     expect(view.state).toBe('simulated')
     expect(view.label).toContain('developer mode')
-    expect(view.reason).toBe('Backend voice is offline')
+    expect(view.reason).toBe('Live speech recognition is not configured on the server (offline simulated voice only).')
   })
 
   it('maps an unconfigured gate without developer mode to unavailable with the reason', () => {
@@ -125,7 +125,12 @@ describe('M10 voice readiness mapping (§4.3 Glasses)', () => {
       gate: { configured: false, reason: 'Needs ?voice=sim kit flag' },
     })
     expect(view.state).toBe('unavailable')
-    expect(view.reason).toBe('Needs ?voice=sim kit flag')
+    expect(view.reason).toBe('The glasses microphone is only enabled in the simulator kit.')
+  })
+
+  it('passes an unknown gate reason through unchanged', () => {
+    const view = voiceReadiness({ previewMode: false, gate: { configured: false, reason: 'Something new' } })
+    expect(view.reason).toBe('Something new')
   })
 })
 

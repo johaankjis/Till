@@ -546,7 +546,8 @@ async function bootstrap(): Promise<void> {
   // -------------------------------------------------------------------------
   let companionReady = false
   let companionView: 'onboarding' | 'dashboard' = 'onboarding'
-  let activeTab: DashboardTab = 'overview'
+  // docs/77 §0 (glasses-first): the companion lands on Glasses; Overview is a secondary view.
+  let activeTab: DashboardTab = 'glasses'
   let onboarding: OnboardingState = initialOnboarding()
   let dashboardCache: DashboardCache = emptyDashboardCache(null)
   let detailTrigger: HTMLElement | null = null
@@ -1812,6 +1813,8 @@ async function bootstrap(): Promise<void> {
     dashboardCache = emptyDashboardCache(flow.getState().merchant?.id ?? null)
     onboarding = initialOnboarding()
     obKeyText.textContent = ''
+    // docs/77 §0: every new session lands on Glasses (the companion supports the glasses).
+    activeTab = 'glasses'
     showCompanionView()
     renderActiveTab(flow.getState())
   }
@@ -2752,11 +2755,11 @@ async function bootstrap(): Promise<void> {
 
   navTabs.addEventListener('keydown', ev => {
     const order: DashboardTab[] = [
+      'glasses',
+      'customers',
+      'settings',
       'overview',
       'transactions',
-      'customers',
-      'glasses',
-      'settings',
       ...(config.previewMode ? (['developer'] as DashboardTab[]) : []),
     ]
     const forward = ev.key === 'ArrowRight' || ev.key === 'ArrowDown'

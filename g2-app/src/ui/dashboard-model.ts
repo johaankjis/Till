@@ -388,10 +388,20 @@ export interface VoiceReadinessView {
 }
 
 /** Voice readiness from `voiceGate()` + the developer-mode preview flag (§4.3 Glasses). */
+/** Companion wording for the lens voice-gate reasons (the lens keeps its short forms). */
+const VOICE_REASON_COPY: Readonly<Record<string, string>> = {
+  'Backend has no voice form': 'This server does not offer voice charges.',
+  'Backend voice is offline': 'Live speech recognition is not configured on the server (offline simulated voice only).',
+  'Needs ?voice=sim kit flag': 'The glasses microphone is only enabled in the simulator kit.',
+  'No glasses mic bridge': 'No glasses microphone connection in this browser.',
+}
+
 export function voiceReadiness(input: {
   previewMode: boolean
   gate: VoiceGate
 }): VoiceReadinessView {
+  const gate = { ...input.gate, reason: VOICE_REASON_COPY[input.gate.reason] ?? input.gate.reason }
+  input = { ...input, gate }
   if (input.gate.configured) {
     return { state: 'ready', label: 'Voice is ready on this device', reason: 'ok' }
   }
