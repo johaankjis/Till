@@ -33,6 +33,8 @@ This container has no access to the ZimaOS host (no `/DATA/AppData/till-demo`, n
 | B-6 | Normal (non-preview) build must expose no mock or registration control against a testnet backend | frontend (verify) + manager | Automated test on the production build plus manager browser check |
 | B-7 | Submission rules (docs/82 §1): deadline, LICENSE, `.ehpk` requirement, repo visibility, history secret scan | **operator** (manager prepares) | Operator confirms on the official pages |
 | B-8 | Controlled live acceptance with two merchants (docs/92) | **operator**, approval | All steps PASS |
+| B-10 | Packaged-app WebView `Origin` unknown: the backend accepts only listed `https://` origins (refuses `null`); Even Hub docs do not state whether the `https://` whitelist covers `wss://` | **operator** (beta install) | Observed on a beta install; a backend change only if evidence requires it (docs/93 §2) |
+| B-11 | Gateway did not proxy `/merchant/*` and `/session/logout` (found by backend) | backend (handoff) | Fixed in `deploy/m6c/nginx.conf` with tests (docs/94) |
 | B-9 | Operator approval for deployment, production migration, live payments and submission | **operator** | Explicit approval |
 
 ### 2.2 Nonblocking improvements (not done in M13 unless trivial and owned)

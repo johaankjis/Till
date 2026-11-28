@@ -124,6 +124,9 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 89 | [M12 integration and review](89-m12-integration-and-review.md) | Workers, ownership compliance, benchmark, migration/rollback rehearsal, observation-3 cause, Argon APPROVED |
 | 90 | [M12 operational readiness](90-m12-operational-readiness.md) | Not executed: v7 upgrade path, provisioning audit, readiness table, capacity limit, rollback, deployment blockers |
 | 91 | [M13 release checklist and contract](91-m13-release-checklist-and-contract.md) | Feature freeze; P0 launch blockers, nonblocking and deferred items; deployment topology; worker scopes |
+| 92 | [M13 controlled testnet launch](92-m13-controlled-live-acceptance.md) | Not executed: deployment, migration and two-merchant live acceptance with commands, expectations and stop conditions |
+| 93 | [M13 submission readiness](93-m13-submission-readiness.md) | Even Hub package status, screenshots, honest functionality, privacy, operator actions |
+| 94 | [M13 integration and review](94-m13-integration-and-review.md) | RC `3ef246c`, Argon APPROVED; blockers closed, verification, open items |
 
 ## References
 
