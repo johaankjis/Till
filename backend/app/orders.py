@@ -69,7 +69,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import allocation_correction, boundary, db, history, journal, merchants
+from . import allocation_correction, boundary, db, history, journal, merchants, provisioning_audit
 from .contracts import Checkpoint, DomainError, PaymentObservation
 
 __all__ = [
@@ -693,8 +693,10 @@ class OrderEngine:
             return None if row is None else (row[0], row[1])
 
     @_locked
-    def set_merchant_key(self, seller_id: int, digest: str) -> None:
-        """Install (first time) or rotate a merchant console-key hash; the old hash stops working."""
+    def set_merchant_key(self, seller_id: int, digest: str, *,
+                         audit: "provisioning_audit.OperatorContext | None" = None) -> None:
+        """Install (first time) or rotate a merchant console-key hash; the old hash stops working.
+        With ``audit`` (operator commands) the provisioning audit row commits in the same transaction."""
         sid = self._seller_id(seller_id)
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("key hash must be SHA-256 hex")
@@ -707,6 +709,7 @@ class OrderEngine:
             else:
                 conn.execute("INSERT INTO merchant_credentials (seller_id, key_hash, created_at) VALUES (?, ?, ?)",
                              (sid, digest, now))
+            self._audit(conn, audit, sid)
 
     @_locked
     def update_merchant(self, seller_id: int, *, display_name: object = None,
@@ -726,8 +729,10 @@ class OrderEngine:
             return self._merchant(conn, sid)
 
     @_locked
-    def set_merchant_status(self, seller_id: int, status: str) -> dict[str, Any]:
-        """Operator/test seam: ``active`` or ``suspended``. A suspended merchant is denied everywhere."""
+    def set_merchant_status(self, seller_id: int, status: str, *,
+                            audit: "provisioning_audit.OperatorContext | None" = None) -> dict[str, Any]:
+        """Operator/test seam: ``active`` or ``suspended``. A suspended merchant is denied everywhere.
+        With ``audit`` (operator commands) the provisioning audit row commits in the same transaction."""
         sid = self._seller_id(seller_id)
         if status not in (merchants.STATUS_ACTIVE, merchants.STATUS_SUSPENDED):
             raise DomainError("Invalid merchant status")
@@ -735,6 +740,7 @@ class OrderEngine:
             self._merchant(conn, sid)
             conn.execute("UPDATE merchant_profiles SET status = ?, updated_at = ? WHERE seller_id = ?",
                          (status, self._now_ts(), sid))
+            self._audit(conn, audit, sid)
             return self._merchant(conn, sid)
 
     @_locked
@@ -889,7 +895,8 @@ class OrderEngine:
 
     @_locked
     def provision_boundary(self, display_name: str, capture: "boundary.BoundaryCapture",
-                           acknowledged_plan_digest: str, seller_id: int = 1) -> dict[str, Any]:
+                           acknowledged_plan_digest: str, seller_id: int = 1, *,
+                           audit: "provisioning_audit.OperatorContext | None" = None) -> dict[str, Any]:
         """One-time audited initial boundary (docs/39 §3) in ONE ``BEGIN IMMEDIATE`` transaction.
 
         The engine re-derives the capture from its own canonical bytes and refuses
@@ -945,6 +952,7 @@ class OrderEngine:
                     boundary.verify_database(conn)
                 except boundary.BoundaryIntegrityError as exc:
                     raise DomainError(f"Provisioning refused (verification_failed): {exc}") from None
+                self._audit(conn, audit, sid)  # M12: same transaction as the boundary
                 self._fault("before_provision_commit")
                 summary = boundary.summary(conn, sid)
         except sqlite3.IntegrityError as exc:
@@ -1013,7 +1021,8 @@ class OrderEngine:
     @_locked
     def provision_additional_merchant(self, display_name: object, timezone_name: object,
                                       capture: "boundary.BoundaryCapture", acknowledged_plan_digest: str, *,
-                                      expected_state: str, key_hash: str | None = None) -> dict[str, Any]:
+                                      expected_state: str, key_hash: str | None = None,
+                                      audit: "provisioning_audit.OperatorContext | None" = None) -> dict[str, Any]:
         """Add one audited testnet merchant to an existing verified testnet database (docs/84) in ONE
         ``BEGIN IMMEDIATE`` transaction: seller, active profile (validated name and IANA zone), optional
         console-key hash, the immutable live ``provisioning_boundary`` with every pre-boundary evidence
@@ -1091,6 +1100,7 @@ class OrderEngine:
                 conn.execute("INSERT INTO watcher_checkpoints (seller_id, tx_hash, tx_lt, updated_at) "
                              "VALUES (?, ?, ?, ?)", (sid, head[0], head[1], now))
                 self._fault("after_merchant_checkpoint")
+                self._audit(conn, audit, sid)  # M12: same transaction as the merchant
                 try:
                     db.verify_current(conn)
                 except db.SchemaError as exc:
@@ -1100,35 +1110,51 @@ class OrderEngine:
         except sqlite3.IntegrityError as exc:
             raise DomainError(f"Provisioning refused (schema_guard): {exc}") from None
 
+    @classmethod
+    def receiver_problem_in(cls, conn: Any, sid: int) -> str | None:
+        """:meth:`live_receiver_problem` over any connection (read-only diagnostics use it too)."""
+        seller = conn.execute("SELECT network, wallet_address FROM sellers WHERE id = ?", (sid,)).fetchone()
+        if seller is None:
+            return "unknown merchant"
+        if seller["network"] != boundary.NETWORK or seller["wallet_address"] == SYNTHETIC_RECEIVER:
+            return "receiver is simulated or not on testnet"
+        b = conn.execute("SELECT * FROM provisioning_boundary WHERE seller_id = ?", (sid,)).fetchone()
+        if b is None:
+            return "no audited provisioning boundary"
+        if b["kind"] not in cls.LIVE_KINDS:
+            return "boundary is simulated, not audited"
+        if b["receiving_account"] != seller["wallet_address"] or b["network"] != seller["network"]:
+            return "boundary does not match the receiver"
+        if b["boundary_digest"] != boundary.boundary_digest({k: b[k] for k in boundary.BOUNDARY_COLUMNS}):
+            return "boundary digest does not verify"
+        evidence = conn.execute("SELECT count(*) FROM pre_boundary_evidence WHERE boundary_id = ?",
+                                (b["id"],)).fetchone()[0]
+        if evidence != b["row_count"]:
+            return "boundary evidence is incomplete"
+        if conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone() is None:
+            return "no verified checkpoint"
+        return None
+
     @_locked
     def live_receiver_problem(self, seller_id: int) -> str | None:
         """None when this merchant's immutable receiver is backed by its own audited live boundary and
         checkpoint (recomputed digest); otherwise a short reason. Used before a testnet watcher polls."""
         sid = self._seller_id(seller_id)
         with self._tx.transaction() as conn:
-            seller = conn.execute("SELECT network, wallet_address FROM sellers WHERE id = ?", (sid,)).fetchone()
-            if seller is None:
-                return "unknown merchant"
-            if seller["network"] != boundary.NETWORK or seller["wallet_address"] == SYNTHETIC_RECEIVER:
-                return "receiver is simulated or not on testnet"
-            b = conn.execute("SELECT * FROM provisioning_boundary WHERE seller_id = ?", (sid,)).fetchone()
-            if b is None:
-                return "no audited provisioning boundary"
-            if b["kind"] not in self.LIVE_KINDS:
-                return "boundary is simulated, not audited"
-            if b["receiving_account"] != seller["wallet_address"] or b["network"] != seller["network"]:
-                return "boundary does not match the receiver"
-            if b["boundary_digest"] != boundary.boundary_digest({k: b[k] for k in boundary.BOUNDARY_COLUMNS}):
-                return "boundary digest does not verify"
-            evidence = conn.execute("SELECT count(*) FROM pre_boundary_evidence WHERE boundary_id = ?",
-                                    (b["id"],)).fetchone()[0]
-            if evidence != b["row_count"]:
-                return "boundary evidence is incomplete"
-            if conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone() is None:
-                return "no verified checkpoint"
-            return None
+            return self.receiver_problem_in(conn, sid)
 
     AUDITED, LEGACY_UNATTESTED, UNVERIFIED = "audited", "legacy_unattested", "unverified"
+
+    @classmethod
+    def audit_state_in(cls, conn: Any, sid: int) -> str:
+        """:meth:`receiver_audit_state` over any connection (read-only diagnostics use it too)."""
+        if cls.receiver_problem_in(conn, sid) is None:
+            return cls.AUDITED
+        legacy = conn.execute(
+            "SELECT 1 FROM legacy_unattested_boundary u JOIN sellers s ON s.id = u.seller_id "
+            "WHERE u.seller_id = ? AND u.receiving_account = s.wallet_address", (sid,)).fetchone()
+        checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone()
+        return cls.LEGACY_UNATTESTED if legacy is not None and checkpoint is not None else cls.UNVERIFIED
 
     @_locked
     def receiver_audit_state(self, seller_id: int) -> str:
@@ -1136,14 +1162,41 @@ class OrderEngine:
         a checkpoint without any captured pre-Till history) or ``unverified`` (simulated, missing or
         inconsistent). Truthful per merchant; never inherited from seller 1 or the configuration."""
         sid = self._seller_id(seller_id)
-        if self.live_receiver_problem(sid) is None:
-            return self.AUDITED
         with self._tx.transaction() as conn:
-            legacy = conn.execute(
-                "SELECT 1 FROM legacy_unattested_boundary u JOIN sellers s ON s.id = u.seller_id "
-                "WHERE u.seller_id = ? AND u.receiving_account = s.wallet_address", (sid,)).fetchone()
-            checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone()
-        return self.LEGACY_UNATTESTED if legacy is not None and checkpoint is not None else self.UNVERIFIED
+            return self.audit_state_in(conn, sid)
+
+    # -- M12 (docs/88 §3.A): persistent provisioning audit ----------------------
+
+    def _audit(self, conn: Any, audit: "provisioning_audit.OperatorContext | None", sid: int,
+               verification: str | None = None) -> None:
+        """Append the audit row of ``audit`` (if any) inside the caller's open transaction."""
+        if audit is None:
+            return
+        if not isinstance(audit, provisioning_audit.OperatorContext):
+            raise TypeError("audit must be a provisioning_audit.OperatorContext")
+        provisioning_audit.append(conn, audit, seller_id=sid,
+                                  verification=verification or self.audit_state_in(conn, sid),
+                                  recorded_at=self._now_ts(), source_version=db.SOURCE_VERSION)
+        self._fault("after_provisioning_audit")
+
+    @_locked
+    def record_provisioning_refusal(self, seller_id: int, audit: "provisioning_audit.OperatorContext",
+                                    reason: str) -> dict[str, Any]:
+        """Record one refused operator attempt (``refused:<reason>``) in its own transaction. Only for the
+        refusals documented in :mod:`app.provisioning_audit` (database verified and open read-write)."""
+        sid = self._seller_id(seller_id)
+        verification = provisioning_audit.refused(reason)
+        with self._tx.transaction() as conn:
+            self._merchant(conn, sid)
+            self._audit(conn, audit, sid, verification)
+            return provisioning_audit.list_records(conn)[-1]
+
+    @_locked
+    def provisioning_audit(self, seller_id: int | None = None) -> list[dict[str, Any]]:
+        """Read-only list of provisioning audit rows (no secrets exist in them)."""
+        sid = None if seller_id is None else self._seller_id(seller_id)
+        with self._tx.transaction() as conn:
+            return provisioning_audit.list_records(conn, sid)
 
     @_locked
     def boundary_summary(self, seller_id: int) -> dict[str, Any] | None:
@@ -1801,6 +1854,10 @@ class OrderEngine:
         audited correction settled it (it takes precedence: it is what made the order
         paid), else ``{"kind": "delayed_confirmation", ...}`` for the latest docs/42
         chain-time reconciliation, else ``{"kind": "standard"}``. Display only.
+
+        M12 (docs/88 §2.1): ``exceptions`` adds the requested/applied/extra amounts, the late and
+        after-paid totals and the order's payments (see :meth:`_order_exceptions`). Read-only apart from
+        the existing ``_expire_due`` of this one order.
         """
         sid = self._seller_id(seller_id)
         if not isinstance(code, str) or not CODE_RE.match(code):
@@ -1823,7 +1880,45 @@ class OrderEngine:
                                   "processed_at": delayed["processed_at"]}
             else:
                 reconciliation = {"kind": "standard"}
-            return {"order": order, "reconciliation": reconciliation}
+            return {"order": order, "reconciliation": reconciliation,
+                    "exceptions": self._order_exceptions(conn, row)}
+
+    #: docs/88 §2.1: at most this many payments are listed; ``truncated`` says more exist.
+    EXCEPTION_PAYMENTS_MAX = 20
+    EXCEPTION_KINDS = ("allocated", "late", "after_paid")
+
+    def _order_exceptions(self, conn: Any, order: Any) -> dict[str, Any]:
+        """docs/88 §2.1 ``exceptions`` of one order (read-only; the caller already scoped the merchant).
+
+        Only ledger rows of the order's own merchant whose ``referenced_code`` is this order and whose
+        classification is ``allocated``, ``late`` or ``after_paid`` are considered. ``applied_nano`` equals
+        the order's ``received_nano`` (allocated rows, plus a docs/43 audited correction if one settled it).
+        Sums are exact Python integers; the list is oldest first by ``(chain_time, tx_lt)``.
+        """
+        code = order["code"]
+        rows = conn.execute(
+            "SELECT tx_hash, tx_lt, chain_time, observed_at, amount_nano, classification FROM payments "
+            "WHERE referenced_code = ? AND seller_id = ? AND classification IN ('allocated', 'late', 'after_paid')",
+            (code, order["seller_id"])).fetchall()
+        rows = sorted(rows, key=lambda r: (r["chain_time"], int(r["tx_lt"])))
+        totals = {kind: [0, 0] for kind in self.EXCEPTION_KINDS}
+        for r in rows:
+            totals[r["classification"]][0] += r["amount_nano"]
+            totals[r["classification"]][1] += 1
+        received = self._received(conn, code)
+        return {
+            "requested_nano": str(order["amount_nano"]),
+            "applied_nano": str(received),
+            "extra_nano": str(max(received - order["amount_nano"], 0)),
+            "late_nano": str(totals["late"][0]),
+            "late_count": totals["late"][1],
+            "after_paid_nano": str(totals["after_paid"][0]),
+            "after_paid_count": totals["after_paid"][1],
+            "payments": [{"kind": r["classification"], "amount_nano": str(r["amount_nano"]),
+                          "chain_time": r["chain_time"], "observed_at": r["observed_at"],
+                          "tx_ref": r["tx_hash"][-8:]} for r in rows[:self.EXCEPTION_PAYMENTS_MAX]],
+            "truncated": len(rows) > self.EXCEPTION_PAYMENTS_MAX,
+        }
 
     @_locked
     def ack_notification(self, code: str, chat_id: int, message_id: int, status: str,

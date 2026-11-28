@@ -183,7 +183,7 @@ def test_wrong_invalid_missing_or_tampered_backups_are_refused(base, tmp_path, c
     future = tmp_path / "future.db"
     shutil.copyfile(backup, future)
     conn = sqlite3.connect(future)
-    conn.execute("PRAGMA user_version = 7")
+    conn.execute("PRAGMA user_version = 8")
     conn.close()
     cases = {foreign: "different database", junk: "not a readable", empty: "unsupported schema",
              tampered: "does not verify", future: "unsupported schema", tmp_path / "missing.db": "not found"}
@@ -209,7 +209,7 @@ def test_historical_backups_are_verified_with_their_own_schema(tmp_path):
     with OrderEngine(live, migrate_legacy=True):
         pass
     result = provision.compare_backup(live, v4)
-    assert result["backup_schema_version"] == 4 and result["database_schema_version"] == 6
+    assert result["backup_schema_version"] == 4 and result["database_schema_version"] == 7
     assert result["backup_verified"] is True and result["same_schema"] is False
     assert result["safe_to_restore_without_loss"] is False and "merchant_profiles" in result["differences"]
     conn = sqlite3.connect(v4)
