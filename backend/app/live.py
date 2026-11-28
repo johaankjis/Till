@@ -188,7 +188,9 @@ def _local_merchant_command(args, config):
         sid = args.merchant
         if args.command != 'merchants':
             engine.merchant(sid)
-            if sid != 1 and engine.live_receiver_problem(sid) is not None:
+            # Review F-1: one rule for every merchant, seller 1 included. Credentials are never issued
+            # for an unverified receiver; revoke, suspend and activate stay available as safety actions.
+            if args.command in ('pair', 'merchant-key') and engine.receiver_audit_state(sid) == engine.UNVERIFIED:
                 raise ValueError('That merchant has no audited testnet boundary')
         if args.command == 'merchants':
             for m in engine.merchants():
@@ -337,6 +339,8 @@ def main(argv=None):
             with OrderEngine(config.database_path) as engine:
                 check_database_alignment(config, engine)
                 if args.command == 'pair':
+                    if engine.receiver_audit_state(1) == engine.UNVERIFIED:  # review F-1
+                        raise ValueError('That merchant has no audited testnet boundary')
                     print('TESTNET DEMO — one-use pairing code (5 minutes):', Auth(engine).issue_pairing_code())
                 else:
                     Auth(engine).revoke_all()
