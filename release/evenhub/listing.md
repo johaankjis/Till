@@ -65,7 +65,8 @@ The privacy policy contact (see `privacy.md`) must resolve to the same operator.
 
 ## What works (validated without physical glasses)
 
-- Pairing the glasses with a 6-digit console key, session sign-out, and re-pairing with a
+- Pairing the glasses with a 6-digit pairing code (issued to the merchant alongside the
+  merchant console key), session sign-out, and re-pairing with a
   fresh code (verified against the real backend service code over HTTP; see the M13 report).
 - The full lens charge flow by touchpad: Prepare → confirmation card with **Discard
   focused** → Down → Tap Send. A double-tap anywhere exits through the system dialog and

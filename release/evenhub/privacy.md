@@ -42,8 +42,10 @@ On the merchant's own paired devices (the phone's app storage, scoped per backen
   glasses or the phone, and its code keeps the voice gate closed; it records no audio at
   all.
 - **No camera, album or location data.**
-- **No advertising identifiers and no third-party analytics.** The app talks to exactly one
-  backend origin (the operator's demo service) named in its manifest.
+- **No advertising identifiers and no third-party analytics.** The app itself talks to
+  exactly one backend origin (the operator's demo service) named in its manifest — that is
+  not the same as "no third parties at all": the operator's backend uses two services, which
+  are disclosed in "Third parties involved" below.
 
 ### Where data is stored
 
@@ -51,18 +53,45 @@ All account, customer, order and payment data above is stored on the operator's 
 server that hosts this demonstration. Pairing tokens and interface preferences are stored
 only on the merchant's own device. Till stores nothing on the glasses themselves.
 
-### Retention and deletion
+### Third parties involved
 
-Data lives for as long as the operator keeps the demo running. Merchants and customers can
-request deletion of a merchant account, its customers and its order/payment history by
-contacting the operator at `<OPERATOR>`; the operator can delete a merchant's data from the
-demo backend. Public testnet transactions themselves remain visible on the TON testnet
-blockchain — they contain no Till account data beyond what a testnet transfer inherently
-shows.
+The app talks to one origin — the operator's demo backend. The backend itself uses two
+services to run the demo:
+
+- **Telegram (the Telegram Bot API).** Payment requests and receipts are delivered to the
+  customer's Telegram chat by the merchant's demo bot. Telegram therefore receives the
+  message text, which includes the merchant's display name, the amount, the order code and
+  the customer's Telegram username.
+- **Toncenter (a public TON testnet API).** The backend reads public TON testnet transaction
+  history for the merchant's public receiving address to detect payments. It sends that
+  address (with paging parameters) and nothing else about the merchant.
+
+There is no advertising, tracking or analytics service in the app or the backend.
+
+### Retention
+
+The demo backend is an append-only, tamper-evident ledger: sellers, customers,
+merchant-customer memberships, orders, payments, watcher checkpoints and the provisioning
+audit can be added but never edited or deleted while the demo runs — the verifiable financial
+history is the point of the demonstration. Records are therefore kept for as long as the
+demo runs.
+
+What the operator can do on request (contact `<OPERATOR>`):
+
+- **suspend** a merchant — the merchant is refused everywhere and no new charges can be
+  created;
+- **revoke** that merchant's paired device sessions;
+- stop the demo service entirely;
+- delete the **whole** demo database when the demonstration ends.
+
+The operator cannot erase an individual merchant's, customer's or order's rows without
+destroying the audit trail: per-record deletion is **not supported** by this demo. Public
+testnet transfers also remain visible on the TON testnet blockchain by nature of the chain;
+they contain no Till account data beyond what a testnet transfer inherently shows.
 
 ### Contact
 
-Questions about this policy or data deletion requests: `<OPERATOR>`.
+Questions about this policy, and suspension or session-revocation requests: `<OPERATOR>`.
 
 ---
 
@@ -74,5 +103,10 @@ Questions about this policy or data deletion requests: `<OPERATOR>`.
 - If the app is later given the microphone permission (voice charges), this policy MUST be
   updated first to say what audio is captured, where it is processed and how long it is
   kept — and the voice feature must stay disabled until then.
-- The retention/deletion path above requires the operator to actually be able to delete a
-  merchant's rows from the demo backend database; confirm the tooling before submission.
+- The retention text above reflects the backend as built: append-only and tamper-evident
+  (BEFORE DELETE/UPDATE triggers on sellers, customers, seller_customers, orders, payments,
+  watcher_checkpoints and provisioning_audit; no deletion tooling exists). Suspend, revoke,
+  service stop and whole-database deletion are the only operator actions. If an organizer's
+  rules or applicable law require per-record deletion, this backend cannot promise it —
+  confirm the requirement with counsel/organizers first and do not submit this text
+  unchanged if they require erasure.

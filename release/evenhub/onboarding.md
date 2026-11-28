@@ -26,7 +26,9 @@ phrase), and hands the merchant:
 - a **merchant key** (shown once; it unlocks the console and can issue pairing codes), and
 - a **6-digit pairing code** (valid five minutes, one use, shown only to that merchant).
 
-## 3. The merchant pairs with the console key
+## 3. The merchant pairs with the pairing code
+
+(The operator issues the 6-digit pairing code together with the merchant's console key.)
 
 On the phone companion (or the pair form):
 
