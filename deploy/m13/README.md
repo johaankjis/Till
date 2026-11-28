@@ -91,6 +91,46 @@ till_merchants
 
 The running backend adds the new merchant's watcher on its next poll cycle. No restart is needed. Check `bash deploy.sh status`: it warns above **five merchants**. Hand over the key file and the `https://t.me/<bot>?start=m_<slug>` link privately (docs/86 §3, step 5).
 
+## Recovery: stage 3 stopped after the migration (`resume-3`)
+
+Package 11d7ef4's stage 3 mounted the backup-check copy READ-ONLY. The backup is a WAL-mode SQLite file, and even a read-only open must create a `-shm` beside it. So `backup-check` refused (`BLOCKED (backup_refused)`, exit 2, empty stdout) and the gate stopped with a `JSONDecodeError`. This happened **after** a verified migration and **before** the source swap. The database is the migrated v7 file, the M7D container is stopped, and the service is down.
+
+Fixed packages mount the dedicated copy in `backups/m13-<short>/check/` read-write. The copy is owned by the runtime user, and `backups/m13-<short>/backup/` is never mounted. The copy is compared byte for byte with the verified backup before and after the check. Only SQLite's `-shm`/`-wal` side files may appear beside it. The gate reads the exit code and stderr first.
+
+`bash deploy.sh resume-3` continues exactly that state and **never migrates again**. It refuses unless **all** of these hold:
+- stage 2 passed and stage 3 did not;
+- `backup.sha256` verifies;
+- `migrate.txt` starts with `Schema v7 ready` and reports both digests `(identical)`;
+- `migrated.txt` ends with `RESULT: PASS`;
+- `baseline.json` (and `baseline-v5.json`) are present;
+- the running source export is M7D;
+- `source.new-<short>` is the target, with this package's helper;
+- the RC images match their stage 2 ids, and the M7D images match theirs;
+- `till6c-backend` is the stopped M7D container (no handle, no WAL);
+- the live file is schema v7 and equals `baseline.json` row for row.
+
+It then:
+1. keeps the failed `backup-check-3.json*` files renamed `*.failed-<time>`;
+2. reruns readiness and audit read-only, then the fixed backup-check and its strict gate;
+3. swaps the source exports, starts the RC, and records stage 3.
+
+Stages 4–6 follow unchanged. `bash deploy.sh rollback` also works from this state: it restores the verified v5 backup and starts M7D.
+
+**A recovery package keeps the original target.** `TARGET_SHA`, the bundle and the change list stay those of the published RC, because the host's work folder, `source.new-<short>` and the images are keyed on it. Only the scripts come from the fix commit. The manager builds it with:
+
+```sh
+bash deploy/m13/mkpkg.sh --scripts-from <fix commit> <published RC commit> <new output dir>
+```
+
+The package carries `SCRIPTS_SHA` (covered by `SHA256SUMS`), and every stage prints it with the target. `deploy.sh` binds itself to the host state in five ways:
+- the work folder `backups/m13-<short>` is keyed on `TARGET_SHA`;
+- the stage marks must be present;
+- the image ids recorded in stage 2 must match, along with their revision label;
+- `source.new-<short>/RUNTIME_BASE_SHA` must equal `TARGET_SHA`;
+- the bundle file name must match `TARGET_SHA`.
+
+The bundle is byte-identical to the published package's. Compare its `SHA256SUMS` line.
+
 ## Rollback
 
 After a migration, rollback **restores the verified v5 backup**. Same-database rollback is impossible: M7D refuses schema v7.
@@ -135,7 +175,7 @@ All of them were used by earlier live runs on this host. ZimaOS has no `xargs`, 
 
 | File | Purpose |
 |---|---|
-| `deploy.sh` | the stages, `key`, `rollback`, `rollback-web` and `status` |
+| `deploy.sh` | the stages, `resume-3`, `key`, `rollback`, `rollback-web` and `status` |
 | `till_m13_check.py` | read-only ledger gates: `facts`, `preflight`, `compare`, `migrated`, `merchants` (standard library only) |
 | `till_m13_probe.py` | authenticated read-only probe (runs inside the backend image it probes) |
 | `operator-functions.sh` | `till_python` (image follows `source/RUNTIME_BASE_SHA`), `till_merchants`, `till_audit`, `till_readiness` |
