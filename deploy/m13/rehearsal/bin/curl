@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Rehearsal: URLs on the stand-in public Quick Tunnel origin go to the local gateway stand-in; headers untouched.
+args=(); for x in "$@"; do
+  case "$x" in Origin:*) args+=("$x") ;; *) args+=("${x//https:\/\/rehearsal-m13.trycloudflare.com/http://127.0.0.1:18680}") ;; esac
+done
+exec /usr/bin/curl "${args[@]}"
