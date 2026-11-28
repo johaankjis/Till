@@ -6,14 +6,14 @@
 |---|---|
 | Base | `9c263bf` (M11 kit, application `7726711`) |
 | Contract | `79c0954` (docs/87, docs/88, `FILE_OWNERSHIP.md`) |
-| Reviewed application | **`561aae3`** (Argon APPROVED; §6) |
+| Reviewed application | **`8086f57`** (Argon APPROVED; §6). The earlier `561aae3` was also approved, before the §4.4 fix. |
 
 ## 1. Workers (provider and model verified at launch; no substitution; no Fable)
 
 | Role | Provider / model | Thread | Worktree | Branch | Commits |
 |---|---|---|---|---|---|
 | Backend | claudeAgent / `claude-opus-5-5` | <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3Aef4cde3a-6d50-4d50-8482-5aeea66fb21a%3Adelegate-task%3A64a01639-3042-4466-b658-c05c14904df9> | `/home/node/.t3/worktrees/Till/t3-88c2e994` | `m12/backend` | `e685ce3` implementation; `92f8fa0` mock-chain lock and the manager-approved M11 test change |
-| Frontend | opencode / `openrouter/z-ai/glm-5.3` | <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3Aef4cde3a-6d50-4d50-8482-5aeea66fb21a%3Adelegate-task%3A8c23fba3-894f-41ac-93f0-c3f96e6f4775> | `/home/node/.t3/worktrees/Till/t3-d8bd2ff4` | `m12/frontend` | `4696157` implementation; `8f124d1` 640–1023 px app-bar overflow fix (found by the manager) |
+| Frontend | opencode / `openrouter/z-ai/glm-5.3` | <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3Aef4cde3a-6d50-4d50-8482-5aeea66fb21a%3Adelegate-task%3A8c23fba3-894f-41ac-93f0-c3f96e6f4775> | `/home/node/.t3/worktrees/Till/t3-d8bd2ff4` | `m12/frontend` | `4696157` implementation; `8f124d1` 640–1023 px app-bar overflow fix; `7818bb1` Ask Till line wrap (§4.4). The manager found both defects. |
 | Reviewer | antigravity / `gemini-4-argon` | <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3Aef4cde3a-6d50-4d50-8482-5aeea66fb21a%3Adelegate-task%3A9d62516b-c5e2-4613-b516-cdbb2139e334> | clean worktree | read-only | none |
 
 ## 2. Integration (backend before frontend; all merges clean)
@@ -22,7 +22,8 @@
 |---|---|
 | `8a4ce19` | Merge `m12/backend` (`e685ce3` + `92f8fa0`) |
 | `c2e26ae` | Merge `m12/frontend` (`4696157`) |
-| `561aae3` | Merge `m12/frontend` fix `8f124d1`. **Reviewed.** |
+| `561aae3` | Merge `m12/frontend` fix `8f124d1`. Reviewed: APPROVED. |
+| `8086f57` | Merge `m12/frontend` fix `7818bb1` (§4.4). **Re-reviewed: APPROVED. Final application.** |
 
 ## 3. File-ownership compliance
 
@@ -32,6 +33,7 @@
 | `92f8fa0` | `backend/app/mock_state.py`; new `test_m12_mock_concurrency.py`; `test_m11_migration.py` | yes | **Manager decision:** `test_m11_migration.py:211-217` asserted that the old v6 binary opens a migrated file. docs/88 §3.A requires old binaries to **refuse** v7, so it now asserts that `24e3462` refuses it with "unsupported schema version 7" and leaves it untouched. This is a stronger assertion of the new contract, not a weakening. |
 | `4696157` | `g2-app/index.html`, `g2-app/src/{main,merchant-lens,merchant-model,merchant-nav,types,ws-client}.ts`, `src/ui/dashboard-model.ts`; new `src/expiry-notice.ts`, `tests/m12-{ask-till-pages,exceptions,expiry-notice,parity-gates}.test.ts` | yes | none |
 | `8f124d1` | `g2-app/index.html`; new `tests/m12-app-bar-layout.test.ts` | yes | none |
+| `7818bb1` | `g2-app/src/{merchant-model,merchant-lens}.ts`; new `tests/m12-answer-line-wrap.test.ts`; `tests/m8c-ask-till-dump.test.ts` | yes | **Manager decision:** the M8C dump test pinned the defect itself (a 44-character wire-legal line rendered as `(see companion)` with a budget violation). It now asserts the exact wrapped text, zero violations, the second page and still no financial command. That is a strengthening; Argon assessed it the same way. |
 
 The manager audited every changed line in pre-existing tests (`git diff 79c0954 e685ce3`). They are only:
 - schema version numbers (6 → 7, "future" 7 → 8);
@@ -48,7 +50,7 @@ The manager edited only `docs/`, `FILE_OWNERSHIP.md` and the external kit. Tempo
 | Check | Result |
 |---|---|
 | Backend `pytest` (offline) | **1981 passed**, 87 subtests |
-| Frontend `vitest` with the real local backend suites | **686 passed** |
+| Frontend `vitest` with the real local backend suites | **705 passed** at `8086f57` (686 at `561aae3`) |
 | Typecheck and production build | pass |
 | Watcher benchmark (§4.1) | Reproduced the worker's results |
 | Migration rehearsal (§4.2) | pass |
@@ -76,6 +78,30 @@ The minimum spacing between provider requests was ≥ 1.5 s in every multi-merch
 | M11 binary (`73bf29f` / `7726711` backend) on the v7 file | `SchemaError unsupported schema version 7` |
 | Restore the verified v6 backup, open with the M11 binary | Opens; v6; same digest |
 | Backend suites | v6 → v7 with exact, excess, partial, late and after-paid data written by the real M11 binary; v5 → v6 → v7 and v5 → v7 with identical digests; interrupted and killed migration leaves v6; `backup-check` across v1–v7; hash-chain tampering stops startup |
+
+### 4.4 Observation 4 (Ask Till pages): a defect found in the kit rehearsal and fixed
+
+After `561aae3` was approved, the manager's kit rehearsal against the **real** backend found the problem. "How much did I make today?" had a page 2 showing only `(see companion)`.
+
+**Cause:**
+- The backend's third line is `Business day 2026-11-28 (Dubai)`, 31 characters. That is legal on the wire, where the shared contract allows 44 (`MAX_LINE_CHARS`), but over the 28-character lens line.
+- The lens replaced it with the placeholder and recorded a budget violation.
+- The frontend fixtures had not included that line.
+
+**Fix (`7818bb1`):** lines wrap at word boundaries onto at most two lens lines, and a single over-long word is split. No character of a wire-legal line is lost, and the placeholder can no longer appear for answer lines.
+
+**Re-verified in the browser** against the real backend, for every answer type:
+
+| Answer | Pages |
+|---|---|
+| Today | `Business day 2026-11-28` / `(Dubai)` |
+| Pending | One page |
+| Customer status | One page |
+| Customers | 3 pages |
+| System status | 3 pages |
+| Recent payments | 3 pages |
+
+No placeholder, blank page or console error anywhere. **Cosmetic:** a name the backend has already shortened (`merchant_vip_customer_dubai_..`) is split mid-word across pages.
 
 ### 4.3 Observation 3 (three late records)
 
@@ -106,6 +132,8 @@ Repeated deliveries of one transfer always give **one** row:
 ## 6. Independent review (Argon)
 
 **`561aae3`: APPROVED. 0 findings at any severity.**
+
+**`8086f57` re-review (after §4.4): APPROVED. 0 findings.** It verified the wrap arithmetic (no character loss for lines of 44 characters or fewer; the placeholder is unreachable), the unchanged page row IDs, focus, footer grammar, item and clarify pages, and mirror parity. It assessed the `m8c-ask-till-dump` edit as a **strengthening**. Ownership is compliant; the backend is unchanged since `561aae3`. Its run: frontend 701 passed / 4 skipped; typecheck and build pass. Thread: <t3-thread://v2/214ef463-8ab8-4ced-aae2-db0dbf63011f/thread:delegated-task:command%3Amcp%3Aef4cde3a-6d50-4d50-8482-5aeea66fb21a%3Adelegate-task%3A868b8849-c7a6-415f-a51e-d838058a7662>
 
 The reviewer verified all six priority areas with quotes:
 - accounting and exceptions;
