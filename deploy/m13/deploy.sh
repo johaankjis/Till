@@ -407,8 +407,9 @@ for l in pre:
         cid, name = l.split()[:2]
         now = [x for x in after if x.split()[0] == cid]
         fail.append(f"non-Till container {name} ({cid}) " + (f"changed: {l} -> {now[0]}" if now else "is gone"))
+pre_ids = {l.split()[0] for l in pre}
 for l in after:
-    if l not in pre:
+    if l.split()[0] not in pre_ids:
         cid, name = l.split()[:2]
         notes.append(f"NOTE: new non-Till container {name} ({cid}) not started or touched by this package")
 proven.append(f"all {len(pre)} stage-1 non-Till containers unchanged (ID, name, state)")

@@ -11,4 +11,17 @@ for c in json.load(open(sys.argv[1]))["containers"].values():
             try: os.kill(c["pid"], signal.SIGTERM)
             except OSError: pass
 PY
+# Any other process of THIS rehearsal (working directory inside the rehearsal folder), by PID: never by name.
+python3 - "$RH" <<'PY'
+import os, signal, sys
+root = os.path.realpath(sys.argv[1]) + os.sep
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd").replace(" (deleted)", "")
+    except OSError:
+        continue
+    if (cwd + os.sep).startswith(root) and int(pid) != os.getpid():
+        try: os.kill(int(pid), signal.SIGTERM)
+        except OSError: pass
+PY
 sleep 1; echo teardown done
