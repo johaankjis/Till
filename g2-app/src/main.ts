@@ -35,11 +35,53 @@ import {
   backendCapabilities,
   endpointSilenceMs,
   fullCustomerRoster,
+  HISTORY_PAGE_LIMIT,
   silenceLine,
   voiceGate,
 } from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
+import {
+  acceptDashboardOrderDetail,
+  acceptDashboardOrdersPage,
+  buildOverview,
+  canLoadEarlierHistory,
+  canSimulateCustomerPayment,
+  connectionHealth,
+  DASHBOARD_FILTERS,
+  displayConnectionText,
+  emptyDashboardCache,
+  envPill,
+  filterCustomers,
+  formatTimeInZone,
+  isAwaitingStatus,
+  mergeOrders,
+  mockPaymentGateReason,
+  openDashboardDetail,
+  paidTodayGramByCustomer,
+  reconciliationLabel,
+  recentActivity,
+  rebindDashboardCache,
+  requestDashboardHistory,
+  statusPill,
+  transactionRows,
+  transactionsEmptyText,
+  voiceReadiness,
+  withCustomerQuery,
+  withDashboardDetail,
+  withDashboardFilter,
+  withDashboardHistory,
+  type DashboardCache,
+} from './ui/dashboard-model'
+import {
+  initialOnboarding,
+  onboardingReduce,
+  supportedTimeZones,
+  timeZoneChoices,
+  type OnboardingScreen,
+  type OnboardingState,
+} from './ui/onboarding'
+import { renderIcon, type IconName } from './ui/icons'
 import {
   createTillG2Controller,
   DEFAULT_COUNTDOWN_MIN_INTERVAL_MS,
@@ -55,7 +97,7 @@ import {
   saveAnimationsPreference,
   saveSession,
 } from './storage'
-import type { DemoMessageEntry, StoredSession } from './types'
+import type { DemoMessageEntry, OrderSnapshot, ResolvedProblem, StoredSession } from './types'
 import { createSimulatedPcmFrame, SIMULATED_PCM_LABEL } from './voice-audio'
 import { TillWsClient } from './ws-client'
 
@@ -205,6 +247,146 @@ async function bootstrap(): Promise<void> {
   const btnDemoMessages = byId<HTMLButtonElement>('btn-demo-messages')
   const demoMessagesList = byId<HTMLDivElement>('demo-messages-list')
 
+  // -------------------------------------------------------------------------
+  // M10 companion UI element refs (docs/77 §4). The app bar, navigation, the
+  // onboarding view, the dashboard panels, the developer view container, the
+  // simulated-glasses dock and the transaction detail panel. Every legacy
+  // diagnostic section above stays bound by id exactly as before.
+  // -------------------------------------------------------------------------
+  const htmlRoot = document.documentElement
+  const appBarMerchant = byId<HTMLElement>('app-bar-merchant')
+  const envPillEl = byId<HTMLElement>('env-pill')
+  const connDot = byId<HTMLElement>('conn-dot')
+  const devPill = byId<HTMLElement>('dev-pill')
+  const mainNav = byId<HTMLElement>('main-nav')
+  const navTabs = byId<HTMLElement>('nav-tabs')
+  const navButtons = {
+    overview: byId<HTMLButtonElement>('nav-overview'),
+    transactions: byId<HTMLButtonElement>('nav-transactions'),
+    customers: byId<HTMLButtonElement>('nav-customers'),
+    glasses: byId<HTMLButtonElement>('nav-glasses'),
+    settings: byId<HTMLButtonElement>('nav-settings'),
+    developer: byId<HTMLButtonElement>('nav-developer'),
+  } as const
+  type DashboardTab = keyof typeof navButtons
+  const viewOnboarding = byId<HTMLElement>('view-onboarding')
+  const viewDashboard = byId<HTMLElement>('view-dashboard')
+  const viewDeveloper = byId<HTMLElement>('view-developer')
+  const developerDock = byId<HTMLElement>('developer-dock')
+  const dockBody = byId<HTMLElement>('dock-body')
+  const dockSlotNarrow = byId<HTMLElement>('dock-slot-narrow')
+  const dockToggle = byId<HTMLButtonElement>('dock-toggle')
+
+  const obNotice = byId<HTMLElement>('ob-notice')
+  const obWelcome = byId<HTMLElement>('ob-welcome')
+  const obSteps = byId<HTMLOListElement>('ob-steps')
+  const btnObCreate = byId<HTMLButtonElement>('btn-ob-create')
+  const btnObKey = byId<HTMLButtonElement>('btn-ob-key')
+  const btnObPair = byId<HTMLButtonElement>('btn-ob-pair')
+  const obCreateLabel = byId<HTMLElement>('ob-create-label')
+  const obEnvNote = byId<HTMLElement>('ob-env-note')
+  const obBusiness = byId<HTMLElement>('ob-business')
+  const obBusinessForm = byId<HTMLFormElement>('ob-business-form')
+  const obName = byId<HTMLInputElement>('ob-name')
+  const obBusinessError = byId<HTMLElement>('ob-business-error')
+  const obWallet = byId<HTMLElement>('ob-wallet')
+  const obWalletForm = byId<HTMLFormElement>('ob-wallet-form')
+  const obWalletInput = byId<HTMLInputElement>('ob-wallet-input')
+  const obTzInput = byId<HTMLInputElement>('ob-tz-input')
+  const obTzList = byId<HTMLDataListElement>('ob-tz-list')
+  const obWalletError = byId<HTMLElement>('ob-wallet-error')
+  const obKey = byId<HTMLElement>('ob-key')
+  const obKeyText = byId<HTMLElement>('ob-key-text')
+  const btnObCopyKey = byId<HTMLButtonElement>('btn-ob-copy-key')
+  const obKeyStored = byId<HTMLInputElement>('ob-key-stored')
+  const btnObKeyContinue = byId<HTMLButtonElement>('btn-ob-key-continue')
+  const obTelegram = byId<HTMLElement>('ob-telegram')
+  const obTelegramBody = byId<HTMLElement>('ob-telegram-body')
+  const btnObTgSkip = byId<HTMLButtonElement>('btn-ob-tg-skip')
+  const btnObTgContinue = byId<HTMLButtonElement>('btn-ob-tg-continue')
+  const obPair = byId<HTMLElement>('ob-pair')
+  const obPairStatus = byId<HTMLElement>('ob-pair-status')
+  const obPairError = byId<HTMLElement>('ob-pair-error')
+  const btnObIssueCode = byId<HTMLButtonElement>('btn-ob-issue-code')
+  const btnObPairHere = byId<HTMLButtonElement>('btn-ob-pair-here')
+  const obDone = byId<HTMLElement>('ob-done')
+  const btnObFinish = byId<HTMLButtonElement>('btn-ob-finish')
+  const obReturnKey = byId<HTMLElement>('ob-return-key')
+  const obReturnForm = byId<HTMLFormElement>('ob-return-form')
+  const obReturnKeyInput = byId<HTMLInputElement>('ob-return-key-input')
+  const obReturnError = byId<HTMLElement>('ob-return-error')
+  const obReturnReady = byId<HTMLElement>('ob-return-ready')
+  const obReturnProfile = byId<HTMLElement>('ob-return-profile')
+  const btnObReturnPair = byId<HTMLButtonElement>('btn-ob-return-pair')
+  const btnObReturnDashboard = byId<HTMLButtonElement>('btn-ob-return-dashboard')
+  const obReturnReadyError = byId<HTMLElement>('ob-return-ready-error')
+  const obPairCode = byId<HTMLElement>('ob-pair-code')
+  const obPairCodeForm = byId<HTMLFormElement>('ob-pair-code-form')
+  const obPairCodeInput = byId<HTMLInputElement>('ob-pair-code-input')
+  const obPairCodeError = byId<HTMLElement>('ob-pair-code-error')
+
+  const panelOverview = byId<HTMLElement>('panel-overview')
+  const panelTransactions = byId<HTMLElement>('panel-transactions')
+  const panelCustomers = byId<HTMLElement>('panel-customers')
+  const panelGlasses = byId<HTMLElement>('panel-glasses')
+  const panelSettings = byId<HTMLElement>('panel-settings')
+  const panels = {
+    overview: panelOverview,
+    transactions: panelTransactions,
+    customers: panelCustomers,
+    glasses: panelGlasses,
+    settings: panelSettings,
+  } as const
+  const overviewIdentity = byId<HTMLElement>('overview-identity')
+  const overviewToday = byId<HTMLElement>('overview-today')
+  const overviewTodayCaption = byId<HTMLElement>('overview-today-caption')
+  const overviewPaidCount = byId<HTMLElement>('overview-paid-count')
+  const overviewAwaiting = byId<HTMLElement>('overview-awaiting')
+  const overviewAwaitingCaption = byId<HTMLElement>('overview-awaiting-caption')
+  const statPaid = byId<HTMLButtonElement>('stat-paid')
+  const statAwaiting = byId<HTMLButtonElement>('stat-awaiting')
+  const statAttention = byId<HTMLButtonElement>('stat-attention')
+  const overviewAttention = byId<HTMLElement>('overview-attention')
+  const overviewRecent = byId<HTMLElement>('overview-recent')
+  const overviewEmpty = byId<HTMLElement>('overview-empty')
+  const overviewHealth = byId<HTMLElement>('overview-health')
+  const txFilters = byId<HTMLElement>('tx-filters')
+  const txList = byId<HTMLElement>('tx-list')
+  const txEmpty = byId<HTMLElement>('tx-empty')
+  const btnLoadEarlier = byId<HTMLButtonElement>('btn-load-earlier')
+  const txStatus = byId<HTMLElement>('tx-status')
+  const customerSearch = byId<HTMLInputElement>('customer-search')
+  const customersList = byId<HTMLElement>('customers-list')
+  const customersEmpty = byId<HTMLElement>('customers-empty')
+  const inviteBody = byId<HTMLElement>('invite-body')
+  const btnInviteCopy = byId<HTMLButtonElement>('btn-invite-copy')
+  const glassesPairing = byId<HTMLElement>('glasses-pairing')
+  const glassesConnection = byId<HTMLElement>('glasses-connection')
+  const glassesVoice = byId<HTMLElement>('glasses-voice')
+  const settingsLocked = byId<HTMLElement>('settings-locked')
+  const settingsKeyInput = byId<HTMLInputElement>('settings-key-input')
+  const btnSettingsUnlock = byId<HTMLButtonElement>('btn-settings-unlock')
+  const settingsUnlockError = byId<HTMLElement>('settings-unlock-error')
+  const settingsProfileForm = byId<HTMLFormElement>('settings-profile-form')
+  const settingsName = byId<HTMLInputElement>('settings-name')
+  const settingsTz = byId<HTMLInputElement>('settings-tz')
+  const settingsSaveStatus = byId<HTMLElement>('settings-save-status')
+  const settingsWallet = byId<HTMLElement>('settings-wallet')
+  const btnSettingsSwitch = byId<HTMLButtonElement>('btn-settings-switch')
+  const btnSettingsForget = byId<HTMLButtonElement>('btn-settings-forget')
+  const settingsVersion = byId<HTMLElement>('settings-version')
+
+  const detailOverlay = byId<HTMLElement>('detail-overlay')
+  const orderDetailPanel = byId<HTMLElement>('order-detail')
+  const btnDetailClose = byId<HTMLButtonElement>('btn-detail-close')
+  const detailTitle = byId<HTMLElement>('detail-title')
+  const detailPill = byId<HTMLElement>('detail-pill')
+  const detailGrid = byId<HTMLElement>('detail-grid')
+  const detailReconciliation = byId<HTMLElement>('detail-reconciliation')
+  const detailProblem = byId<HTMLElement>('detail-problem')
+  const btnDetailMockPay = byId<HTMLButtonElement>('btn-detail-mock-pay')
+  const detailMockStatus = byId<HTMLElement>('detail-mock-status')
+
   function setPairFeedback(tone: 'neutral' | 'ok' | 'warn' | 'err', message: string): void {
     pairFeedback.className = tone === 'neutral' ? 'feedback' : `feedback ${tone}`
     pairFeedback.textContent = message
@@ -273,8 +455,34 @@ async function bootstrap(): Promise<void> {
       onCaptureStats: msg => app.handleCaptureStats(msg),
       onConfirmDraft: draft => app.handleConfirmDraft(draft),
       onServerError: err => app.handleServerError(err),
-      onOrdersPage: page => app.handleOrdersPage(page),
-      onOrderDetail: detail => app.handleOrderDetail(detail),
+      onOrdersPage: page => {
+        app.handleOrdersPage(page)
+        // M10 dashboard: accept only a reply matching a request THIS dashboard made
+        // (echoed `before` cursor); a stale or cross-session page is ignored.
+        const applied = acceptDashboardOrdersPage(dashboardCache.history, page)
+        if (applied.accepted) {
+          dashboardCache = withDashboardHistory(dashboardCache, applied.history)
+          renderCompanion(app.getState())
+        }
+      },
+      onOrderDetail: detail => {
+        app.handleOrderDetail(detail)
+        // M10 dashboard detail panel: only the code this dashboard has open, while
+        // its own `get_order` request is outstanding.
+        const open = dashboardCache.detail
+        if (open !== null) {
+          const freshState = flow.getState()
+          const fresh =
+            freshState.openOrders.find(o => o.code === detail.order.code) ??
+            freshState.recentTerminalOrders.find(o => o.code === detail.order.code) ??
+            null
+          const applied = acceptDashboardOrderDetail(open, detail, fresh)
+          if (applied.accepted) {
+            dashboardCache = withDashboardDetail(dashboardCache, applied.detail)
+            renderDetailPanel(flow.getState())
+          }
+        }
+      },
       onDisconnected: (reason, meta) => app.handleDisconnected(reason, meta),
       onOriginRejected: reason => {
         app.handleOriginRejected(reason)
@@ -286,6 +494,7 @@ async function bootstrap(): Promise<void> {
         app.handleAuthRejected(reason)
         setPairFeedback('err', `${reason} Enter a fresh 6-digit pairing code to reconnect.`)
         renderSessionMeta(flow.getState())
+        exitToOnboarding('Session ended, pair again.')
       },
     },
   })
@@ -322,6 +531,27 @@ async function bootstrap(): Promise<void> {
   })
   // Read-only access to protocol/companion state; all lens gestures go through `app`.
   const flow = app.store
+
+  // -------------------------------------------------------------------------
+  // M10 companion state (docs/77 §4). Declared before any code path that can
+  // emit a store change: `renderCompanion` (hoisted below) reads these and the
+  // preview branch calls `flow.setSimulationText` early, which emits renderUi.
+  //
+  // Session isolation (§2.6): `dashboardCache` holds every new companion cache
+  // (loaded history pages, open detail, transactions filter, customer search);
+  // `enterDashboard`/`exitToOnboarding` drop it on every pair/reset, and
+  // `rebindDashboardCache` (inside renderCompanion) drops it whenever the
+  // session merchant id changes (switch merchant / logout / auth rejection /
+  // defensive merchant-id reset).
+  // -------------------------------------------------------------------------
+  let companionReady = false
+  let companionView: 'onboarding' | 'dashboard' = 'onboarding'
+  let activeTab: DashboardTab = 'overview'
+  let onboarding: OnboardingState = initialOnboarding()
+  let dashboardCache: DashboardCache = emptyDashboardCache(null)
+  let detailTrigger: HTMLElement | null = null
+  let obBusinessName = ''
+  let inviteCopyText: string | null = null
 
   function renderProvenance(state: TillFlowState): void {
     // 1. SDK / Display Transport (completely independent of backend payment & voice modes)
@@ -800,6 +1030,10 @@ async function bootstrap(): Promise<void> {
         )
       }
     }
+
+    // M10: the companion chrome (app bar, environment pill) and the active dashboard
+    // panel re-render on every authoritative state change.
+    renderCompanion(appState)
   }
 
   function showSimulatedExitBanner(exitMode: number): void {
@@ -970,6 +1204,8 @@ async function bootstrap(): Promise<void> {
     )
     renderSessionMeta(flow.getState())
     wsClient.connect(session)
+    // M10: a fresh paired session is a dashboard session with fresh caches (docs/77 §2.6).
+    enterDashboard()
   }
 
   pairForm.addEventListener('submit', async ev => {
@@ -1005,6 +1241,8 @@ async function bootstrap(): Promise<void> {
     app.resetSessionToUnpaired('Unpaired locally')
     setPairFeedback('neutral', 'Local session cleared for this API origin.')
     renderSessionMeta(flow.getState())
+    // M10: no stored session -> back to Welcome with a calm notice (docs/77 §4.1).
+    exitToOnboarding('Session ended, pair again.')
   })
 
   // -------------------------------------------------------------------------
@@ -1078,6 +1316,11 @@ async function bootstrap(): Promise<void> {
     } else {
       merchantCodeText.textContent = ''
       btnMerchantPairHere.disabled = true
+    }
+    // M10: console changes (key unlocked/forgotten, profile edits) refresh the
+    // companion views built on them (Settings, Customers invite, onboarding).
+    if (companionReady) {
+      renderCompanion(app.getState())
     }
   }
 
@@ -1213,30 +1456,36 @@ async function bootstrap(): Promise<void> {
     })()
   })
 
-  btnSwitchMerchant.addEventListener('click', () => {
-    void (async () => {
-      btnSwitchMerchant.disabled = true
-      const session = activeSession
-      try {
-        if (session !== null) {
-          await logoutSession(config.apiBaseUrl, session.token)
-        }
-      } catch {
-        // Fail-safe: the reset continues even if the logout call could not be delivered.
+  async function doSwitchMerchant(): Promise<void> {
+    const session = activeSession
+    btnSwitchMerchant.disabled = true
+    btnSettingsSwitch.disabled = true
+    try {
+      if (session !== null) {
+        await logoutSession(config.apiBaseUrl, session.token)
       }
-      wsClient.disconnect()
-      clearSession(config.apiBaseUrl)
-      activeSession = null
-      merchantConsole.clearKey()
-      app.resetSessionToUnpaired('Merchant switched; session state cleared')
-      btnSwitchMerchant.disabled = false
-      setPairFeedback(
-        'neutral',
-        'Merchant switched: session logged out, token deleted, socket closed, all state cleared.',
-      )
-      setConsoleFeedback('neutral', 'Merchant console locked (key cleared).')
-      renderSessionMeta(flow.getState())
-    })()
+    } catch {
+      // Fail-safe: the reset continues even if the logout call could not be delivered.
+    }
+    wsClient.disconnect()
+    clearSession(config.apiBaseUrl)
+    activeSession = null
+    merchantConsole.clearKey()
+    app.resetSessionToUnpaired('Merchant switched; session state cleared')
+    btnSwitchMerchant.disabled = false
+    btnSettingsSwitch.disabled = false
+    setPairFeedback(
+      'neutral',
+      'Merchant switched: session logged out, token deleted, socket closed, all state cleared.',
+    )
+    setConsoleFeedback('neutral', 'Merchant console locked (key cleared).')
+    renderSessionMeta(flow.getState())
+    // M10: full reset -> Welcome with a calm notice; every dashboard cache is dropped.
+    exitToOnboarding('Signed out. Pair again, use a merchant key, or create a merchant.')
+  }
+
+  btnSwitchMerchant.addEventListener('click', () => {
+    void doSwitchMerchant()
   })
 
   btnRefreshSnapshot.addEventListener('click', () => {
@@ -1309,6 +1558,7 @@ async function bootstrap(): Promise<void> {
           activeSession = null
           wsClient.disconnect()
           app.handleAuthRejected(err.message)
+          exitToOnboarding('Session ended, pair again.')
         }
         clearElement(demoMessagesList)
         demoMessagesList.appendChild(
@@ -1360,6 +1610,7 @@ async function bootstrap(): Promise<void> {
           activeSession = null
           wsClient.disconnect()
           app.handleAuthRejected(err.message)
+          exitToOnboarding('Session ended, pair again.')
         }
         demoTxResult.textContent =
           err instanceof Error ? err.message : 'Simulated transaction request failed'
@@ -1370,6 +1621,1143 @@ async function bootstrap(): Promise<void> {
 
     renderDemoMessages(latestDemoMessages)
   }
+
+  // -------------------------------------------------------------------------
+  // M10 companion UI wiring (docs/77 §4.1-§4.4). All rendering is event-driven
+  // from `renderCompanion` (app bar + the active panel); the onboarding state
+  // machine and the dashboard caches live in the pure modules under src/ui/.
+  // The companion NEVER sends prepare_charge, confirm or cancel; its only
+  // requests are the read-only `list_orders` / `get_order` and, in developer
+  // mode, the gated mock transfer through the existing submitDemoTransaction.
+  // -------------------------------------------------------------------------
+  htmlRoot.classList.add('companion-body')
+
+  for (const el of document.querySelectorAll<HTMLElement>('[data-icon]')) {
+    const name = el.dataset.icon as IconName
+    el.innerHTML = renderIcon(name)
+  }
+
+  function setPill(el: HTMLElement, view: { label: string; tone: string }): void {
+    el.textContent = view.label
+    el.className = `pill pill-${view.tone}`
+  }
+
+  function snapshotTz(state: TillFlowState): string {
+    return state.snapshot?.timezone ?? 'UTC'
+  }
+
+  function createOrderRow(order: OrderSnapshot, state: TillFlowState): HTMLButtonElement {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'list-row'
+    btn.setAttribute('aria-label', `Open detail for order ${order.code}`)
+    const avatar = document.createElement('span')
+    avatar.className = 'row-avatar'
+    avatar.textContent = order.customer.slice(0, 1) || '?'
+    const main = document.createElement('span')
+    main.className = 'row-main'
+    const primary = document.createElement('span')
+    primary.className = 'row-primary'
+    primary.textContent = `@${order.customer}`
+    const ref = state.displayRefs.get(order.code) ?? order.code
+    const secondary = document.createElement('span')
+    secondary.className = 'row-secondary'
+    secondary.textContent = `${ref} · ${formatTimeInZone(order.created_at, snapshotTz(state))}`
+    const pill = statusPill(order.status, order.remaining_nano)
+    const trailing = document.createElement('span')
+    trailing.className = 'row-trailing'
+    const amount = document.createElement('span')
+    amount.className = 'row-amount'
+    amount.textContent = formatGram(order.amount_nano, { includeAsset: true })
+    const pillEl = document.createElement('span')
+    pillEl.className = `pill pill-${pill.tone}`
+    pillEl.textContent = pill.label
+    trailing.append(amount, pillEl)
+    if (pill.remainingNano !== null) {
+      const remaining = document.createElement('span')
+      remaining.className = 'row-secondary'
+      remaining.textContent = `${formatGram(pill.remainingNano, { includeAsset: true })} remaining`
+      trailing.appendChild(remaining)
+    }
+    main.append(primary, secondary)
+    btn.append(avatar, main, trailing)
+    btn.addEventListener('click', () => openDetailByCode(order.code))
+    return btn
+  }
+
+  function createProblemRow(problem: ResolvedProblem, state: TillFlowState): HTMLElement {
+    const code = problem.fullCode
+    const knownOrder =
+      code !== null &&
+      (state.openOrders.some(o => o.code === code) || state.recentTerminalOrders.some(o => o.code === code))
+    const row = document.createElement(
+      code !== null && knownOrder ? 'button' : 'div',
+    ) as HTMLElement & { type?: string }
+    if (row instanceof HTMLButtonElement) row.type = 'button'
+    row.className = 'list-row'
+    const avatar = document.createElement('span')
+    avatar.className = 'row-avatar'
+    avatar.textContent = '!'
+    const main = document.createElement('span')
+    main.className = 'row-main'
+    const primary = document.createElement('span')
+    primary.className = 'row-primary'
+    primary.textContent = problem.message ?? problem.kind
+    const secondary = document.createElement('span')
+    secondary.className = 'row-secondary'
+    const bits: string[] = [problem.kind]
+    if (problem.customer) bits.push(`@${problem.customer}`)
+    if (problem.fullCode) bits.push(problem.fullCode)
+    if (problem.observedAt) bits.push(formatTimeInZone(problem.observedAt, snapshotTz(state)))
+    secondary.textContent = bits.join(' · ')
+    const trailing = document.createElement('span')
+    trailing.className = 'row-trailing'
+    const pillEl = document.createElement('span')
+    pillEl.className = 'pill pill-danger'
+    pillEl.textContent = 'Needs attention'
+    trailing.appendChild(pillEl)
+    if (problem.amountNano) {
+      const amount = document.createElement('span')
+      amount.className = 'row-amount'
+      amount.textContent = formatGram(problem.amountNano, { includeAsset: true })
+      trailing.appendChild(amount)
+    }
+    main.append(primary, secondary)
+    row.append(avatar, main, trailing)
+    if (row instanceof HTMLButtonElement && code !== null) {
+      row.setAttribute('aria-label', `Open detail for problem on order ${code}`)
+      row.addEventListener('click', () => openDetailByCode(code, problem))
+    }
+    return row
+  }
+
+  function createCustomerRow(
+    entry: { username: string },
+    paidToday: string | null,
+  ): HTMLElement {
+    const row = document.createElement('div')
+    row.className = 'list-row'
+    const avatar = document.createElement('span')
+    avatar.className = 'row-avatar'
+    avatar.textContent = entry.username.slice(0, 1) || '?'
+    const main = document.createElement('span')
+    main.className = 'row-main'
+    const primary = document.createElement('span')
+    primary.className = 'row-primary'
+    primary.textContent = `@${entry.username}`
+    main.append(primary)
+    const trailing = document.createElement('span')
+    trailing.className = 'row-trailing'
+    if (paidToday !== null) {
+      const amount = document.createElement('span')
+      amount.className = 'row-amount'
+      amount.textContent = paidToday
+      const caption = document.createElement('span')
+      caption.className = 'row-secondary'
+      caption.textContent = 'paid today'
+      trailing.append(amount, caption)
+    }
+    row.append(avatar, main, trailing)
+    return row
+  }
+
+  function detailLine(label: string, value: string, mono = false): HTMLElement {
+    const line = document.createElement('div')
+    line.className = 'detail-line'
+    const dt = document.createElement('dt')
+    dt.textContent = label
+    const dd = document.createElement('dd')
+    if (mono) dd.className = 'code-mono'
+    dd.textContent = value
+    line.append(dt, dd)
+    return line
+  }
+
+  // ---- View switching (§4.1) ------------------------------------------------
+
+  function showCompanionView(): void {
+    const onboardingVisible = companionView === 'onboarding'
+    setVisible(viewOnboarding, onboardingVisible)
+    setVisible(viewDashboard, !onboardingVisible && activeTab !== 'developer')
+    setVisible(viewDeveloper, !onboardingVisible && activeTab === 'developer')
+    setVisible(mainNav, !onboardingVisible)
+    htmlRoot.dataset.view = onboardingVisible ? 'onboarding' : activeTab
+    if (config.previewMode) {
+      // The dock sits beside the dashboard (and the developer view) at >=1280px.
+      setVisible(developerDock, !onboardingVisible)
+    }
+    for (const name of Object.keys(navButtons) as DashboardTab[]) {
+      const selected = !onboardingVisible && name === activeTab
+      navButtons[name].setAttribute('aria-selected', String(selected))
+      navButtons[name].tabIndex = selected ? 0 : -1
+    }
+    for (const name of Object.keys(panels) as Array<keyof typeof panels>) {
+      panels[name].hidden = onboardingVisible || activeTab !== name
+    }
+  }
+
+  function activateTab(tab: DashboardTab): void {
+    activeTab = tab
+    showCompanionView()
+    if (tab !== 'developer') {
+      renderActiveTab(flow.getState())
+    }
+  }
+
+  function enterDashboard(): void {
+    companionView = 'dashboard'
+    // A fresh paired session starts with fresh caches (docs/77 §2.6).
+    dashboardCache = emptyDashboardCache(flow.getState().merchant?.id ?? null)
+    onboarding = initialOnboarding()
+    obKeyText.textContent = ''
+    showCompanionView()
+    renderActiveTab(flow.getState())
+  }
+
+  function exitToOnboarding(notice: string | null): void {
+    companionView = 'onboarding'
+    dashboardCache = emptyDashboardCache(null)
+    onboarding = initialOnboarding(notice)
+    obKeyText.textContent = '' // the one-time reveal is never allowed to survive
+    closeDetailPanel()
+    showCompanionView()
+    renderOnboarding()
+  }
+
+  // ---- App bar + active panel rendering ------------------------------------
+
+  function renderCompanion(appState: MerchantAppState): void {
+    if (!companionReady) return
+    const state = appState.flow
+    const profile = merchantConsole.getState().profile
+    appBarMerchant.textContent =
+      state.merchant?.display_name ?? profile?.display_name ?? ''
+    const env = envPill({ snapshot: state.snapshot, connected: state.connection === 'authenticated' })
+    envPillEl.textContent = env.label
+    envPillEl.className = `pill pill-${env.tone}`
+    const conn = connectionHealth(state.connection)
+    connDot.className = `conn-dot conn-${conn.tone}`
+    connDot.setAttribute('aria-label', `Connection: ${conn.label}`)
+    // Session isolation: drop every dashboard cache the moment the session
+    // merchant id changes (switch merchant, logout, auth rejection, defensive
+    // reset, fresh pair).
+    dashboardCache = rebindDashboardCache(dashboardCache, state.merchant?.id ?? null)
+    if (companionView === 'dashboard') {
+      renderActiveTab(state)
+    } else {
+      renderOnboarding()
+    }
+  }
+
+  function renderActiveTab(state: TillFlowState): void {
+    const consoleState = merchantConsole.getState()
+    switch (activeTab) {
+      case 'overview':
+        renderOverviewPanel(state)
+        break
+      case 'transactions':
+        renderTransactionsPanel(state)
+        break
+      case 'customers':
+        renderCustomersPanel(state, consoleState.profile)
+        break
+      case 'glasses':
+        renderGlassesPanel(state)
+        break
+      case 'settings':
+        renderSettingsPanel(state, consoleState.profile, consoleState.hasKey)
+        break
+      case 'developer':
+        break // legacy diagnostics render themselves
+    }
+  }
+
+  function renderOverviewPanel(state: TillFlowState): void {
+    const ov = buildOverview({
+      snapshot: state.snapshot,
+      openOrders: state.openOrders,
+      activeProblems: state.activeProblems,
+    })
+    clearElement(overviewIdentity)
+    const merchant = state.merchant
+    if (merchant) {
+      for (const [index, text] of [
+        merchant.display_name,
+        merchant.wallet_short,
+        merchant.timezone,
+        ov.businessDate ?? 'business date unknown',
+      ].entries()) {
+        if (index > 0) {
+          const sep = document.createElement('span')
+          sep.className = 'sep'
+          sep.textContent = '·'
+          overviewIdentity.appendChild(sep)
+        }
+        const span = document.createElement('span')
+        span.textContent = text
+        overviewIdentity.appendChild(span)
+      }
+    } else {
+      const span = document.createElement('span')
+      span.textContent = 'Merchant: none reported by this backend (pre-M9 server or unpaired).'
+      overviewIdentity.appendChild(span)
+    }
+    overviewToday.textContent = ov.todayGram ?? 'Unknown'
+    overviewTodayCaption.textContent = ov.hasSnapshot
+      ? `Paid orders today · ${ov.businessDate} · ${ov.timezone}`
+      : "Today's revenue appears once a backend snapshot arrives."
+    overviewPaidCount.textContent = ov.paidCount !== null ? String(ov.paidCount) : '—'
+    overviewAwaiting.textContent = String(ov.awaitingCount)
+    overviewAwaitingCaption.textContent =
+      ov.awaitingCount > 0 ? `${ov.awaitingRemainingGram} remaining` : 'No payments awaiting.'
+    setVisible(statAttention, ov.attentionCount > 0)
+    overviewAttention.textContent = String(ov.attentionCount)
+    clearElement(overviewRecent)
+    const recent = recentActivity(state.openOrders, state.recentTerminalOrders, 6)
+    for (const order of recent) {
+      overviewRecent.appendChild(createOrderRow(order, state))
+    }
+    setVisible(overviewEmpty, recent.length === 0)
+    clearElement(overviewHealth)
+    const conn = connectionHealth(state.connection)
+    const watcher = state.snapshot?.watcher
+    const glassesConn = displayConnectionText(sdkTransportKind)
+    const voice = voiceReadiness({
+      previewMode: config.previewMode,
+      gate: voiceGate(state, flow.hasNativeAudioHooks()),
+    })
+    overviewHealth.append(
+      detailLine('Connection', conn.label),
+      detailLine('Payment watcher', watcher ? watcher.status : 'unknown'),
+      detailLine(
+        'Watcher last check',
+        watcher?.last_checked_at ? formatTimeInZone(watcher.last_checked_at, snapshotTz(state)) : 'never',
+      ),
+      detailLine('Glasses', glassesConn.label),
+      detailLine('Voice', voice.label),
+    )
+  }
+
+  let txFiltersBuilt = false
+
+  function ensureTxFilters(): void {
+    if (txFiltersBuilt) return
+    txFiltersBuilt = true
+    for (const filter of DASHBOARD_FILTERS) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.dataset.filter = filter.id
+      btn.textContent = filter.label
+      btn.setAttribute('aria-pressed', String(filter.id === dashboardCache.filter))
+      btn.addEventListener('click', () => {
+        dashboardCache = withDashboardFilter(dashboardCache, filter.id)
+        for (const other of txFilters.querySelectorAll<HTMLButtonElement>('button')) {
+          other.setAttribute('aria-pressed', String(other === btn))
+        }
+        renderTransactionsPanel(flow.getState())
+      })
+      txFilters.appendChild(btn)
+    }
+  }
+
+  function renderTransactionsPanel(state: TillFlowState): void {
+    ensureTxFilters()
+    const caps = backendCapabilities(state)
+    const merged = mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders)
+    const rows = transactionRows({
+      orders: merged,
+      problems: state.activeProblems,
+      filter: dashboardCache.filter,
+    })
+    clearElement(txList)
+    for (const row of rows) {
+      txList.appendChild(
+        row.kind === 'order' ? createOrderRow(row.order, state) : createProblemRow(row.problem, state),
+      )
+    }
+    setVisible(txEmpty, rows.length === 0)
+    if (rows.length === 0) txEmpty.textContent = transactionsEmptyText(dashboardCache.filter)
+    const pending = dashboardCache.history.pending !== null
+    setVisible(btnLoadEarlier, caps.listOrders && canLoadEarlierHistory(dashboardCache.history))
+    btnLoadEarlier.textContent = pending ? 'Loading…' : 'Load earlier'
+    btnLoadEarlier.disabled = pending
+    txStatus.textContent = caps.listOrders
+      ? `${rows.length} in view · times in ${snapshotTz(state)}`
+      : 'Older history is unavailable on this backend (no list_orders capability).'
+  }
+
+  function renderCustomersPanel(state: TillFlowState, profile: MerchantProfile | null): void {
+    const roster = fullCustomerRoster(state)
+    const list = filterCustomers(roster, dashboardCache.customerQuery)
+    clearElement(customersList)
+    if (list !== null) {
+      const paidToday = paidTodayGramByCustomer(state.recentTerminalOrders)
+      for (const entry of list) {
+        customersList.appendChild(createCustomerRow(entry, paidToday.get(entry.username) ?? null))
+      }
+    }
+    const rosterAbsent = list === null
+    const noMatch = list !== null && list.length === 0
+    setVisible(customersEmpty, rosterAbsent || noMatch)
+    if (rosterAbsent) {
+      customersEmpty.textContent = 'This backend does not provide a customer roster.'
+    } else if (noMatch) {
+      customersEmpty.textContent = 'No customers match this search.'
+    } else {
+      customersEmpty.textContent =
+        'No customers yet. Share your invite link; customers appear here after they open it in Telegram.'
+    }
+    clearElement(inviteBody)
+    if (profile) {
+      if (profile.onboarding_link !== null) {
+        const anchor = document.createElement('a')
+        anchor.href = profile.onboarding_link
+        anchor.target = '_blank'
+        anchor.rel = 'noopener noreferrer'
+        anchor.textContent = 'Open your Telegram invite link'
+        const payload = document.createElement('code')
+        payload.className = 'code-mono'
+        payload.textContent = profile.onboarding_payload
+        inviteBody.append(
+          anchor,
+          payload,
+          statusNote('Customers who open this link join your roster and appear under Customers.'),
+        )
+        inviteCopyText = profile.onboarding_link
+      } else {
+        const payload = document.createElement('code')
+        payload.className = 'code-mono'
+        payload.textContent = profile.onboarding_payload
+        inviteBody.append(
+          statusNote(
+            'A Telegram bot is not configured in this environment; this is the start payload customers would open.',
+          ),
+          payload,
+        )
+        inviteCopyText = profile.onboarding_payload
+      }
+      setVisible(btnInviteCopy, true)
+    } else {
+      inviteBody.appendChild(statusNote('Unlock with your merchant key to show your invite link.'))
+      inviteCopyText = null
+      setVisible(btnInviteCopy, false)
+    }
+  }
+
+  function renderGlassesPanel(state: TillFlowState): void {
+    const paired = activeSession !== null || state.merchant !== null
+    const glassesConn = displayConnectionText(sdkTransportKind)
+    const voice = voiceReadiness({
+      previewMode: config.previewMode,
+      gate: voiceGate(state, flow.hasNativeAudioHooks()),
+    })
+    clearElement(glassesPairing)
+    glassesPairing.append(
+      detailLine('Status', paired ? 'Paired' : 'Not paired'),
+      detailLine(
+        'Merchant on the glasses',
+        state.merchant ? state.merchant.display_name : 'None reported by this backend',
+      ),
+    )
+    clearElement(glassesConnection)
+    glassesConnection.append(
+      detailLine('Connection', glassesConn.label),
+      detailLine('Detail', glassesConn.explanation),
+    )
+    clearElement(glassesVoice)
+    glassesVoice.append(
+      detailLine('Readiness', voice.label),
+      detailLine(
+        'Reason',
+        voice.state === 'ready'
+          ? 'Every voice gate is open for this device.'
+          : voice.reason,
+      ),
+    )
+  }
+
+  function renderSettingsPanel(
+    state: TillFlowState,
+    profile: MerchantProfile | null,
+    hasKey: boolean,
+  ): void {
+    if (hasKey && profile) {
+      setVisible(settingsLocked, false)
+      setVisible(settingsProfileForm, true)
+      if (document.activeElement !== settingsName) settingsName.value = profile.display_name
+      if (document.activeElement !== settingsTz) settingsTz.value = profile.timezone
+      settingsWallet.textContent = profile.wallet_address
+      btnSettingsForget.disabled = false
+    } else {
+      setVisible(settingsLocked, true)
+      setVisible(settingsProfileForm, false)
+      settingsWallet.textContent = state.merchant?.wallet_short ?? 'Unknown until paired.'
+      btnSettingsForget.disabled = true
+    }
+    settingsVersion.textContent =
+      `Till G2 companion · backend payment mode: ${state.paymentMode}` +
+      (config.previewMode ? ' · developer mode (?preview=1)' : '')
+  }
+
+  // ---- Transaction detail panel (§3.2 sheet / side panel) -------------------
+
+  function openDetailByCode(code: string, problem: ResolvedProblem | null = null): void {
+    const state = flow.getState()
+    const merged = mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders)
+    const order = merged.find(o => o.code === code)
+    if (!order) return
+    const caps = backendCapabilities(state)
+    const getOrderSent = caps.getOrder ? flow.requestOrderDetail(code) : null
+    dashboardCache = withDashboardDetail(dashboardCache, openDashboardDetail(order, getOrderSent, problem))
+    detailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    renderDetailPanel(state)
+    setVisible(detailOverlay, true)
+    setVisible(orderDetailPanel, true)
+    btnDetailClose.focus()
+  }
+
+  function renderDetailPanel(state: TillFlowState): void {
+    const d = dashboardCache.detail
+    if (d === null) return
+    const tz = snapshotTz(state)
+    detailTitle.textContent = `Order ${state.displayRefs.get(d.code) ?? d.code}`
+    setPill(detailPill, statusPill(d.order.status, d.order.remaining_nano))
+    clearElement(detailGrid)
+    detailGrid.append(
+      detailLine('Full code', d.order.code, true),
+      detailLine('Customer', `@${d.order.customer}`),
+      detailLine('Amount', formatGram(d.order.amount_nano, { includeAsset: true })),
+      detailLine('Received', formatGram(d.order.received_nano, { includeAsset: true })),
+      detailLine('Remaining', formatGram(d.order.remaining_nano, { includeAsset: true })),
+      detailLine('Created', formatTimeInZone(d.order.created_at, tz)),
+      detailLine('Expires', formatTimeInZone(d.order.expires_at, tz)),
+    )
+    if (d.order.paid_at) detailGrid.appendChild(detailLine('Paid', formatTimeInZone(d.order.paid_at, tz)))
+    if (d.order.cancelled_at) {
+      detailGrid.appendChild(detailLine('Cancelled', formatTimeInZone(d.order.cancelled_at, tz)))
+    }
+    detailReconciliation.textContent =
+      d.audit === 'loaded' && d.reconciliation !== null
+        ? `From the payment watcher: ${reconciliationLabel(d.reconciliation)}`
+        : d.audit === 'loading'
+          ? 'Loading reconciliation from the payment watcher…'
+          : d.audit === 'unavailable'
+            ? 'Reconciliation unavailable right now (the request was not sent).'
+            : 'Reconciliation: this backend does not provide get_order.'
+    setVisible(detailProblem, d.problem !== null)
+    if (d.problem !== null) {
+      const observed = d.problem.observedAt ? ` (observed ${formatTimeInZone(d.problem.observedAt, tz)})` : ''
+      detailProblem.textContent = `${d.problem.kind}: ${d.problem.message ?? 'no detail'}${observed}`
+    }
+    // Developer-mode-only mock action (§4.3), gated on preview + simulation +
+    // mock mode + an active session; bound only when ?preview=1 is present.
+    const gateInput = {
+      previewMode: config.previewMode,
+      simulation: state.snapshot?.simulation === true,
+      mode: state.snapshot?.mode ?? '',
+      hasSession: activeSession !== null,
+    }
+    const awaiting = isAwaitingStatus(d.order.status)
+    const allowed = canSimulateCustomerPayment(gateInput)
+    setVisible(btnDetailMockPay, config.previewMode && allowed && awaiting)
+    btnDetailMockPay.title =
+      config.previewMode && awaiting && !allowed ? mockPaymentGateReason(gateInput) : ''
+    if (!config.previewMode || !awaiting) {
+      detailMockStatus.textContent = ''
+    }
+  }
+
+  function closeDetailPanel(): void {
+    if (!orderDetailPanel.classList.contains('hidden')) {
+      setVisible(detailOverlay, false)
+      setVisible(orderDetailPanel, false)
+      const trigger = detailTrigger
+      detailTrigger = null
+      if (trigger && document.contains(trigger)) trigger.focus()
+    }
+    if (dashboardCache.detail !== null) {
+      dashboardCache = withDashboardDetail(dashboardCache, null)
+    }
+  }
+
+  btnDetailClose.addEventListener('click', () => closeDetailPanel())
+  detailOverlay.addEventListener('click', () => closeDetailPanel())
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && !orderDetailPanel.classList.contains('hidden')) {
+      ev.preventDefault()
+      closeDetailPanel()
+    }
+  })
+
+  if (config.previewMode) {
+    // The ONLY developer-mode addition to the merchant views (§4.3/§4.4): a
+    // clearly labelled simulation action on awaiting orders in the detail
+    // panel. Bound only with ?preview=1; hidden otherwise.
+    btnDetailMockPay.addEventListener('click', () => {
+      const d = dashboardCache.detail
+      const session = activeSession
+      if (d === null || session === null) return
+      const state = flow.getState()
+      const gateInput = {
+        previewMode: config.previewMode,
+        simulation: state.snapshot?.simulation === true,
+        mode: state.snapshot?.mode ?? '',
+        hasSession: session !== null,
+      }
+      if (!canSimulateCustomerPayment(gateInput)) {
+        detailMockStatus.textContent = `Simulation unavailable: ${mockPaymentGateReason(gateInput)}`
+        return
+      }
+      const remaining = d.order.remaining_nano
+      btnDetailMockPay.disabled = true
+      detailMockStatus.textContent = '[SIMULATION] Enqueuing the mock customer payment…'
+      void (async () => {
+        try {
+          const result = await submitDemoTransaction(config.apiBaseUrl, session.token, {
+            code: d.code,
+            amount_nano: remaining,
+          })
+          detailMockStatus.textContent =
+            `[SIMULATION] Enqueued ${formatGram(remaining, { includeAsset: true })} for ${d.code}` +
+            `${result.tx_hash ? ` (mock tx ${result.tx_hash})` : ''}. Waiting for the backend watcher snapshot.`
+        } catch (err) {
+          if (err instanceof ApiError && err.unauthorized) {
+            clearSession(config.apiBaseUrl)
+            activeSession = null
+            wsClient.disconnect()
+            app.handleAuthRejected(err.message)
+            exitToOnboarding('Session ended, pair again.')
+          }
+          detailMockStatus.textContent =
+            err instanceof Error ? err.message : 'Simulated customer payment failed'
+        } finally {
+          btnDetailMockPay.disabled = false
+          renderDetailPanel(flow.getState())
+        }
+      })()
+    })
+  }
+
+  // ---- Dashboard interactions ------------------------------------------------
+
+  statPaid.addEventListener('click', () => {
+    activateTab('transactions')
+    dashboardCache = withDashboardFilter(dashboardCache, 'paid')
+    for (const other of txFilters.querySelectorAll<HTMLButtonElement>('button')) {
+      other.setAttribute('aria-pressed', String(other.dataset.filter === 'paid'))
+    }
+    renderTransactionsPanel(flow.getState())
+  })
+  statAwaiting.addEventListener('click', () => {
+    activateTab('transactions')
+    dashboardCache = withDashboardFilter(dashboardCache, 'awaiting')
+    for (const other of txFilters.querySelectorAll<HTMLButtonElement>('button')) {
+      other.setAttribute('aria-pressed', String(other.dataset.filter === 'awaiting'))
+    }
+    renderTransactionsPanel(flow.getState())
+  })
+  statAttention.addEventListener('click', () => {
+    activateTab('transactions')
+    dashboardCache = withDashboardFilter(dashboardCache, 'attention')
+    for (const other of txFilters.querySelectorAll<HTMLButtonElement>('button')) {
+      other.setAttribute('aria-pressed', String(other.dataset.filter === 'attention'))
+    }
+    renderTransactionsPanel(flow.getState())
+  })
+
+  btnLoadEarlier.addEventListener('click', () => {
+    const history = dashboardCache.history
+    if (history.pending !== null) return
+    const before = history.loaded ? history.nextBefore : null
+    const sent = flow.requestOrdersPage(before, HISTORY_PAGE_LIMIT)
+    dashboardCache = withDashboardHistory(
+      dashboardCache,
+      requestDashboardHistory(history, before, sent),
+    )
+    renderTransactionsPanel(flow.getState())
+  })
+
+  customerSearch.addEventListener('input', () => {
+    dashboardCache = withCustomerQuery(dashboardCache, customerSearch.value)
+    renderCustomersPanel(flow.getState(), merchantConsole.getState().profile)
+  })
+
+  btnInviteCopy.addEventListener('click', () => {
+    const text = inviteCopyText
+    if (text === null) return
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          inviteBody.append(statusNote('Invite copied to the clipboard.'))
+        })
+        .catch(() => {
+          inviteBody.append(statusNote('Clipboard unavailable; select and copy the invite manually.'))
+        })
+    } else {
+      inviteBody.append(statusNote('Clipboard unavailable; select and copy the invite manually.'))
+    }
+  })
+
+  function statusNote(message: string): HTMLElement {
+    const note = document.createElement('p')
+    note.className = 'stat-caption'
+    note.style.margin = '0'
+    note.textContent = message
+    return note
+  }
+
+  // ---- Onboarding (§4.2) -----------------------------------------------------
+
+  function dispatchOnboarding(event: Parameters<typeof onboardingReduce>[1]): void {
+    onboarding = onboardingReduce(onboarding, event)
+    renderOnboarding()
+  }
+
+  function renderOnboarding(): void {
+    if (!companionReady) return
+    const s = onboarding
+    const screens: Record<OnboardingScreen, HTMLElement> = {
+      welcome: obWelcome,
+      'create-business': obBusiness,
+      'create-wallet': obWallet,
+      'create-key': obKey,
+      'create-telegram': obTelegram,
+      'create-pair': obPair,
+      'create-done': obDone,
+      'return-key': obReturnKey,
+      'return-ready': obReturnReady,
+      'pair-code': obPairCode,
+    }
+    for (const name of Object.keys(screens) as OnboardingScreen[]) {
+      setVisible(screens[name], name === s.screen)
+    }
+    setVisible(obSteps, s.screen.startsWith('create-'))
+    for (const li of obSteps.querySelectorAll<HTMLLIElement>('li')) {
+      const step = Number(li.dataset.step)
+      li.dataset.state = step < s.stepIndex ? 'done' : step === s.stepIndex ? 'current' : 'todo'
+    }
+    setVisible(obNotice, s.notice !== null)
+    if (s.notice !== null) obNotice.textContent = s.notice
+    btnObKeyContinue.disabled = !s.keyStoredConfirmed
+    const paymentMode = flow.getState().paymentMode
+    if (paymentMode === 'mock') {
+      obCreateLabel.textContent = 'Create a merchant account (simulation only)'
+      obEnvNote.textContent =
+        'Simulation only: registering creates a demo merchant on the connected mock backend.'
+    } else if (paymentMode === 'testnet-demo') {
+      obCreateLabel.textContent = 'Create a merchant account'
+      obEnvNote.textContent =
+        'The connected testnet backend does not accept new merchant registrations from this page.'
+    } else {
+      obCreateLabel.textContent = 'Create a merchant account'
+      obEnvNote.textContent = 'Merchant registration runs in simulation mode only.'
+    }
+    if (s.screen === 'create-telegram') {
+      renderTelegramBody(s.registeredProfile)
+    }
+    if (s.screen === 'return-ready') {
+      renderReturnProfile(s.registeredProfile)
+    }
+  }
+
+  function renderTelegramBody(profile: MerchantProfile | null): void {
+    clearElement(obTelegramBody)
+    if (profile === null) {
+      obTelegramBody.appendChild(statusNote('The registered profile is unavailable.'))
+      return
+    }
+    if (profile.onboarding_link !== null) {
+      const anchor = document.createElement('a')
+      anchor.href = profile.onboarding_link
+      anchor.target = '_blank'
+      anchor.rel = 'noopener noreferrer'
+      anchor.textContent = 'Open your Telegram invite link'
+      const copyBtn = document.createElement('button')
+      copyBtn.type = 'button'
+      copyBtn.className = 'btn btn-secondary'
+      copyBtn.textContent = 'Copy invite'
+      copyBtn.addEventListener('click', () => {
+        void navigator.clipboard?.writeText(profile.onboarding_link ?? profile.onboarding_payload)
+      })
+      const note = statusNote(
+        'Customers who open this link join your roster and appear under Customers once they join.',
+      )
+      obTelegramBody.append(anchor, copyBtn, note)
+    } else {
+      const note = statusNote(
+        'A Telegram bot is not configured in this environment; this is the start payload customers would open.',
+      )
+      const payload = document.createElement('code')
+      payload.className = 'code-mono'
+      payload.textContent = profile.onboarding_payload
+      const copyBtn = document.createElement('button')
+      copyBtn.type = 'button'
+      copyBtn.className = 'btn btn-secondary'
+      copyBtn.textContent = 'Copy payload'
+      copyBtn.addEventListener('click', () => {
+        void navigator.clipboard?.writeText(profile.onboarding_payload)
+      })
+      obTelegramBody.append(note, payload, copyBtn)
+    }
+  }
+
+  function renderReturnProfile(profile: MerchantProfile | null): void {
+    clearElement(obReturnProfile)
+    if (profile === null) return
+    obReturnProfile.append(
+      statusNote(
+        `${profile.display_name} · ${profile.wallet_short} · ${profile.timezone} · status ${profile.status}`,
+      ),
+    )
+  }
+
+  btnObCreate.addEventListener('click', () => dispatchOnboarding({ type: 'start-create' }))
+  btnObKey.addEventListener('click', () => dispatchOnboarding({ type: 'start-return-key' }))
+  btnObPair.addEventListener('click', () => dispatchOnboarding({ type: 'start-pair-code' }))
+
+  obBusinessForm.addEventListener('submit', ev => {
+    ev.preventDefault()
+    const name = obName.value.trim()
+    if (name.length === 0 || name.length > 64) {
+      obBusinessError.textContent = 'Enter a display name of 1-64 characters.'
+      return
+    }
+    obBusinessError.textContent = ''
+    obBusinessName = name
+    dispatchOnboarding({ type: 'business-next' })
+  })
+
+  obWalletForm.addEventListener('submit', ev => {
+    ev.preventDefault()
+    // Cleared immediately: a refused seed phrase never lingers in the DOM (docs/72 §4).
+    const wallet = obWalletInput.value
+    obWalletInput.value = ''
+    const timezone = obTzInput.value
+    obWalletError.textContent = ''
+    btnObKeyContinue.disabled = true
+    void (async () => {
+      const result = await merchantConsole.register(
+        { display_name: obBusinessName, wallet_address: wallet, timezone },
+        { retainKey: true },
+      )
+      if (!result.ok) {
+        // KEY_MATERIAL_MESSAGE and every merchant-api copy arrive verbatim here.
+        obWalletError.textContent = result.message
+        return
+      }
+      obKeyText.textContent = result.value.merchantKey
+      obKeyStored.checked = false
+      onboarding = onboardingReduce(onboarding, {
+        type: 'wallet-submitted',
+        profile: result.value.profile,
+      })
+      renderOnboarding()
+    })()
+  })
+
+  btnObCopyKey.addEventListener('click', () => {
+    const key = obKeyText.textContent ?? ''
+    if (key.length === 0) return
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(key)
+        .then(() => {
+          obWalletError.textContent = ''
+          obKey.append(statusNote('Key copied to the clipboard.'))
+        })
+        .catch(() => {
+          obKey.append(statusNote('Clipboard unavailable; select and copy the key manually.'))
+        })
+    } else {
+      obKey.append(statusNote('Clipboard unavailable; select and copy the key manually.'))
+    }
+  })
+
+  obKeyStored.addEventListener('change', () => {
+    dispatchOnboarding({ type: 'key-stored-change', confirmed: obKeyStored.checked })
+  })
+
+  btnObKeyContinue.addEventListener('click', () => {
+    const next = onboardingReduce(onboarding, { type: 'key-continue' })
+    if (next === onboarding) return // gated on the stored-key checkbox
+    // Destroy the one-time reveal from the DOM (docs/77 §2.7). The console keeps
+    // the key in memory only, for the remaining onboarding steps.
+    obKeyText.textContent = ''
+    onboarding = next
+    renderOnboarding()
+  })
+
+  btnObTgSkip.addEventListener('click', () => dispatchOnboarding({ type: 'telegram-skip' }))
+  btnObTgContinue.addEventListener('click', () => dispatchOnboarding({ type: 'telegram-continue' }))
+
+  async function issueCodeForOnboarding(target: HTMLElement): Promise<boolean> {
+    const existing = merchantConsole.getState().lastIssuedCode
+    if (existing !== null) {
+      obPairStatus.textContent = `Pairing code ${existing.pairingCode} — enter it on the other device, or pair this companion now. Expires ${existing.expiresAt}.`
+      return true
+    }
+    const issued = await merchantConsole.issuePairingCode()
+    if (!issued.ok) {
+      target.textContent = issued.message
+      return false
+    }
+    obPairStatus.textContent = `Pairing code ${issued.value.pairingCode} — enter it on the other device, or pair this companion now. Expires ${issued.value.expiresAt}.`
+    return true
+  }
+
+  btnObIssueCode.addEventListener('click', () => {
+    void (async () => {
+      btnObIssueCode.disabled = true
+      const ok = await issueCodeForOnboarding(obPairError)
+      btnObIssueCode.disabled = false
+      if (!ok) return
+      obPairError.textContent = ''
+    })()
+  })
+
+  async function pairThisCompanionNow(errorTarget: HTMLElement): Promise<boolean> {
+    if (!(await issueCodeForOnboarding(errorTarget))) return false
+    const result = await merchantConsole.pairThisCompanion(code => pairWithCode(code))
+    if (!result.ok) {
+      errorTarget.textContent = result.message
+      return false
+    }
+    errorTarget.textContent = ''
+    return true
+  }
+
+  btnObPairHere.addEventListener('click', () => {
+    void (async () => {
+      btnObPairHere.disabled = true
+      const ok = await pairThisCompanionNow(obPairError)
+      btnObPairHere.disabled = false
+      if (!ok) return
+      dispatchOnboarding({ type: 'pair-done' })
+    })()
+  })
+
+  btnObFinish.addEventListener('click', () => enterDashboard())
+
+  obReturnForm.addEventListener('submit', ev => {
+    ev.preventDefault()
+    const key = obReturnKeyInput.value
+    // Cleared immediately so the key never lingers in the DOM.
+    obReturnKeyInput.value = ''
+    obReturnError.textContent = ''
+    void (async () => {
+      const result = await merchantConsole.useMerchantKey(key)
+      if (!result.ok) {
+        obReturnError.textContent = result.message
+        return
+      }
+      onboarding = onboardingReduce(onboarding, {
+        type: 'return-key-loaded',
+        profile: result.value,
+      })
+      renderOnboarding()
+    })()
+  })
+
+  btnObReturnPair.addEventListener('click', () => {
+    void (async () => {
+      btnObReturnPair.disabled = true
+      const ok = await pairThisCompanionNow(obReturnReadyError)
+      btnObReturnPair.disabled = false
+      // Success: pairWithCode already entered the dashboard.
+      void ok
+    })()
+  })
+
+  btnObReturnDashboard.addEventListener('click', () => enterDashboard())
+
+  obPairCodeForm.addEventListener('submit', ev => {
+    ev.preventDefault()
+    const code = obPairCodeInput.value
+    // Cleared immediately so the pairing code never lingers in the DOM.
+    obPairCodeInput.value = ''
+    obPairCodeError.textContent = ''
+    void (async () => {
+      try {
+        await pairWithCode(code)
+        // pairWithCode enters the dashboard on success.
+      } catch (err) {
+        obPairCodeError.textContent = err instanceof Error ? err.message : 'Pairing failed'
+      }
+    })()
+  })
+
+  byId<HTMLButtonElement>('btn-ob-business-back').addEventListener('click', () => {
+    obBusinessError.textContent = ''
+    dispatchOnboarding({ type: 'restart' })
+  })
+  byId<HTMLButtonElement>('btn-ob-wallet-back').addEventListener('click', () => {
+    obWalletError.textContent = ''
+    dispatchOnboarding({ type: 'wallet-back' })
+  })
+  byId<HTMLButtonElement>('btn-ob-return-back').addEventListener('click', () =>
+    dispatchOnboarding({ type: 'restart' }),
+  )
+  byId<HTMLButtonElement>('btn-ob-pair-code-back').addEventListener('click', () =>
+    dispatchOnboarding({ type: 'restart' }),
+  )
+
+  // ---- Settings (§4.3) -------------------------------------------------------
+
+  btnSettingsUnlock.addEventListener('click', () => {
+    const key = settingsKeyInput.value
+    settingsKeyInput.value = ''
+    settingsUnlockError.textContent = ''
+    void (async () => {
+      const result = await merchantConsole.useMerchantKey(key)
+      if (!result.ok) {
+        settingsUnlockError.textContent = result.message
+        return
+      }
+      settingsSaveStatus.textContent = ''
+    })()
+  })
+
+  settingsProfileForm.addEventListener('submit', ev => {
+    ev.preventDefault()
+    const name = settingsName.value
+    const tzValue = settingsTz.value
+    settingsName.value = ''
+    settingsTz.value = ''
+    settingsSaveStatus.textContent = ''
+    void (async () => {
+      const result = await merchantConsole.saveProfile({
+        ...(name.trim().length > 0 ? { display_name: name } : {}),
+        ...(tzValue.trim().length > 0 ? { timezone: tzValue } : {}),
+      })
+      if (!result.ok) {
+        settingsSaveStatus.textContent = result.message
+        return
+      }
+      settingsSaveStatus.textContent = `Profile saved: "${result.value.display_name}" (${result.value.timezone}).`
+      renderSettingsPanel(flow.getState(), result.value, true)
+    })()
+  })
+
+  btnSettingsForget.addEventListener('click', () => {
+    merchantConsole.clearKey()
+    settingsSaveStatus.textContent = ''
+  })
+
+  let switchArmed = false
+  let switchArmTimer: number | null = null
+
+  function disarmSettingsSwitch(): void {
+    switchArmed = false
+    btnSettingsSwitch.dataset.armed = 'false'
+    btnSettingsSwitch.textContent = 'Switch merchant'
+    if (switchArmTimer !== null) {
+      window.clearTimeout(switchArmTimer)
+      switchArmTimer = null
+    }
+  }
+
+  btnSettingsSwitch.addEventListener('click', () => {
+    if (!switchArmed) {
+      // Confirm step (§4.3 Settings): destructive action, filled while armed.
+      switchArmed = true
+      btnSettingsSwitch.dataset.armed = 'true'
+      btnSettingsSwitch.textContent = 'Confirm: sign out and reset'
+      switchArmTimer = window.setTimeout(disarmSettingsSwitch, 5000)
+      return
+    }
+    disarmSettingsSwitch()
+    void doSwitchMerchant()
+  })
+
+  // ---- Tab list keyboard navigation (§3.2 role=tablist + arrow keys) ---------
+
+  navTabs.addEventListener('keydown', ev => {
+    const order: DashboardTab[] = [
+      'overview',
+      'transactions',
+      'customers',
+      'glasses',
+      'settings',
+      ...(config.previewMode ? (['developer'] as DashboardTab[]) : []),
+    ]
+    const forward = ev.key === 'ArrowRight' || ev.key === 'ArrowDown'
+    const back = ev.key === 'ArrowLeft' || ev.key === 'ArrowUp'
+    if (!forward && !back) return
+    ev.preventDefault()
+    const index = order.indexOf(activeTab)
+    const next = order[(index + (forward ? 1 : -1) + order.length) % order.length]
+    activateTab(next)
+    navButtons[next].focus()
+  })
+  for (const name of Object.keys(navButtons) as DashboardTab[]) {
+    navButtons[name].addEventListener('click', () => activateTab(name))
+  }
+
+  // ---- Developer view + simulated glasses dock (§4.4, ?preview=1 only) -------
+
+  if (config.previewMode) {
+    // Lift the developer-view gates. Without ?preview=1 the section stays
+    // hidden + inert + aria-hidden in the shipped HTML and no listener below
+    // (dock, mock payment) is ever bound.
+    viewDeveloper.removeAttribute('inert')
+    viewDeveloper.removeAttribute('aria-hidden')
+    setVisible(navButtons.developer, true)
+    setVisible(devPill, true)
+    const wideDockQuery = window.matchMedia('(min-width: 1280px)')
+    const layoutDock = (): void => {
+      // The SAME nodes move between the narrow in-view slot and the fixed dock
+      // beside the dashboard; every existing listener keeps working.
+      if (wideDockQuery.matches) {
+        dockBody.replaceChildren(previewLensCard, voicePreviewPanel)
+      } else {
+        dockSlotNarrow.replaceChildren(previewLensCard, voicePreviewPanel)
+      }
+    }
+    if (typeof wideDockQuery.addEventListener === 'function') {
+      wideDockQuery.addEventListener('change', layoutDock)
+    } else if (typeof wideDockQuery.addListener === 'function') {
+      wideDockQuery.addListener(layoutDock)
+    }
+    layoutDock()
+    let dockCollapsed = false
+    dockToggle.addEventListener('click', () => {
+      dockCollapsed = !dockCollapsed
+      developerDock.dataset.collapsed = String(dockCollapsed)
+      dockToggle.textContent = dockCollapsed ? 'Show' : 'Hide'
+      dockToggle.setAttribute('aria-expanded', String(!dockCollapsed))
+    })
+  }
+
+  // ---- Time zone suggestions (§4.2 step 2) -----------------------------------
+
+  {
+    let resolvedZone: string | null = null
+    try {
+      const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone
+      if (typeof resolved === 'string' && resolved.length > 0) resolvedZone = resolved
+    } catch {
+      resolvedZone = null
+    }
+    const choices = timeZoneChoices(supportedTimeZones(), resolvedZone)
+    for (const zone of choices.options) {
+      const option = document.createElement('option')
+      option.value = zone
+      obTzList.appendChild(option)
+    }
+    obTzInput.value = choices.value
+  }
+
+  // ---- Entry decision (§4.1) --------------------------------------------------
+
+  companionView = activeSession !== null ? 'dashboard' : 'onboarding'
+  if (companionView === 'dashboard') {
+    dashboardCache = emptyDashboardCache(null) // bound to the merchant on first snapshot
+  }
+  companionReady = true
+  showCompanionView()
+  renderOnboarding()
+  renderCompanion(app.getState())
 
   // Initial state render & auto-connect if an unexpired origin-scoped session exists.
   if (activeSession) {
