@@ -1,16 +1,21 @@
 {
   "package_id": "com.till.g2probe",
   "edition": "202601",
-  "name": "Till G2 Probe",
-  "version": "0.1.0",
+  "name": "Till",
+  "version": "1.0.0",
   "min_app_version": "2.2.10",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
-      "name": "g2-microphone",
-      "desc": "Tap-to-speak voice charge capture on Even G2 glasses (bounded, user-initiated; gated until physical G2 PCM cadence is verified and a live voice backend is configured)."
+      "name": "network",
+      "desc": "Pairs the glasses with the merchant's Till demo backend (one operator-hosted HTTPS origin), mirrors orders live, and settles TON testnet payment requests. No other origin is contacted.",
+      "whitelist": [
+        "https://till-backend.example.com"
+      ]
     }
   ],
-  "supported_languages": ["en"]
+  "supported_languages": [
+    "en"
+  ]
 }
