@@ -2025,10 +2025,12 @@ async function bootstrap(): Promise<void> {
     }
     const rosterAbsent = list === null
     const noMatch = list !== null && list.length === 0
+    // M10 integration: an empty roster is "no customers yet", not "no search match".
+    const emptyRoster = roster !== null && roster.length === 0
     setVisible(customersEmpty, rosterAbsent || noMatch)
     if (rosterAbsent) {
       customersEmpty.textContent = 'This backend does not provide a customer roster.'
-    } else if (noMatch) {
+    } else if (noMatch && !emptyRoster) {
       customersEmpty.textContent = 'No customers match this search.'
     } else {
       customersEmpty.textContent =
