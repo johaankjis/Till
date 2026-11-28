@@ -114,3 +114,17 @@ State left on the host: M7D stopped, the database at v7, the source not swapped.
 **Argon review of `git diff af6ca4f 87a4f38 -- deploy/m13`:** **APPROVED, 0 findings.**
 
 **Recovery package 2:** `/home/node/artifacts/till-m13-recovery-2/` (`TARGET_SHA` 11d7ef4, `SCRIPTS_SHA` 87a4f38, bundle byte-identical), `SHA256SUMS` `1ffc0b338bb519d093226162fa69ed7e99ed192823a86285426b139f4bb32707`.
+
+## 10. Merchant B blocked: never-used receiving wallet (2026-11-28)
+
+**Operator report.** Merchant A passed end to end (0.1 GRAM, order `TILL-P7QG9EAAD465`). Merchant B was provisioned and paired with a new, empty W5 testnet wallet. B's watcher reports `history_unverified: account state response is invalid: expected exactly one account`.
+
+**Cause (two independent facts, from the code and the project's own testnet captures):**
+1. **Response parsing.** `parse_account_state` (`backend/app/watcher.py:215`) assumed that a never-used account appears as one entry with null head fields, and `test_m6d_r2_history_head.py` pins `{"accounts": []}` as invalid. That assumption was never observed live (seller 1's wallet was active). The open-source Toncenter v3 indexer (`toncenter/ton-index-go`, `buildAccountStatesQuery` on `latest_account_states`, no placeholder row; the 404 branch is commented out) returns `{"accounts": []}` for an address it has never seen. So every poll of B fails, as a transient `invalid_response`: B's charges are blocked, nothing latches, and merchant A is unaffected (the shared backoff uses any merchant's healthy poll).
+2. **Provisioning accepts a receiver Till cannot use.** `merchant-plan` captures the boundary from the transaction listing only (empty → a valid null/null boundary) and never checks that the wallet is deployed. But `payments._normalize_record` accepts only credits whose compute and action phases ran. The first credit to a never-used address is `orig_status uninit`, `aborted: true`, `compute_ph` skipped `no_state`, no action phase: the real testnet fixture `customer_desc.json` has exactly this shape. After the boundary, that is an unsupported record that blocks the merchant permanently (`test_unsupported_post_boundary_row_blocks_across_restart`; no skip or reset exists).
+
+**Consequence.** Fixing (1) alone would make B "healthy" but unable to accept any payment until the wallet is deployed. Activating B's wallet now (funding it, or deploying it from the wallet app after funding) would itself create that unsupported record and block B permanently. **Nothing may be sent to B's address.**
+
+**Resolution (no code, no deployment):** keep merchant 2 untouched, or, with approval, `suspend` it (audited, reversible, keeps orders, payments, history, boundary and audit) so it is no longer polled. With approval, onboard a second merchant B with an **active** testnet wallet (`walletStates` status `active`) and continue docs/92 step 10 with it. docs/92 step 10 now states the active-wallet rule.
+
+**Post-launch fixes (not in M13, need review and a deployment):** `parse_account_state` treats `{"accounts": []}` as a never-used account (safe under the docs/42 §3 state table: only an empty listing and a null/null checkpoint are accepted); `merchant-plan` refuses a receiver whose wallet state is not `active`, explaining why.
