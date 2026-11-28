@@ -1,10 +1,22 @@
-# M11 writable paths
+# M12 writable paths (docs/88)
 
 | Owner | Branch | Exclusive writable paths |
 |---|---|---|
-| Claude backend | m11/backend | backend/app/ recursively, backend/tests/test_m11*.py |
-| OpenCode frontend | m11/frontend | g2-app/src/ recursively, g2-app/index.html, g2-app/tests/m11*.test.ts |
-| Codex manager | m11/integration | FILE_OWNERSHIP.md, docs/ recursively, external Mac simulator kit |
-| Argon reviewer | isolated integrated revision | None |
+| Backend: claudeAgent / `claude-opus-5-5` | `m12/backend` | `backend/app/` recursively; new `backend/tests/test_m12*.py`; new `backend/tools/` (benchmark only); **and only** the mechanical schema-version/object-list pin edits to existing backend tests authorised in docs/88 §3.A, each listed in the report |
+| Frontend: opencode / `openrouter/z-ai/glm-5.3` | `m12/frontend` | `g2-app/src/` recursively (including `types.ts`); `g2-app/index.html`; new `g2-app/tests/m12*.test.ts` |
+| Manager: Claude Opus 5.5 | `m12/integration` | `FILE_OWNERSHIP.md`; `docs/` recursively; the external Mac simulator kit `/home/node/artifacts/till-m7b-sim/` |
+| Reviewer: antigravity / `gemini-4-argon` | read-only clean worktree | none |
 
-Each row grants only changes necessary for docs/84. Existing tests, package manifests, dependencies, deployment files, and other paths are protected. Backend owns server wire serialization, schema, operator CLI, and runtime composition. Frontend owns browser decoding, UI state and native presentation. Codex owns the written wire contract. No branch edits across owners. A blocked owner reports the path and reason and waits for an explicit sequential handoff. Codex audits every commit including additions, deletions and renames before integration.
+**Protected (no owner in M12):**
+- existing tests, except the §3.A pin edits;
+- `backend/requirements*`, `g2-app/package*.json`, `vite.config.ts`, `app.json`;
+- `deploy/`, `probes/`;
+- every merchant/assistant contract module whose wire shape is not changed by docs/88 §2.1.
+
+**Shared interface owners:**
+- docs/88 §2.1 (`order_detail.exceptions`): backend owns the serialization; frontend owns the decoding (`types.ts`); the manager owns the written contract.
+
+**Rules:**
+- No worker edits another owner's paths, branch or worktree.
+- A blocked owner reports the path and the reason, and waits for an explicit sequential handoff.
+- The manager audits every commit's added, deleted, renamed and modified files before integration.

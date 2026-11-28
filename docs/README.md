@@ -119,6 +119,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 84 | [M11 contract](84-m11-contract.md) | Multi-merchant TON testnet readiness: provisioning, routing, wire and evidence contract; ownership in `FILE_OWNERSHIP.md` |
 | 85 | [M11 integration and review](85-m11-integration-and-review.md) | Workers, ownership compliance, migration rehearsal, verification, Argon reviews, blockers |
 | 86 | [M11 testnet runbook](86-m11-testnet-runbook.md) | Not executed: upgrade, operator merchant onboarding, controlled live acceptance checklist, rollback |
+| 87 | [M11 Mac acceptance](87-m11-mac-acceptance.md) | Johaan's M11 acceptance (simulation + offline synthetic testnet), observations driving M12 |
+| 88 | [M12 contract](88-m12-contract.md) | Operational readiness and glasses UX polish: order_detail.exceptions, provisioning audit (v7), watcher scaling, expiry notice; ownership in `FILE_OWNERSHIP.md` |
 
 ## References
 
