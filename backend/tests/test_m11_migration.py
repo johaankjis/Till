@@ -208,10 +208,13 @@ def test_populated_v5_testnet_history_migrates_then_takes_a_second_merchant_unch
         assert engine.get_order(out["paid"])["status"] == "paid"
         assert len(engine.list_payments(1)) == 1 and engine.list_payments(2) == []
         assert engine.live_receiver_problem(2) is None
-    # The base v6 binary (the rollback binary for this schema) opens and verifies the multi-wallet file.
-    opened = json.loads(run(base_v6, BASE_OPEN, path))
-    assert opened == {"version": 6, "merchants": [1, 2], "kinds": ["captured_head", "empty_account"],
-                      "payments": {"1": 1, "2": 0}}
+    # docs/88 §3.A (manager decision, docs/89): the base v6 binary refuses the v7 file and leaves it untouched.
+    untouched = dump(path)
+    refused_v6 = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
+                                 "from app.orders import OrderEngine; OrderEngine(sys.argv[2])", str(base_v6), path],
+                                capture_output=True, text=True, timeout=120, cwd=str(base_v6))
+    assert refused_v6.returncode != 0 and "unsupported schema version 7" in refused_v6.stderr
+    assert dump(path) == untouched
     # The pre-M9 binary keeps refusing v6 (unchanged), so a v5 rollback means restoring the v5 backup.
     refused = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]);"
                               "from app.orders import OrderEngine; OrderEngine(sys.argv[2])", str(pre_m9), path],

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 
 from .telegram import MockTelegramTransport
 from .watcher import MockChainClient
@@ -40,6 +41,11 @@ class PersistentMockChain:
     that account's history, and an older binary still reads its own receiver); ``accounts`` maps every
     OTHER receiving account to its rows. Only explicitly registered accounts (``add_account``) accept
     payments.
+
+    M12 (docs/88 §3.B): several merchants' watchers may now poll concurrently, each on its own thread, while
+    ``/demo/transactions`` enqueues payments from the event loop. One re-entrant lock guards every read,
+    every write and the sidecar persistence, so a reader never sees a half-appended or half-restored
+    history and two appends never interleave their logical times or file writes.
     """
 
     simulated = True
@@ -47,6 +53,7 @@ class PersistentMockChain:
     history_endpoint = "mock:till-persistent-mock-chain"
 
     def __init__(self, path, account, accounts=()):
+        self._lock = threading.RLock()
         self.path = Path(path)
         self.account = account
         self.accounts = [account]
@@ -65,10 +72,11 @@ class PersistentMockChain:
 
     def add_account(self, account):
         """Watch another receiving account (a merchant registered in simulation)."""
-        if account not in self.accounts:
-            self.accounts.append(account)
-            self._stored.setdefault(account, [])
-            self._restore_one(account, self._stored[account])
+        with self._lock:
+            if account not in self.accounts:
+                self.accounts.append(account)
+                self._stored.setdefault(account, [])
+                self._restore_one(account, self._stored[account])
 
     def _restore_all(self):
         self._client = MockChainClient()
@@ -90,20 +98,25 @@ class PersistentMockChain:
 
     def _restore(self, rows):
         """Single-account compatibility: restore the primary account's history."""
-        self._stored[self.account] = rows
-        self._restore_all()
+        with self._lock:
+            self._stored[self.account] = rows
+            self._restore_all()
 
     def fetch_page(self, account, limit=20, end_lt=None):
-        return self._client.fetch_page(account, limit, end_lt)
+        with self._lock:
+            return self._client.fetch_page(account, limit, end_lt)
 
     def fetch_page_ascending(self, account, start_lt, end_lt, limit=20):
-        return self._client.fetch_page_ascending(account, start_lt, end_lt, limit)
+        with self._lock:
+            return self._client.fetch_page_ascending(account, start_lt, end_lt, limit)
 
     def fetch_account_state(self, account):
-        return self._client.fetch_account_state(account)
+        with self._lock:
+            return self._client.fetch_account_state(account)
 
     def history(self, account):
-        return self._client.history(account)
+        with self._lock:
+            return self._client.history(account)
 
     def _state(self):
         state = {"account": self.account, "rows": self.history(self.account)}
@@ -116,21 +129,22 @@ class PersistentMockChain:
         return state
 
     def append_payment(self, account, amount_nano, comment, chain_time=None):
-        if account not in self.accounts:
-            raise ValueError("Wrong synthetic receiver")
-        previous = {a: self.history(a) for a in self.accounts}
-        if len(previous[account]) >= 10000:
-            raise ValueError("Mock demo history bound reached")
-        row = self._client.append_payment(account, amount_nano, comment, chain_time)
-        try:
-            # Persist raw history BEFORE the watcher can commit its SQLite checkpoint.
-            _save(self.path, self._state())
-        except Exception:
-            self._stored.update(previous)
-            self._restore_all()
-            raise
-        self._stored[account] = self.history(account)
-        return row
+        with self._lock:
+            if account not in self.accounts:
+                raise ValueError("Wrong synthetic receiver")
+            previous = {a: self.history(a) for a in self.accounts}
+            if len(previous[account]) >= 10000:
+                raise ValueError("Mock demo history bound reached")
+            row = self._client.append_payment(account, amount_nano, comment, chain_time)
+            try:
+                # Persist raw history BEFORE the watcher can commit its SQLite checkpoint.
+                _save(self.path, self._state())
+            except Exception:
+                self._stored.update(previous)
+                self._restore_all()
+                raise
+            self._stored[account] = self.history(account)
+            return row
 
 
 class PersistentMockTelegram(MockTelegramTransport):
