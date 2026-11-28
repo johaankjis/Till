@@ -65,3 +65,38 @@ Before the operator ran anything, the manager checked the stage gates against th
 **Argon re-review of `git diff 3ef246c 11d7ef4 -- deploy/m13`:** **APPROVED, 0 findings**. It verified the gate against both images' `webhook_admin` and the transitive URL binding, confirmed no secret is printed and failures stop with a `STOP:` line, and confirmed the negative cases.
 
 Manager correction: docs/92 step 12's `backup-check` pointed at an unmounted path; it now mounts the stage 3 verified copy read-only.
+
+## 8. Production incident: stage 3 stopped after the migration (2026-11-28)
+
+**Operator report.** Live run of package `11d7ef4`. Stages 1–2 PASS. In stage 3:
+- the verified v5 backup was taken;
+- `migrate --backup-verified` to v7 passed with both digests identical;
+- migrated rows, readiness (seller 1 audited, eligible, checkpoint present) and audit all passed;
+- then `json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)` and `STOP: backup-check gate failed; the RC was not started`.
+
+State left on the host: M7D stopped, the database at v7, the source not swapped. Service is down; no data is lost.
+
+**Cause (reproduced).**
+- `backup_check` bind-mounted the check copy of the backup **read-only**.
+- `compare_backup` opens it with `?mode=ro` and no `immutable`.
+- The file is a WAL-mode database (M7D `PRAGMA journal_mode = WAL`). SQLite must create `-shm` beside it even to read it, so it fails on a read-only mount.
+- `backup-check` therefore printed `BLOCKED (backup_refused): backup is not a readable SQLite database` to stderr, exited 2 and wrote nothing to stdout.
+- The gate parsed the empty stdout before checking the exit code.
+- The rehearsal shim did not enforce read-only mounts. The published package's `rollback` uses the same check and would also have failed.
+
+**Fix (backend `af6ca4f`, merged `77371fb`; deploy/m13 only, application unchanged).**
+- `backup_check` mounts the dedicated check copy read-write and `cmp`s it against the verified backup before and after. `backup/` is never mounted.
+- The gate reads the exit code and stderr first and stops with a clear line.
+- The shim enforces read-only mounts, which reproduced the production symptom exactly.
+- New `resume-3` for the post-migration stop. It refuses unless every precondition holds: backup digest, migration logs, the database equal to the post-migration baseline, M7D stopped, source not swapped, user_version 7. It never re-runs the migration.
+- `mkpkg.sh --scripts-from` builds a **recovery package**: `TARGET_SHA` and the bundle stay `11d7ef4` (byte-identical) and the scripts come from `af6ca4f` (`SCRIPTS_SHA`).
+
+**Rehearsal (manager, clean ports, read-only mounts enforced):**
+- R1: the published package reproduces the failure; the recovery package then passes `resume-3` and stages 4–6 (`M13 DEPLOYMENT VERIFIED`).
+- R2: rollback from the same state PASS.
+- R3a–e: correct refusals (changed database, stage 3 already passed, M7D running, another target, the old package's rollback).
+- Backend suite: 2018 passed.
+
+**Argon review of `git diff 11d7ef4 77371fb -- deploy/m13`:** **APPROVED, 0 findings**. Argon's own recovery rehearsal also passed R1–R3e.
+
+**Recovery package:** `/home/node/artifacts/till-m13-recovery/`, `SHA256SUMS` `dee4b0d7de21f9588da46c5c81a199d0e4fec39656174c74505829990f702703`.
