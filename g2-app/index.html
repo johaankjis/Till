@@ -1168,6 +1168,22 @@
       }
       @media (min-width: 640px) and (max-width: 1023px) {
         .app-shell { flex-direction: column; }
+        /* M12 regression fix (manager browser check on 4696157): with ?preview=1 the
+           developer pill ("Developer mode · simulated glasses", white-space: nowrap)
+           made the single-line app bar overflow horizontally at 640-660px (document
+           scrollWidth 661 at a 640 viewport; the overflowing element was #dev-pill).
+           The bar stays ONE row (so the 41px sticky offsets of the app bar and the
+           nav keep matching); the right group shrinks and its pills ellipsize instead
+           of overflowing. The pills become block flex items: an inline-flex pill is
+           itself a flex container, where text-overflow does not reach the text.
+           In prod (no developer pill) nothing shrinks: nothing overflows. */
+        .app-bar-right { min-width: 0; }
+        .app-bar-right .pill {
+          display: block;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
       }
       @media (min-width: 1280px) {
         body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .app-shell { padding-right: 504px; }
