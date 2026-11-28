@@ -66,6 +66,7 @@ import {
 import {
   acceptDashboardOrderDetail,
   acceptDashboardOrdersPage,
+  buildExceptionDetail,
   buildOverview,
   canLoadEarlierHistory,
   canSimulateCustomerPayment,
@@ -81,10 +82,10 @@ import {
   mockPaymentGateReason,
   openDashboardDetail,
   paidTodayGramByCustomer,
-  reconciliationLabel,
   recentActivity,
   rebindDashboardCache,
   requestDashboardHistory,
+  settlementCaption,
   statusPill,
   transactionRows,
   transactionsEmptyText,
@@ -416,6 +417,7 @@ async function bootstrap(): Promise<void> {
   const detailPill = byId<HTMLElement>('detail-pill')
   const detailGrid = byId<HTMLElement>('detail-grid')
   const detailReconciliation = byId<HTMLElement>('detail-reconciliation')
+  const detailExceptions = byId<HTMLElement>('detail-exceptions')
   const detailProblem = byId<HTMLElement>('detail-problem')
   const btnDetailMockPay = byId<HTMLButtonElement>('btn-detail-mock-pay')
   const detailMockStatus = byId<HTMLElement>('detail-mock-status')
@@ -2528,12 +2530,96 @@ async function bootstrap(): Promise<void> {
     }
     detailReconciliation.textContent =
       d.audit === 'loaded' && d.reconciliation !== null
-        ? `From the payment watcher: ${reconciliationLabel(d.reconciliation)}`
+        ? // M12 (docs/88 §4.B): with exceptions, "Standard settlement" is replaced when
+          // late or after-paid money exists; every other label and the no-exceptions
+          // (older server) caption stay exactly as in M11.
+          settlementCaption(d.reconciliation, d.exceptions)
         : d.audit === 'loading'
           ? 'Loading reconciliation from the payment watcher…'
           : d.audit === 'unavailable'
             ? 'Reconciliation unavailable right now (the request was not sent).'
             : 'Reconciliation: this backend does not provide get_order.'
+    // M12 (docs/88 §2.1 + §4.B): the exceptions block — distinct merchant copy per state,
+    // requested/applied/extra kept visually distinct, the payments list (kind, amount,
+    // time, tx_ref), and the neutral refund note. Without `exceptions` (an older server)
+    // the block stays hidden and the M11 detail is kept.
+    clearElement(detailExceptions)
+    if (d.audit === 'loaded' && d.exceptions !== null) {
+      const view = buildExceptionDetail(d.exceptions, order, tz)
+      const box = document.createElement('div')
+      box.className = 'ex-title-row'
+      const title = document.createElement('span')
+      title.className = 'ex-title'
+      title.textContent = view.title
+      const pillEl = document.createElement('span')
+      pillEl.className = `pill pill-${view.tone}`
+      pillEl.textContent =
+        view.attentionCount > 0 ? 'Needs attention' : view.state === 'normal' ? 'In order' : 'Exception'
+      box.append(title, pillEl)
+      detailExceptions.append(box)
+      const amounts = document.createElement('div')
+      amounts.className = 'ex-amounts'
+      const amountEl = (label: string, gram: string | null, cls: string): HTMLElement => {
+        const wrap = document.createElement('span')
+        wrap.className = 'ex-amount'
+        const l = document.createElement('span')
+        l.className = 'ex-amt-label'
+        l.textContent = label
+        const v = document.createElement('span')
+        v.className = cls
+        v.textContent = gram ?? 'unknown'
+        wrap.append(l, v)
+        return wrap
+      }
+      amounts.append(
+        amountEl('Requested', view.requestedGram, 'amt-requested'),
+        amountEl('Applied', view.appliedGram, 'amt-applied'),
+        amountEl('Extra', view.extraGram, 'amt-extra'),
+      )
+      detailExceptions.appendChild(amounts)
+      for (const line of view.lines) {
+        const p = document.createElement('p')
+        p.className = 'ex-line'
+        p.textContent = line
+        detailExceptions.appendChild(p)
+      }
+      if (view.refundNote) {
+        const note = document.createElement('p')
+        note.className = 'ex-refund-note'
+        note.textContent = 'Handle any refund outside Till.'
+        detailExceptions.appendChild(note)
+      }
+      const list = document.createElement('ul')
+      list.className = 'ex-pay-list'
+      for (const p of view.payments) {
+        const row = document.createElement('li')
+        row.className = p.needsAttention ? 'ex-pay-row needs-attention' : 'ex-pay-row'
+        const kind = document.createElement('span')
+        kind.className = 'ex-pay-kind'
+        kind.textContent = p.kindLabel
+        const amount = document.createElement('span')
+        amount.className = 'ex-pay-amount'
+        amount.textContent = p.amountGram
+        const time = document.createElement('span')
+        time.className = 'ex-pay-time'
+        time.textContent = p.time
+        const ref = document.createElement('span')
+        ref.className = 'ex-pay-ref'
+        ref.textContent = p.txRef
+        row.append(kind, amount, time, ref)
+        list.appendChild(row)
+      }
+      detailExceptions.appendChild(list)
+      if (view.truncated) {
+        const more = document.createElement('p')
+        more.className = 'ex-truncated'
+        more.textContent = 'More payments exist than the backend lists here.'
+        detailExceptions.appendChild(more)
+      }
+      setVisible(detailExceptions, true)
+    } else {
+      setVisible(detailExceptions, false)
+    }
     setVisible(detailProblem, d.problem !== null)
     if (d.problem !== null) {
       const observed = d.problem.observedAt ? ` (observed ${formatTimeInZone(d.problem.observedAt, tz)})` : ''

@@ -38,7 +38,9 @@ import {
   type ClientCommandMessage,
   type ConfirmDraftMessage,
   type ListeningMessage,
+  type ExceptionPayment,
   type OrderDetailMessage,
+  type OrderExceptions,
   type OrderReconciliation,
   type OrderSnapshot,
   type OrdersPageMessage,
@@ -189,6 +191,66 @@ function parseReconciliation(value: unknown): OrderReconciliation | null {
     }
   }
   return null
+}
+
+/**
+ * M12 (docs/88 §2.1): strict parse of the OPTIONAL `order_detail.exceptions` object.
+ * Back-compat: `undefined` (absent) means an older server and the client keeps the M11
+ * detail. A PRESENT but malformed object is dropped entirely (`null`) — never partially
+ * trusted; every amount is a decimal nano string and every count a non-negative integer.
+ */
+export function parseOrderExceptions(value: unknown): OrderExceptions | null {
+  if (value === undefined) return null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const e = value as Record<string, unknown>
+  const nano = (v: unknown): v is string => typeof v === 'string' && isValidNanoString(v)
+  const count = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+  if (
+    !nano(e.requested_nano) ||
+    !nano(e.applied_nano) ||
+    !nano(e.extra_nano) ||
+    !nano(e.late_nano) ||
+    !count(e.late_count) ||
+    !nano(e.after_paid_nano) ||
+    !count(e.after_paid_count) ||
+    typeof e.truncated !== 'boolean' ||
+    !Array.isArray(e.payments)
+  ) {
+    return null
+  }
+  const payments: ExceptionPayment[] = []
+  for (const raw of e.payments) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const p = raw as Record<string, unknown>
+    if (
+      (p.kind !== 'allocated' && p.kind !== 'late' && p.kind !== 'after_paid') ||
+      !nano(p.amount_nano) ||
+      typeof p.chain_time !== 'string' ||
+      !TS_RE.test(p.chain_time) ||
+      typeof p.tx_ref !== 'string' ||
+      p.tx_ref.length === 0 ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(p.tx_ref)
+    ) {
+      return null
+    }
+    const payment: ExceptionPayment =
+      typeof p.observed_at === 'string' && TS_RE.test(p.observed_at)
+        ? { kind: p.kind, amount_nano: p.amount_nano, chain_time: p.chain_time, observed_at: p.observed_at, tx_ref: p.tx_ref }
+        : { kind: p.kind, amount_nano: p.amount_nano, chain_time: p.chain_time, tx_ref: p.tx_ref }
+    payments.push(payment)
+  }
+  return {
+    requested_nano: e.requested_nano,
+    applied_nano: e.applied_nano,
+    extra_nano: e.extra_nano,
+    late_nano: e.late_nano,
+    late_count: e.late_count,
+    after_paid_nano: e.after_paid_nano,
+    after_paid_count: e.after_paid_count,
+    payments,
+    truncated: e.truncated,
+  }
 }
 
 function parseRosterEntry(raw: unknown): CustomerRosterEntry | null | undefined {
@@ -615,7 +677,11 @@ export function parseServerMessage(rawData: unknown): ServerMessage | null {
     const order = parseHistoryOrder(record.order)
     const reconciliation = parseReconciliation(record.reconciliation)
     if (!order || !reconciliation) return null
-    return { type: 'order_detail', order, reconciliation }
+    // M12 (docs/88 §2.1): the exceptions object is optional; malformed => dropped (M11 detail).
+    const exceptions = parseOrderExceptions(record.exceptions)
+    const detail: OrderDetailMessage = { type: 'order_detail', order, reconciliation }
+    if (exceptions !== null) detail.exceptions = exceptions
+    return detail
   }
 
   if (record.type === 'error') {

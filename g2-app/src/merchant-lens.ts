@@ -64,7 +64,7 @@ import {
 } from './merchant-model'
 import { formatGram, isValidNanoString } from './money'
 import type { MerchantSummary } from './merchant-contract'
-import type { FrontendScreen, OrderSnapshot } from './types'
+import type { FrontendScreen, OrderExceptions, OrderSnapshot } from './types'
 
 export interface MerchantLensInput {
   readonly screen: MerchantScreenId
@@ -81,6 +81,19 @@ export interface MerchantLensInput {
    * `MerchantApp` while the Animations preference is on and OS reduced motion is off.
    */
   readonly motion?: MerchantMotionFrame | null
+  /**
+   * M12 (docs/88 §4.A): the expiration notice currently on the lens (`null`/absent = none).
+   * While set, the three regions show ONLY the notice text; rows, focus and commands of the
+   * screen beneath stay exactly as they are (the notice adds no command).
+   */
+  readonly expiryNotice?: ExpiryNoticeView | null
+}
+
+/** M12: the notice payload the lens needs (the expired order's amount and customer). */
+export interface ExpiryNoticeView {
+  readonly code: string
+  readonly amountNano: string
+  readonly customer: string
 }
 
 export interface MerchantLensViewModel extends LensViewModel {
@@ -392,6 +405,98 @@ export function accentHeroLine(kind: MerchantMotionKind, hero: string): string |
   if (hero.length === 0) return null
   const accented = kind === 'paid' ? `* ${hero} *` : `> ${hero} <`
   return accented.length <= LENS_SINGLE_LINE_BUDGET ? accented : null
+}
+
+// ---------------------------------------------------------------------------
+// M12 glasses expiration notice (docs/88 §4.A)
+// ---------------------------------------------------------------------------
+
+/**
+ * The middle notice line `<amount> | <customer>`, longest first, never truncated: the real
+ * amount and handle must both fit the 28-character line, or the line degrades to the amount
+ * alone (the full detail stays on the queue/history screens). A compact `1G` keeps more
+ * handles on the line; an unrenderable handle never blocks the amount.
+ */
+export function expiryNoticeMidCandidates(notice: ExpiryNoticeView): Array<string | null> {
+  const amount = gramLabel(notice.amountNano)
+  const amountNum = gramNumber(notice.amountNano)
+  const handle = lensHandle(notice.customer)
+  if (handle === null) {
+    return [amount, amountNum ? `${amountNum} GRAM` : null, 'Amount: see companion']
+  }
+  return [
+    amount ? `${amount} | ${handle}` : null,
+    amountNum ? `${amountNum}G | ${handle}` : null,
+    amountNum ? `${amountNum} | ${handle}` : null,
+    amount,
+    amountNum ? `${amountNum} GRAM` : null,
+    'Amount: see companion',
+  ]
+}
+
+/**
+ * The complete notice regions (docs/88 §4.A, printable ASCII, within the lens budgets):
+ * status `ORDER EXPIRED`, primary `<amount> | <@customer>` / `Payment not received`, and a
+ * blank footer (the notice adds no command; the row footer of the screen beneath is
+ * replaced, never shown under the notice). The lens text the companion mirror shows is
+ * the same by construction.
+ */
+export function expiryNoticeScreenText(b: LineBuilder, notice: ExpiryNoticeView): ScreenText {
+  return {
+    status: [b.normal('status', ['ORDER EXPIRED'])],
+    primary: [
+      b.normal('primary[0]', expiryNoticeMidCandidates(notice)),
+      b.normal('primary[1]', ['Payment not received']),
+    ],
+    l2Override: null,
+    footer: [normalLine(''), normalLine('')],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// M12 transaction exceptions on the lens detail page (docs/88 §4.B)
+// ---------------------------------------------------------------------------
+
+/**
+ * A short late/after-paid/extra line for the lens order detail page, longest first, within
+ * the 28-character budget; `null` when there is nothing exceptional to say (and for a PAID
+ * order whose extra the hero line already shows). The full breakdown stays on the companion.
+ */
+export function exceptionShortLine(ex: OrderExceptions | null, orderWord: string): Array<string | null> | null {
+  if (ex === null) return null
+  const late = ex.late_count
+  const after = ex.after_paid_count
+  const lateGram = gramNumber(ex.late_nano)
+  const afterGram = gramNumber(ex.after_paid_nano)
+  const extraGram = gramNumber(ex.extra_nano)
+  if (late > 0 && after > 0) {
+    return [
+      `${late} LATE +${after} AFTER PAID`,
+      `${late} LATE | ${after} AFTER`,
+      `${late + after} PAYMENTS: SEE PHONE`,
+    ]
+  }
+  if (late > 0) {
+    return [
+      lateGram ? `${late} LATE ${lateGram} GRAM` : null,
+      `${late} LATE | STAYS EXPIRED`,
+      `${late} LATE PAYMENT${late === 1 ? '' : 'S'}`,
+      `${late} LATE`,
+    ]
+  }
+  if (after > 0) {
+    return [
+      afterGram ? `${after} AFTER PAID ${afterGram} GRAM` : null,
+      afterGram ? `${after} AFTER PAID ${afterGram}G` : null,
+      `${after} AFTER PAID`,
+    ]
+  }
+  const hasExtra =
+    isValidNanoString(ex.extra_nano) && BigInt(ex.extra_nano) > 0n && extraGram !== null && orderWord !== 'PAID'
+  if (hasExtra) {
+    return [`+${extraGram} EXTRA RECEIVED`, `+${extraGram} EXTRA`, 'EXTRA RECEIVED']
+  }
+  return null
 }
 
 function problemTitle(kind: string): string {
@@ -1196,6 +1301,9 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const word = statusWord(order, input.nowMs)
   if (detail.page === 1) {
     const customer = orderCustomerLine(b, order, word === 'PAID')
+    // M12 (docs/88 §4.B): a short late/after-paid/extra line where it fits - footer line 2
+    // (a navigation notice still wins, like every other footer override).
+    const exceptionLine = exceptionShortLine(detail.exceptions, word)
     return {
       status: [
         b.normal('status', [
@@ -1207,7 +1315,7 @@ function buildDetail(b: LineBuilder, input: MerchantLensInput): ScreenText {
         ]),
       ],
       primary: [b.normal('primary[0]', orderHeroCandidates(order, word)), customer.line],
-      l2Override: null,
+      l2Override: input.nav.notice ? [input.nav.notice] : exceptionLine,
     }
   }
   const terminalTime = historyWhen(order.terminal_at ?? order.paid_at ?? order.cancelled_at, input.flow)
@@ -1911,7 +2019,11 @@ function decorateMotion(
 /** Pure merchant state -> three-region view model (shared by native + companion). */
 export function buildMerchantLensView(input: MerchantLensInput): MerchantLensViewModel {
   const b = new LineBuilder()
-  const text = buildScreenText(b, input)
+  // M12 (docs/88 §4.A): while the expiration notice is on the lens its text REPLACES the
+  // screen text; rows, focus and commands beneath stay untouched (the notice adds none).
+  const text = input.expiryNotice
+    ? expiryNoticeScreenText(b, input.expiryNotice)
+    : buildScreenText(b, input)
   const clamp = CLAMPED_FOCUS_SCREENS.has(input.screen)
   const footer =
     customFooter(b, input) ?? text.footer ?? footerLines(b, input.rows, input.focusIndex, clamp, text.l2Override)
@@ -1931,12 +2043,13 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
 
   // Delivery identity, confirmability and budgets come from the STATIC frame only: a
   // decorative frame never changes what a Tap on [Send Request] confirms (docs/29 M5C).
+  // The M12 notice replaces the text and is never decorated (no animation, docs/88 §4.A).
   const staticRegions = Object.freeze({
     status: joinLines(staticLines.status),
     primary: joinLines(staticLines.primary),
     footer: joinLines(staticLines.footer),
   })
-  const decorated = decorateMotion(input, staticLines, violations.length === 0)
+  const decorated = input.expiryNotice ? null : decorateMotion(input, staticLines, violations.length === 0)
   const lines = decorated?.lines ?? staticLines
   const regions = decorated
     ? Object.freeze({

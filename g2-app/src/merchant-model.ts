@@ -24,6 +24,7 @@ import {
   MAX_ORDER_NANO,
   type ConfirmDraftMessage,
   type CustomerRosterEntry,
+  type OrderExceptions,
   type OrderReconciliation,
   type OrderSnapshot,
   type VoiceNavigateTarget,
@@ -332,6 +333,11 @@ export interface DetailContext {
   readonly audit: DetailAudit
   /** M7C (d) read-only provenance; `null` until `order_detail` for THIS code arrives. */
   readonly reconciliation: OrderReconciliation | null
+  /**
+   * M12 (docs/88 §2.1): the optional `exceptions` object of the latest `order_detail` for
+   * this code; `null` on an older server (the lens then keeps the exact M11 detail).
+   */
+  readonly exceptions: OrderExceptions | null
 }
 
 /** M7C (c) cross-day history paging state (only used with the `list_orders` capability). */

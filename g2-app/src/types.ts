@@ -182,6 +182,46 @@ export type OrderReconciliation =
   | { kind: 'delayed_confirmation'; chain_time: string; processed_at: string }
   | { kind: 'allocation_correction'; chain_time: string; observed_at: string; corrected_at: string }
 
+// ---------------------------------------------------------------------------
+// M12 (docs/88 §2.1): optional `order_detail.exceptions`
+// ---------------------------------------------------------------------------
+
+/** Ledger-row classification of an exceptional payment (docs/88 §2.1; display only). */
+export type ExceptionPaymentKind = 'allocated' | 'late' | 'after_paid'
+
+/** One ledger row referenced by this order: kind, amount, chain time and `tx_ref` (display only). */
+export interface ExceptionPayment {
+  readonly kind: ExceptionPaymentKind
+  readonly amount_nano: string
+  readonly chain_time: string
+  readonly observed_at?: string
+  /** Last 8 characters of the transaction hash (display only; never a full hash). */
+  readonly tx_ref: string
+}
+
+/**
+ * The optional `exceptions` object the backend MAY add to `order_detail` (docs/88 §2.1).
+ * Older servers omit it; the client then keeps the exact M11 detail. Amounts are decimal
+ * nano strings; counts are integers. Read-only and display-only.
+ */
+export interface OrderExceptions {
+  /** The order's `amount_nano`. */
+  readonly requested_nano: string
+  /** Ledger rows allocated to this order (equals the order's `received_nano`). */
+  readonly applied_nano: string
+  /** Overpayment above the requested amount (never counted in sales totals). */
+  readonly extra_nano: string
+  /** Sum / count of `late` rows (arrived after expiry or cancellation; never allocated). */
+  readonly late_nano: string
+  readonly late_count: number
+  /** Sum / count of `after_paid` rows (arrived after the order was already paid). */
+  readonly after_paid_nano: string
+  readonly after_paid_count: number
+  /** Referenced ledger rows, oldest first, at most 20 (`truncated` true when more exist). */
+  readonly payments: readonly ExceptionPayment[]
+  readonly truncated: boolean
+}
+
 /** M7C (c) `list_orders` reply. `before` echoes the request cursor (null = first page). */
 export interface OrdersPageMessage {
   type: 'orders_page'
@@ -195,6 +235,8 @@ export interface OrderDetailMessage {
   type: 'order_detail'
   order: OrderSnapshot
   reconciliation: OrderReconciliation
+  /** M12 (docs/88 §2.1): optional; an older server omits it and the client keeps the M11 detail. */
+  exceptions?: OrderExceptions
 }
 
 export interface SnapshotMessage {

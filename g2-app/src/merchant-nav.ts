@@ -93,6 +93,13 @@ import {
 } from './merchant-model'
 import { ASSISTANT_LONG_PRESS_ENABLED } from './assistant-contract'
 import { computeDisplayRefs } from './codes'
+import {
+  createExpiryNoticeTracker,
+  detectExpiryNotices,
+  expiryNoticeBusy,
+  EXPIRY_NOTICE_DURATION_MS,
+  type ExpiryNotice,
+} from './expiry-notice'
 import { isValidNanoString } from './money'
 import type {
   AssistantAnswerMessage,
@@ -133,6 +140,8 @@ export interface MerchantAppOptions extends Omit<TillFlowOptions, 'onChange' | '
   onRetryConnection?: () => void
   /** Display-only mirror of the bridge gates (Settings P2). Defaults to all off. */
   gates?: Partial<MerchantGateFlags>
+  /** M12: fixed display period of the lens expiration notice (docs/88 §4.A). */
+  expiryNoticeDurationMs?: number
 }
 
 /** Native menu item ids (only when the menu gate is enabled; never financial). */
@@ -219,9 +228,18 @@ export class MerchantApp {
   private motion: (MerchantMotionFrame & { readonly key: string }) | null = null
   private motionGeneration = 0
   private motionTimers: Array<ReturnType<typeof setTimeout>> = []
+  /**
+   * M12 (docs/88 §4.A): the lens expiration notice. Session-scoped detection/queue state
+   * plus the notice currently on screen and its fixed timer. Display only: it never changes
+   * route, rows, focus or commands, and adds no command.
+   */
+  private expiryTracker = createExpiryNoticeTracker()
+  private expiryShowing: ExpiryNotice | null = null
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly expiryNoticeDurationMs: number
 
   constructor(options: MerchantAppOptions) {
-    const { onChange, onRetryConnection, gates, ...storeOptions } = options
+    const { onChange, onRetryConnection, gates, expiryNoticeDurationMs, ...storeOptions } = options
     this.onChange = onChange
     this.onRetryConnection = onRetryConnection
     this.sendRawCommand = storeOptions.sendCommand
@@ -231,6 +249,7 @@ export class MerchantApp {
       clearTimeout: handle => globalThis.clearTimeout(handle),
     }
     this.celebrationDurationMs = options.celebrationDurationMs ?? DEFAULT_CELEBRATION_DURATION_MS
+    this.expiryNoticeDurationMs = expiryNoticeDurationMs ?? EXPIRY_NOTICE_DURATION_MS
     this.nav = initialNavState()
     this.store = new TillFlowStore({
       ...storeOptions,
@@ -334,6 +353,7 @@ export class MerchantApp {
         this.motion !== null && MERCHANT_MOTION_SCREEN[this.motion.kind] === screen
           ? { kind: this.motion.kind, frame: this.motion.frame, generation: this.motion.generation }
           : null,
+      expiryNotice: this.expiryShowing,
     })
     return {
       flow,
@@ -529,6 +549,7 @@ export class MerchantApp {
           celebration: null,
         })
       }
+      this.reconcileExpiry(flow)
       this.reanchorFocus(flow)
       return
     }
@@ -603,6 +624,7 @@ export class MerchantApp {
       if (fresh) this.setNav({ detail: { ...this.nav.detail, order: fresh } })
     }
 
+    this.reconcileExpiry(flow)
     this.reanchorFocus(flow)
   }
 
@@ -615,6 +637,79 @@ export class MerchantApp {
     if (id !== this.nav.focusId || idx !== this.nav.focusIndexHint) {
       this.setNav({ focusId: id, focusIndexHint: idx })
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // M12 glasses expiration notice (docs/88 §4.A)
+  // -------------------------------------------------------------------------
+
+  /** True while an Ask Till voice phase or result view is on screen. */
+  private expiryVoiceActive(flow: TillFlowState): boolean {
+    return this.nav.voice.phase !== 'IDLE' || flow.voice !== null
+  }
+
+  /** True while the notice must wait: guard, card/celebration, voice phase, charge editing. */
+  private expiryBusy(flow: TillFlowState): boolean {
+    return expiryNoticeBusy({
+      route: this.nav.route,
+      guardActive: this.effectiveScreen(flow) !== this.nav.route,
+      voiceActive: this.expiryVoiceActive(flow),
+    })
+  }
+
+  private clearExpiryTimer(): void {
+    if (this.expiryTimer !== null) {
+      this.scheduler.clearTimeout(this.expiryTimer)
+      this.expiryTimer = null
+    }
+  }
+
+  /** Stops the showing notice (it has been seen; its code stays deduplicated this session). */
+  private dismissExpiryNotice(): void {
+    this.clearExpiryTimer()
+    this.expiryShowing = null
+  }
+
+  /** True when a notice was showing (the caller then re-renders; the gesture is consumed). */
+  private dismissExpiryNoticeIfShowing(): boolean {
+    if (this.expiryShowing === null) return false
+    this.dismissExpiryNotice()
+    return true
+  }
+
+  /** Shows the next queued notice when the seller is idle; starts its fixed timer. */
+  private pumpExpiryNotice(): void {
+    if (this.exited || this.expiryShowing !== null) return
+    const flow = this.store.getState()
+    if (this.expiryBusy(flow)) return
+    const next = this.expiryTracker.queue.shift()
+    if (next === undefined) return
+    this.expiryShowing = next
+    this.clearExpiryTimer()
+    this.expiryTimer = this.scheduler.setTimeout(() => {
+      this.expiryTimer = null
+      this.expiryShowing = null
+      // Fixed period elapsed: return to the screen beneath (it never moved), then show
+      // the next queued notice when the seller is idle.
+      this.pumpExpiryNotice()
+      this.emit()
+    }, this.expiryNoticeDurationMs)
+  }
+
+  /** One reconciliation pass: yield to busy screens, detect new expiries, pump the queue. */
+  private reconcileExpiry(flow: TillFlowState): void {
+    if (this.expiryShowing !== null && this.expiryBusy(flow)) {
+      // A card / voice phase / edit screen arrived: the notice never interrupts it.
+      this.dismissExpiryNotice()
+    }
+    detectExpiryNotices(this.expiryTracker, flow.openOrders, flow.recentTerminalOrders)
+    this.pumpExpiryNotice()
+  }
+
+  /** Drops every queued notice (kept for explicit exits; `expired` is never factually stale). */
+  private dropExpiryNotices(): void {
+    this.expiryTracker.queue.length = 0
+    this.dismissExpiryNotice()
   }
 
   // -------------------------------------------------------------------------
@@ -652,6 +747,9 @@ export class MerchantApp {
       this.historyRefsBase = null
       this.historyRefs = null
       this.clearCelebrationTimer()
+      // M12: a fresh session re-arms the expiration notice per docs/88 §4.A ("per session").
+      this.expiryTracker = createExpiryNoticeTracker()
+      this.dismissExpiryNotice()
       this.store.resetAllSessionState(message)
     })
   }
@@ -817,6 +915,8 @@ export class MerchantApp {
           order: fresh ?? { ...message.order },
           audit: 'loaded',
           reconciliation: message.reconciliation,
+          // M12 (docs/88 §2.1): optional; `null` on an older server keeps the M11 detail.
+          exceptions: message.exceptions ?? null,
         },
       })
     })
@@ -948,7 +1048,10 @@ export class MerchantApp {
         voiceId: message.voice_id,
         query: message.query,
         title: message.title,
-        lines: [...message.lines],
+        // M12 (docs/87 observation 4): an EMPTY sent line carries nothing to read; it is
+        // dropped here so it can never produce a blank answer page. Non-empty lines stay
+        // exactly as sent (their text is unchanged, so no pinned expectation moves).
+        lines: message.lines.filter(line => line.length > 0),
         items: message.items.map(item => ({ ...item })),
         transcript: message.transcript,
         simulation: message.simulation || v.simulation,
@@ -1081,8 +1184,17 @@ export class MerchantApp {
     // M10 phase 2: input always wins over decoration: the gesture is handled exactly as with
     // Animations off (the frame it produces is static), never delayed.
     const settled = this.cancelMotion()
+    // M12: a scroll while the expiration notice is on the lens only dismisses it (docs/88
+    // §4.A "all gestures outside the notice" stay untouched; the notice adds no command).
+    if (this.dismissExpiryNoticeIfShowing()) {
+      this.emit()
+      return
+    }
     this.scrollInner(direction)
     if (settled) this.emitIfChanged()
+    // M12: a scroll cannot leave a busy screen, but a deferred notice may be waiting.
+    this.pumpExpiryNotice()
+    this.emitIfChanged()
   }
 
   private scrollInner(direction: -1 | 1): void {
@@ -1113,8 +1225,18 @@ export class MerchantApp {
   handleTap(): void {
     if (this.exited) return
     const settled = this.cancelMotion()
+    // M12 (docs/88 §4.A): a Tap while the expiration notice is on the lens dismisses it
+    // early and is CONSUMED - the row beneath is never activated under the notice.
+    if (this.dismissExpiryNoticeIfShowing()) {
+      this.emit()
+      return
+    }
     this.tapInner()
     if (settled) this.emitIfChanged()
+    // M12: the tap may have LEFT a busy screen (a card, voice or the charge editor); a
+    // deferred expiration notice is shown the moment the seller is idle again.
+    this.pumpExpiryNotice()
+    this.emitIfChanged()
   }
 
   private tapInner(): void {
@@ -1552,6 +1674,7 @@ export class MerchantApp {
           order,
           audit: requested === null ? 'snapshot' : requested ? 'loading' : 'unavailable',
           reconciliation: null,
+          exceptions: null,
         },
       })
     })
@@ -1588,6 +1711,9 @@ export class MerchantApp {
   handleDoubleTapExit(): void {
     this.clearCelebrationTimer()
     this.cancelMotion()
+    // M12: the seller explicitly exited; queued expiration notices are dropped (the codes
+    // stay deduplicated for the rest of the session).
+    this.dropExpiryNotices()
     this.batch(() => {
       // Closes the mic first and discards transient voice state (never navigation).
       this.store.handleDoubleTapExit()
@@ -1599,6 +1725,7 @@ export class MerchantApp {
   markSystemExit(label: string): void {
     this.clearCelebrationTimer()
     this.cancelMotion()
+    this.dropExpiryNotices()
     this.store.markSystemExit(label)
     this.exited = true
     this.emit()
@@ -1746,6 +1873,7 @@ export class MerchantApp {
   dispose(): void {
     this.clearCelebrationTimer()
     this.cancelMotion()
+    this.dropExpiryNotices()
     this.store.dispose()
   }
 

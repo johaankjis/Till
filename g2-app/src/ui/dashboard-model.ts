@@ -20,6 +20,7 @@ import { formatGram, isValidNanoString } from '../money'
 import type {
   CustomerRosterEntry,
   OrderDetailMessage,
+  OrderExceptions,
   OrderReconciliation,
   OrderSnapshot,
   OrdersPageMessage,
@@ -431,6 +432,203 @@ export function reconciliationLabel(r: OrderReconciliation): string {
   }
 }
 
+/**
+ * M12 (docs/88 §4.B): the reconciliation caption with the optional `exceptions` (docs/88
+ * §2.1). `Standard settlement` is REPLACED on an order whose late or after-paid count is
+ * greater than 0 (docs/87 observation 2: it was misleading); every other provenance label
+ * stays, and without `exceptions` (an older server) the M11 caption is kept verbatim.
+ */
+export function settlementCaption(r: OrderReconciliation, exceptions: OrderExceptions | null): string {
+  const exceptional =
+    exceptions !== null && exceptions.late_count + exceptions.after_paid_count > 0
+  if (exceptional && r.kind === 'standard') {
+    return 'From the payment watcher: exceptional payments recorded — see the payment exceptions below.'
+  }
+  return `From the payment watcher: ${reconciliationLabel(r)}`
+}
+
+// ---------------------------------------------------------------------------
+// M12 transaction exceptions (docs/88 §2.1 + §4.B)
+// ---------------------------------------------------------------------------
+
+/** The distinct merchant-facing exception states (docs/88 §4.B). */
+export type ExceptionState =
+  | 'normal'
+  | 'partial'
+  | 'excess'
+  | 'late'
+  | 'after_paid'
+  | 'late_and_after_paid'
+
+function nanoGt(value: string, than: bigint): boolean {
+  return isValidNanoString(value) && BigInt(value) > than
+}
+
+function nanoOf(value: string): bigint | null {
+  return isValidNanoString(value) ? BigInt(value) : null
+}
+
+/** Gram text (`4 GRAM`) or `null` for a malformed amount (never a guess). */
+function gramText(value: string): string | null {
+  return isValidNanoString(value) ? formatGram(value, { includeAsset: true }) : null
+}
+
+/**
+ * The exception state of an order, in priority order: late/after-paid money first (it
+ * REPLACES the misleading normal copy), then excess, then a partial application, else a
+ * normal settlement.
+ */
+export function exceptionState(ex: OrderExceptions): ExceptionState {
+  if (ex.late_count > 0 && ex.after_paid_count > 0) return 'late_and_after_paid'
+  if (ex.late_count > 0) return 'late'
+  if (ex.after_paid_count > 0) return 'after_paid'
+  if (nanoGt(ex.extra_nano, 0n)) return 'excess'
+  const requested = nanoOf(ex.requested_nano)
+  const applied = nanoOf(ex.applied_nano)
+  if (requested !== null && applied !== null && applied < requested) return 'partial'
+  return 'normal'
+}
+
+/** One referenced ledger row, merchant-facing (kind, amount, time, `tx_ref`; display only). */
+export interface ExceptionPaymentView {
+  readonly kind: string
+  readonly kindLabel: string
+  readonly amountNano: string
+  readonly amountGram: string
+  readonly time: string
+  readonly txRef: string
+  /** Late and after-paid rows arrived outside the sale: they need the merchant's attention. */
+  readonly needsAttention: boolean
+}
+
+export interface ExceptionDetailView {
+  readonly state: ExceptionState
+  /** The pill tone of the exceptions block (success / warning / danger). */
+  readonly tone: PillTone
+  readonly title: string
+  /** Neutral sentences; NEVER implies an automatic refund. */
+  readonly lines: readonly string[]
+  /** True when money outside the sale was received: the neutral refund note is shown. */
+  readonly refundNote: boolean
+  readonly requestedGram: string | null
+  readonly appliedGram: string | null
+  readonly extraGram: string | null
+  readonly payments: readonly ExceptionPaymentView[]
+  readonly truncated: boolean
+  readonly attentionCount: number
+}
+
+/** The neutral refund line (docs/88 §4.B): never implies an automatic refund. */
+export const REFUND_NOTE = 'Handle any refund outside Till.'
+
+const PAYMENT_KIND_LABELS: Readonly<Record<string, string>> = {
+  allocated: 'Allocated',
+  late: 'Late',
+  after_paid: 'After paid',
+}
+
+/**
+ * The merchant-facing exceptions block for the companion detail panel (docs/88 §4.B).
+ * Pure: distinct copy per state, requested/applied/extra kept separate, the payments list
+ * (kind, amount, time, `tx_ref`), and the neutral refund line for money outside the sale.
+ */
+export function buildExceptionDetail(
+  ex: OrderExceptions,
+  order: Pick<OrderSnapshot, 'status'>,
+  timeZone: string,
+): ExceptionDetailView {
+  const state = exceptionState(ex)
+  const requested = gramText(ex.requested_nano)
+  const applied = gramText(ex.applied_nano)
+  const extra = gramText(ex.extra_nano)
+  const lateGram = gramText(ex.late_nano)
+  const afterGram = gramText(ex.after_paid_nano)
+  const requestedNano = nanoOf(ex.requested_nano)
+  const appliedNano = nanoOf(ex.applied_nano)
+  const remaining =
+    requestedNano !== null && appliedNano !== null && requestedNano > appliedNano
+      ? formatGram((requestedNano - appliedNano).toString(10), { includeAsset: true })
+      : null
+  const terminal = order.status === 'expired' || order.status === 'cancelled'
+  const plural = (n: number): string => (n === 1 ? '' : 's')
+  const lines: string[] = []
+  let refundNote = false
+  switch (state) {
+    case 'late':
+      lines.push(
+        `${ex.late_count} late payment${plural(ex.late_count)} totalling ${lateGram ?? 'an unreadable amount'} arrived after the order expired.`,
+      )
+      lines.push('The order stays expired.')
+      refundNote = true
+      break
+    case 'after_paid':
+      lines.push(
+        `${ex.after_paid_count} payment${plural(ex.after_paid_count)} totalling ${afterGram ?? 'an unreadable amount'} arrived after the order was already paid.`,
+      )
+      refundNote = true
+      break
+    case 'late_and_after_paid':
+      lines.push(
+        `${ex.late_count} late payment${plural(ex.late_count)} totalling ${lateGram ?? 'an unreadable amount'} arrived after the order expired.`,
+        `${ex.after_paid_count} payment${plural(ex.after_paid_count)} totalling ${afterGram ?? 'an unreadable amount'} arrived after the order was already paid.`,
+      )
+      lines.push('The order stays expired.')
+      refundNote = true
+      break
+    case 'excess':
+      lines.push(
+        `Requested ${requested ?? '?'}; applied ${applied ?? '?'}.`,
+        `${extra ?? '?'} extra was received above the requested amount.`,
+      )
+      refundNote = true
+      break
+    case 'partial':
+      lines.push(`Applied ${applied ?? '?'} of the requested ${requested ?? '?'}.`)
+      lines.push(
+        terminal
+          ? 'The order stays closed; the remainder was never received.'
+          : `${remaining ?? '?'} is still due.`,
+      )
+      break
+    case 'normal':
+      lines.push(`Requested ${requested ?? '?'}; applied ${applied ?? '?'}.`, 'No exceptional payments.')
+      break
+  }
+  const payments: ExceptionPaymentView[] = ex.payments.map(p => ({
+    kind: p.kind,
+    kindLabel: PAYMENT_KIND_LABELS[p.kind] ?? p.kind,
+    amountNano: p.amount_nano,
+    amountGram: formatGram(p.amount_nano, { includeAsset: true }),
+    time: formatTimeInZone(p.chain_time, timeZone),
+    txRef: p.tx_ref,
+    needsAttention: p.kind === 'late' || p.kind === 'after_paid',
+  }))
+  return {
+    state,
+    tone: state === 'normal' ? 'success' : state === 'partial' ? 'warning' : state === 'excess' ? 'warning' : 'danger',
+    title:
+      state === 'normal'
+        ? 'Settled in full'
+        : state === 'partial'
+          ? 'Partial payment'
+          : state === 'excess'
+            ? 'Overpaid'
+            : state === 'late'
+              ? 'Late payment after expiry'
+              : state === 'after_paid'
+                ? 'Payment after paid'
+                : 'Late and after-paid payments',
+    lines,
+    refundNote,
+    requestedGram: requested,
+    appliedGram: applied,
+    extraGram: extra,
+    payments,
+    truncated: ex.truncated,
+    attentionCount: payments.filter(p => p.needsAttention).length,
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Developer-mode mock payment gate (§2.8 / §4.3)
 // ---------------------------------------------------------------------------
@@ -536,6 +734,8 @@ export interface DashboardDetail {
   readonly order: OrderSnapshot
   readonly audit: DetailAuditState
   readonly reconciliation: OrderReconciliation | null
+  /** M12 (docs/88 §2.1): the optional exceptions of the accepted `order_detail`; null on older servers. */
+  readonly exceptions: OrderExceptions | null
   /** Set when the panel was opened from a problem row (kind + message shown verbatim). */
   readonly problem: ResolvedProblem | null
 }
@@ -555,6 +755,7 @@ export function openDashboardDetail(
     order,
     audit: getOrderSent === null ? 'snapshot' : getOrderSent ? 'loading' : 'unavailable',
     reconciliation: null,
+    exceptions: null,
     problem,
   }
 }
@@ -577,6 +778,8 @@ export function acceptDashboardOrderDetail(
       order: freshOrder ?? message.order,
       audit: 'loaded',
       reconciliation: message.reconciliation,
+      // M12 (docs/88 §2.1): optional; null keeps the exact M11 detail (older server).
+      exceptions: message.exceptions ?? null,
     },
     accepted: true,
   }
