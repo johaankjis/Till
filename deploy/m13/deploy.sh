@@ -6,6 +6,7 @@
 #   4 verify the RC backend (probe, ledger, webhook)   5 companion/gateway swap (merchant console routes)
 #   6 poll, restart once, prove preservation
 #   key --issue-seller-1-console-key   OPTIONAL, separate: seller 1's console key into a NEW 0600 file
+#   resume-3   recovery ONLY for a stage 3 that stopped after a successful migration (never migrates again)
 #   rollback [--accept-loss]   stop the RC, backup-check, restore the verified v5 backup (the v7 file is kept,
 #                              renamed), start the recorded M7D images
 #   rollback-web               only the companion/gateway back to the recorded previous image
@@ -69,8 +70,10 @@ V7_TABLES="merchant_credentials merchant_profiles merchant_schema_origin provisi
 checksums() {
   sha256sum -c --quiet SHA256SUMS || die "package checksums do not match (a package file was altered or is missing)"
   test -f "till-m13-$SHORT-bundle.tar.gz" || die "no bundle for TARGET_SHA $SHA in this package"
-  echo "PASS package checksums"
+  echo "PASS package checksums (target $SHA${SCRIPTS_NOTE:-})"
 }
+SCRIPTS_NOTE=""
+if test -f SCRIPTS_SHA; then SCRIPTS_NOTE="; recovery scripts from $(cat SCRIPTS_SHA)"; fi
 need() { test -f "$WORK/stage$1.ok" || die "stage $1 has not passed"; }
 mark() { date -u +%FT%TZ > "$WORK/stage$1.ok"; echo "STAGE $1 PASS"; }
 origin() { cat "$TILL_ROOT/config/public-origin.txt"; }
@@ -205,26 +208,40 @@ readiness_gate() {  # file holding a readiness table; seller 1 must be watched a
 }
 
 backup_check() {  # output file; the RC backup-check of the live file against the verified v5 backup
+  # The backup is a WAL-mode SQLite file: even a read-only (mode=ro) open must create a -shm beside it, which a
+  # read-only bind mount forbids ("backup is not a readable SQLite database"). So the check reads a dedicated
+  # COPY in $WORK/check, owned by the runtime user and mounted READ-WRITE; $WORK/backup is never mounted. The copy
+  # must equal the verified backup byte for byte before AND after the check; only SQLite's -shm/-wal side files
+  # may appear in $WORK/check.
   local uid gid
   uid="$(runtime_owner)"; gid="$(runtime_group)"
   test -e "$WORK/check" || install -d -o "$uid" -g "$gid" -m 0700 "$WORK/check"
   test -e "$WORK/check/live-testnet.db" \
     || install -o "$uid" -g "$gid" -m 0600 "$WORK/backup/live-testnet.db" "$WORK/check/live-testnet.db"
-  cmp -s "$WORK/backup/live-testnet.db" "$WORK/check/live-testnet.db" || die "backup copy for backup-check differs"
-  EXTRA_MOUNT=(--mount "type=bind,src=$WORK/check,dst=/run/till-backup,readonly")
+  cmp -s "$WORK/backup/live-testnet.db" "$WORK/check/live-testnet.db" || die "backup copy for backup-check differs from the verified backup"
+  if test -s "$WORK/check/live-testnet.db-wal"; then die "non-empty -wal beside the backup-check copy"; fi
+  EXTRA_MOUNT=(--mount "type=bind,src=$WORK/check,dst=/run/till-backup")
   local rc=0
   till_py "$NEW_IMAGE" -m app.live backup-check --config "$CONFIG" --backup /run/till-backup/live-testnet.db \
     > "$1" 2> "$1.stderr" || rc=$?
   EXTRA_MOUNT=()
   echo "$rc" > "$1.exit"
+  cmp -s "$WORK/backup/live-testnet.db" "$WORK/check/live-testnet.db" || die "the backup-check copy changed during the check"
 }
 
 backup_check_gate() {  # output file of backup_check; allowed differences: only what the migration added
   python3 -I - "$1" "$(cat "$1.exit")" "$V7_TABLES" "${2:-strict}" <<'PY'
 import json, sys
 out, rc, v7, mode = sys.argv[1], int(sys.argv[2]), set(sys.argv[3].split()), sys.argv[4]
-d = json.load(open(out))
-assert rc in (0, 3), f"STOP: backup-check exit {rc}"
+err = open(out + ".stderr").read().strip()
+text = open(out).read()
+if rc not in (0, 3) or not text.strip():
+    print("backup-check stderr:", err or "(empty)", file=sys.stderr)
+    sys.exit(f"STOP: backup-check exit {rc}{' with no report' if not text.strip() else ''}; nothing was restored or started")
+try:
+    d = json.loads(text)
+except ValueError:
+    sys.exit("STOP: backup-check printed no JSON report")
 assert d["backup_verified"] is True and d["backup_schema_version"] == 5, "STOP: the backup is not a verified v5 file"
 diff = d["differences"]
 migration = v7 | {"till_schema_meta"}
@@ -335,6 +352,27 @@ preserved_gate() {  # compare the stage-1 snapshot with now
   grep -q ' till$' "$WORK/pre-cloudflared.txt" || die "no Till cloudflared process was recorded"
   echo "PASS non-Till containers, all cloudflared processes (Till tunnel PID unchanged), config files," \
        "secret file metadata and the database inode are unchanged"
+}
+
+finish_stage3() {  # stage 3 after a verified migration: read-only checks, source swap, start the RC
+  till_py "$NEW_IMAGE" -m app.live diagnose --config "$CONFIG" > "$WORK/diagnose.json" 2> "$WORK/readiness.txt"
+  readiness_gate "$WORK/readiness.txt"
+  till_py "$NEW_IMAGE" -m app.live audit --config "$CONFIG" > "$WORK/audit-3.txt"
+  grep -qF '(no provisioning audit records)' "$WORK/audit-3.txt" || { cat "$WORK/audit-3.txt" >&2; die "unexpected audit records"; }
+  echo "PASS audit: no provisioning record yet (merchant-key writes the first)"
+  backup_check "$WORK/backup-check-3.json"
+  backup_check_gate "$WORK/backup-check-3.json" strict || die "backup-check gate failed (see above); the RC was not started"
+  check_stopped compare "$(cat "$WORK/baseline.json")" > "$WORK/compare-3a.txt" || true
+  result_ok "$WORK/compare-3a.txt" "the read-only checks changed the migrated file"
+  mv "$TILL_ROOT/source" "$OLD_SRC"
+  mv "$NEW" "$TILL_ROOT/source"
+  echo "source: $(running_sha); M7D export kept at $OLD_SRC"
+  docker rm till6c-backend >/dev/null
+  start_backend "$NEW_IMAGE"
+  readiness_gate "$WORK/backend-start.log"
+  check_live compare "$(cat "$WORK/baseline.json")" > "$WORK/compare-3.txt" || true
+  result_ok "$WORK/compare-3.txt" "ledger changed across the backend swap"
+  mark 3
 }
 
 case "${1:-}" in
@@ -469,24 +507,36 @@ PY
   result_ok "$WORK/migrated.txt" "the migration changed an existing row, table or checkpoint"
   merchant_note "$WORK/migrated.txt"
   check_stopped facts > "$WORK/baseline.json"
-  till_py "$NEW_IMAGE" -m app.live diagnose --config "$CONFIG" > "$WORK/diagnose.json" 2> "$WORK/readiness.txt"
-  readiness_gate "$WORK/readiness.txt"
-  till_py "$NEW_IMAGE" -m app.live audit --config "$CONFIG" > "$WORK/audit-3.txt"
-  grep -qF '(no provisioning audit records)' "$WORK/audit-3.txt" || { cat "$WORK/audit-3.txt" >&2; die "unexpected audit records"; }
-  echo "PASS audit: no provisioning record yet (merchant-key writes the first)"
-  backup_check "$WORK/backup-check-3.json"
-  backup_check_gate "$WORK/backup-check-3.json" strict || die "backup-check gate failed (see above); the RC was not started"
-  check_stopped compare "$(cat "$WORK/baseline.json")" > "$WORK/compare-3a.txt" || true
-  result_ok "$WORK/compare-3a.txt" "the read-only checks changed the migrated file"
-  mv "$TILL_ROOT/source" "$OLD_SRC"
-  mv "$NEW" "$TILL_ROOT/source"
-  echo "source: $(running_sha); M7D export kept at $OLD_SRC"
-  docker rm till6c-backend >/dev/null
-  start_backend "$NEW_IMAGE"
-  readiness_gate "$WORK/backend-start.log"
-  check_live compare "$(cat "$WORK/baseline.json")" > "$WORK/compare-3.txt" || true
-  result_ok "$WORK/compare-3.txt" "ledger changed across the backend swap"
-  mark 3
+  finish_stage3
+  ;;
+resume-3)
+  # Recovery for exactly one state: stage 3 migrated the database (verified), then stopped before the source swap
+  # (e.g. the read-only backup-check mount of package 11d7ef4). Every fact is re-verified; the migration never reruns.
+  checksums; need 2
+  test ! -e "$WORK/stage3.ok" || die "stage 3 already passed; nothing to resume"
+  test -f "$WORK/backup.sha256" && sha256sum -c --quiet "$WORK/backup.sha256" || die "the verified v5 backup does not match backup.sha256"
+  head -n 1 "$WORK/migrate.txt" | grep -q '^Schema v7 ready' || die "migrate.txt does not show a completed migration"
+  test "$(grep -c '(identical)\.$' "$WORK/migrate.txt")" = 2 || die "migrate.txt does not report both digests (identical)"
+  [[ "$(tail -n 1 "$WORK/migrated.txt")" == "RESULT: PASS"* ]] || die "the migrated-rows gate (migrated.txt) did not pass"
+  test -f "$WORK/baseline.json" && test -f "$WORK/baseline-v5.json" || die "the stage 3 baselines are missing"
+  test "$(running_sha)" = "$OLD_SHA" || die "the running source export is not M7D $OLD_SHORT (the swap already happened?)"
+  test -d "$NEW" && test "$(cat "$NEW/RUNTIME_BASE_SHA")" = "$SHA" || die "$NEW is missing or not $SHA"
+  cmp -s operator-functions.sh "$NEW/deploy/m6c/operator-functions.sh" || die "the prepared export's helper differs from this package's"
+  test ! -e "$OLD_SRC" || die "$OLD_SRC exists"
+  image_gate "$NEW_IMAGE"
+  old_image_gate
+  docker container inspect till6c-backend >/dev/null 2>&1 || die "no till6c-backend container (expected the stopped M7D one)"
+  stopped_gate "$OLD_IMAGE"
+  python3 -I -c 'import sqlite3, sys; v = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro&immutable=1", uri=True).execute("PRAGMA user_version").fetchone()[0]; sys.exit(0 if v == 7 else f"STOP: live database is schema v{v}, not 7")' "$DB"
+  check_stopped compare "$(cat "$WORK/baseline.json")" > "$WORK/compare-resume.txt" || true
+  result_ok "$WORK/compare-resume.txt" "the database is not exactly what the migration produced (baseline.json)"
+  echo "PASS resume-3 preconditions: verified backup, completed migration ($(head -c 60 "$WORK/migrate.txt")...), migrated rows, schema v7 identical to the post-migration baseline, M7D stopped, source not swapped"
+  TS="$(date -u +%Y%m%dT%H%M%SZ)"
+  for f in "$WORK"/backup-check-3.json "$WORK"/backup-check-3.json.stderr "$WORK"/backup-check-3.json.exit; do
+    if test -e "$f"; then mv "$f" "$f.failed-$TS"; fi
+  done
+  echo "kept the failed backup-check output as backup-check-3.json*.failed-$TS"
+  finish_stage3
   ;;
 4)
   need 3
@@ -657,5 +707,5 @@ status)
   fi
   ;;
 *)
-  echo "usage: bash deploy.sh 1|2|3|4|5|6|key --issue-seller-1-console-key|rollback [--accept-loss]|rollback-web|status" >&2; exit 2 ;;
+  echo "usage: bash deploy.sh 1|2|3|resume-3|4|5|6|key --issue-seller-1-console-key|rollback [--accept-loss]|rollback-web|status" >&2; exit 2 ;;
 esac

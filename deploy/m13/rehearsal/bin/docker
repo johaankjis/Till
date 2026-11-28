@@ -16,8 +16,12 @@
   `getWebhookInfo` reply (URL = config PUBLIC_BASE_URL + /telegram/webhook unless RH_WEBHOOK_URL is set;
   RH_WEBHOOK_ERROR adds last_error_message), so the printed JSON is the real code's output.
 * Web "containers": gateway.py serving the image's build and routing what the image's nginx.conf proxies.
+* `readonly` bind mounts are ENFORCED: for the duration of each `run`, every readonly mount source (directory and
+  everything in it) loses its write bits, so nothing can create, change or delete a file there (e.g. SQLite's
+  -shm beside a WAL database), as on a real read-only mount. The exact modes are restored when the shim exits
+  (mtime, size, owner and inode are untouched, so the deployment's preservation snapshots are unaffected).
 """
-import hashlib, json, os, shutil, signal, subprocess, sys, time
+import atexit, hashlib, json, os, shutil, signal, stat, subprocess, sys, time
 if "RH_FULL_PATH" in os.environ:
     os.environ["PATH"] = os.environ["RH_FULL_PATH"]  # shim internals only; deploy.sh runs on the restricted PATH
 
@@ -88,6 +92,30 @@ def mounts(args):
         kv = dict(p.split("=", 1) for p in spec.split(",") if "=" in p)
         m[kv["dst"]] = kv["src"]
     return m
+
+
+def lock_readonly(args):
+    """Remove write permission from every readonly mount source for this command; restored at exit."""
+    saved = []
+    for spec in opts(args, "--mount"):
+        parts = spec.split(",")
+        if "readonly" not in parts and "ro" not in parts and "readonly=true" not in parts:
+            continue
+        src = dict(p.split("=", 1) for p in parts if "=" in p)["src"]
+        paths = [src]
+        for d, dirs, files in os.walk(src):
+            paths += [os.path.join(d, x) for x in dirs + files]
+        for path in paths:
+            if os.path.islink(path):
+                continue
+            mode = stat.S_IMODE(os.lstat(path).st_mode)
+            saved.append((path, mode))
+            os.chmod(path, mode & ~0o222)
+
+    def restore():
+        for path, mode in reversed(saved):
+            os.chmod(path, mode)
+    atexit.register(restore)
 
 
 def mapper(args):
@@ -249,6 +277,7 @@ if cmd == "build":
                          "labels": labels, "kind": kind, "dir": d}
     save(); print("[shim] built", tag); sys.exit(0)
 if cmd == "run":
+    lock_readonly(a)
     image = next(t for t in a if t in st["images"])
     i = a.index(image)
     head, rest = a[:i], a[i + 1:]
