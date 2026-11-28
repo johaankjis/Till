@@ -34,6 +34,18 @@ bash deploy.sh 6 2>&1 | tee -a deploy.log   # 120 s polling, one restart, preser
 
 Each stage prints `STAGE n PASS` and refuses to run before the previous one passed. Stop at the first `STOP:` line and send `deploy.log` plus `/DATA/AppData/till-demo/backups/m13-<short>/`. No secret is written there.
 
+### What stage 6's preservation proof checks
+
+It compares the stage 1 snapshot with now, lists **every** difference, then stops if any of them is fatal.
+
+- **Config file digests, secret file metadata and the database inode:** must be identical. Secret contents are never read.
+- **cloudflared:** every stage 1 process must still run with the same role, and the Till tunnel (metrics `127.0.0.1:18682`) must be exactly the stage 1 PID.
+  - A new Till-role process stops the stage.
+  - A new other cloudflared process is checked by its arguments only, which are never printed. If any argument references Till (`:18680`, `:18681`, `:18682`, or the public origin's host), the stage stops. Otherwise it is listed as `NOTE: … not started or touched by this package (left running)`.
+- **Non-Till containers:** every stage 1 container must be present with the same ID, name and state. New ones are listed as `NOTE` (ID and name).
+
+Stage 6 can be rerun after such a stop (stage 5 passed, the RC running). It keeps earlier `after-*` snapshots as `after-*.failed-<time>`, and it stops and starts the backend once more.
+
 ### What stage 3 checks
 
 1. Ledger preflight on the running M7D. Then stop it and confirm: no handle, no WAL.
