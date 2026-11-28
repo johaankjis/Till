@@ -6,7 +6,10 @@
  * touches storage at all), never put in a URL, never logged, and never part of `getState()`.
  *
  * The one-time registration key (docs/72 §2) is returned ONCE by `register()` and NOT
- * retained here: the companion shows it once; after "I have saved it" it is gone everywhere.
+ * retained here by default: the companion shows it once; after "I have saved it" it is
+ * gone everywhere. M10 (docs/77 §4.2) adds an explicit opt-in (`retainKey: true`) used
+ * only by the guided onboarding flow, which keeps the key in memory for the remaining
+ * steps — still never persisted, displayed again, or logged.
  */
 
 import type { FetchLike } from './api'
@@ -36,6 +39,18 @@ export interface MerchantConsoleState {
   readonly hasKey: boolean
   readonly profile: MerchantProfile | null
   readonly lastIssuedCode: IssuedPairingCode | null
+}
+
+/** `register()` options (M10, docs/77 §4.2). */
+export interface RegisterOptions {
+  /**
+   * Onboarding keeps the ONE-TIME registration key in memory for the remaining
+   * onboarding steps (invite link + pairing code). The key still never leaves
+   * `MerchantConsole` memory (docs/77 §2.7: no storage, URL, log or persistent UI);
+   * the DOM reveal is still destroy-on-Continue. Default `false`: the key is returned
+   * once and NOT retained (docs/72 §2, M9 U-11).
+   */
+  readonly retainKey?: boolean
 }
 
 export type ConsoleOk<T> = { ok: true; value: T }
@@ -113,13 +128,22 @@ export class MerchantConsole {
   }
 
   /**
-   * `POST /merchants/register`. The registration key is returned ONCE in the result; this
-   * console keeps NO copy. Key-material-like wallet input is refused before any network call.
+   * `POST /merchants/register`. The registration key is returned ONCE in the result.
+   * Key-material-like wallet input is refused before any network call. By default this
+   * console keeps NO copy of the key (docs/72 §2); with `retainKey: true` (M10 guided
+   * onboarding, docs/77 §4.2) the key is held IN MEMORY ONLY so the remaining onboarding
+   * steps can issue a pairing code — the DOM reveal is still destroy-on-Continue.
    */
-  async register(req: RegisterRequest): Promise<ConsoleResult<{ profile: MerchantProfile; merchantKey: string }>> {
+  async register(
+    req: RegisterRequest,
+    options?: RegisterOptions,
+  ): Promise<ConsoleResult<{ profile: MerchantProfile; merchantKey: string }>> {
     try {
       const res = await registerMerchant(this.apiBaseUrl, req, this.fetchImpl)
       this.profile = res.merchant
+      if (options?.retainKey === true) {
+        this.merchantKey = res.merchant_key
+      }
       this.emit()
       return { ok: true, value: { profile: res.merchant, merchantKey: res.merchant_key } }
     } catch (err) {
