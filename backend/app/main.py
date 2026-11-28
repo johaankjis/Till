@@ -189,12 +189,15 @@ class Runtime:
             if sid not in self.watches:
                 if self.config.simulation:
                     self.chain.add_account(self.engine.get_seller(sid)["wallet_address"])
-                elif sid != 1:
-                    # M11 (docs/84): every additional testnet merchant needs its own audited live
-                    # boundary (verified digest, matching immutable receiver, checkpoint) before its
-                    # watcher may poll. Seller 1 keeps the startup alignment check (and the M6C legacy
-                    # disclosure). Missing, simulated or inconsistent evidence refuses that merchant only.
-                    problem = self.engine.live_receiver_problem(sid)
+                else:
+                    # M11 (docs/84, review F-1): EVERY testnet merchant, seller 1 included, needs its own
+                    # audited live boundary (verified digest, matching immutable receiver, checkpoint)
+                    # before its watcher may poll or it may charge. The only other accepted evidence is
+                    # the genuine migrated M6C legacy disclosure of seller 1 (``legacy_unattested``).
+                    # Missing, simulated or inconsistent evidence refuses that merchant only.
+                    problem = None
+                    if self.engine.receiver_audit_state(sid) == self.engine.UNVERIFIED:
+                        problem = self.engine.live_receiver_problem(sid) or "receiver evidence does not verify"
                     if problem is not None:
                         if self.refused.get(sid) != problem:
                             logger.warning("Till merchant %s not watched: %s", sid, problem)
@@ -213,8 +216,8 @@ class Runtime:
 
     @property
     def primary_seller(self):
-        """Seller 1 (the pre-M9 single merchant) when watched, else the lowest watched id."""
-        if 1 in self.watches or not self.watches:
+        """Seller 1 (the pre-M9 single merchant) when watched or refused, else the lowest watched id."""
+        if 1 in self.watches or 1 in self.refused or not self.watches:
             return 1
         return min(self.watches)
 
@@ -807,8 +810,15 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
         receiver["synthetic"] = wallet in (SYNTHETIC_RECEIVER, SYNTHETIC_RECEIVER_2)
         receiver["owned_acknowledged"] = bool(config.receiver_owned) and wallet == config.canonical_receiver
         receiver["ownership_verified"] = False
-        if not config.simulation:
-            entry["configured"] = rt.engine.receiver_audit_state(seller) != rt.engine.UNVERIFIED
+        if not config.simulation and rt.engine.receiver_audit_state(seller) == rt.engine.UNVERIFIED:
+            entry["configured"] = False
+            # Review F-1: ``ready`` follows the per-merchant facts (same response shape).
+            report["requirements"].append({
+                "id": "receiver_unverified", "component": "payments", "blocking": True,
+                "message": ("This merchant's receiving account has no verified audited testnet boundary; it is "
+                            "not watched and cannot charge. Provision it with merchant-plan and "
+                            "merchant-provision.")})
+        report["ready"] = not any(item["blocking"] for item in report["requirements"])
 
     @app.post("/telegram/webhook")
     async def telegram_webhook(request: Request):
