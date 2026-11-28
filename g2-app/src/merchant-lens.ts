@@ -1648,7 +1648,18 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
           l2Override: notice,
         }
       }
-      const linesPages = Math.max(1, Math.ceil(a.lines.length / 2))
+      // M11 (docs/84): no blank first page - line pages only for actual lines.
+      if (a.lines.length === 0 && a.items.length === 0) {
+        return {
+          status: [b.normal('status', [`${ASK} ${a.title}`, `${ASK} ANSWER`])],
+          primary: [
+            b.normal('primary[0]', ['No answer lines sent']),
+            b.normal('primary[1]', ['Check the companion']),
+          ],
+          l2Override: notice,
+        }
+      }
+      const linesPages = a.lines.length > 0 ? Math.ceil(a.lines.length / 2) : 0
       const itemPages = Math.ceil(a.items.length / 2)
       const onPage = focused !== null && focused.startsWith('page:')
       const page = onPage ? Number(focused.slice('page:'.length)) : 0

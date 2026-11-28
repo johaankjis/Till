@@ -22,6 +22,20 @@
 
 import { StartUpPageCreateResult, waitForEvenAppBridge } from '@evenrealities/even_hub_sdk'
 import { ApiError, fetchDemoMessages, pairWithBackend, submitDemoTransaction } from './api'
+import {
+  canOfferMockActions,
+  canOfferRegistration,
+  fetchBackendHealth,
+  fetchSellerReadiness,
+  mockActionGateReason,
+  modeStatusCopy,
+  TESTNET_PROVISIONING_NOTICE,
+  verifyBackendMode,
+  verifyUnpairedBackendMode,
+  type BackendHealthFields,
+  type SellerReadinessFields,
+  type VerifiedBackendMode,
+} from './backend-mode'
 import { CLIENT_CAPTURE_STAT_NAMES } from './assistant-contract'
 import { renderCompanionMirror } from './companion-mirror'
 import { resolveRuntimeConfig } from './config'
@@ -41,6 +55,13 @@ import {
 } from './merchant-model'
 import { installMockNativeTransport, MOCK_TRANSPORT_LABEL, type MockNativeTransport } from './mock-transport'
 import { formatGram, isPositiveNano, isValidNanoString } from './money'
+import {
+  excessPaymentTarget,
+  invalidateSettledSelection,
+  latePaymentTarget,
+  type DemoSelectionMirror,
+  type PaymentScenario,
+} from './ui/developer-controls'
 import {
   acceptDashboardOrderDetail,
   acceptDashboardOrdersPage,
@@ -161,6 +182,9 @@ async function bootstrap(): Promise<void> {
   const detailPaymentMode = byId<HTMLDivElement>('detail-payment-mode')
   const badgeVoiceMode = byId<HTMLDivElement>('badge-voice-mode')
   const detailVoiceMode = byId<HTMLDivElement>('detail-voice-mode')
+  // M11 (docs/84): the verified backend mode badge + detail in the developer provenance grid.
+  const badgeVerifiedMode = byId<HTMLDivElement>('badge-verified-mode')
+  const detailVerifiedMode = byId<HTMLDivElement>('detail-verified-mode')
 
   const previewLensCard = byId<HTMLElement>('preview-lens-card')
   const simLensStatus = byId<HTMLPreElement>('sim-lens-status')
@@ -236,6 +260,11 @@ async function bootstrap(): Promise<void> {
   const terminalContainer = byId<HTMLDivElement>('terminal-container')
   const problemsContainer = byId<HTMLDivElement>('problems-container')
 
+  // M11 developer-only payment scenario controls (docs/84): explicitly labelled, separate
+  // from the default outstanding-order selection (`demo-tx-form` + [Use Selected Order Code]).
+  const btnDemoLate = byId<HTMLButtonElement>('btn-demo-late')
+  const btnDemoExcess = byId<HTMLButtonElement>('btn-demo-excess')
+  const demoScenarioStatus = byId<HTMLDivElement>('demo-scenario-status')
   const demoPanel = byId<HTMLElement>('demo-panel')
   const demoModeNotice = byId<HTMLDivElement>('demo-mode-notice')
   const demoTxForm = byId<HTMLFormElement>('demo-tx-form')
@@ -285,6 +314,9 @@ async function bootstrap(): Promise<void> {
   const btnObPair = byId<HTMLButtonElement>('btn-ob-pair')
   const obCreateLabel = byId<HTMLElement>('ob-create-label')
   const obEnvNote = byId<HTMLElement>('ob-env-note')
+  // M11 (docs/84): the TESTNET operator provisioning instructions replace the create flow
+  // on a verified testnet backend (there is no HTTP testnet registration path).
+  const obProvisioningNote = byId<HTMLElement>('ob-provisioning-note')
   const obBusiness = byId<HTMLElement>('ob-business')
   const obBusinessForm = byId<HTMLFormElement>('ob-business-form')
   const obName = byId<HTMLInputElement>('ob-name')
@@ -437,7 +469,13 @@ async function bootstrap(): Promise<void> {
     callbacks: {
       onConnecting: () => app.setConnecting(),
       onAuthenticating: () => app.setAuthenticating(),
-      onAuthenticatedSnapshot: (snapshot, isFirst) => app.applySnapshot(snapshot, isFirst),
+      onAuthenticatedSnapshot: (snapshot, isFirst) => {
+        app.applySnapshot(snapshot, isFirst)
+        // M11: the first authenticated snapshot of each connection (re)fetches the
+        // verification sources; later snapshots re-verify against the cached values, so
+        // a backend mode switch fails closed on the next snapshot at the latest.
+        if (isFirst) void refreshBackendVerify()
+      },
       onVoiceListening: msg => {
         app.handleVoiceListening(msg)
         if (config.previewMode && msg.simulation && chkAutoSimPcm.checked) {
@@ -533,6 +571,80 @@ async function bootstrap(): Promise<void> {
   const flow = app.store
 
   // -------------------------------------------------------------------------
+  // M11 backend mode verification state (docs/84 § "Client and wire interface").
+  //
+  // `backendHealth` / `backendReadiness` cache the verified `/health` and authenticated
+  // `/seller/readiness` fields for the CURRENT session (or, pre-pair, health only - the
+  // first-merchant bootstrap registers before any glasses session exists). They are
+  // dropped on every session end (unpair, auth rejection, merchant switch) and re-fetched
+  // on the first authenticated snapshot of each connection, so a backend mode switch or a
+  // source disagreement fails closed immediately (no registration, no mock actions).
+  // `demoCodeSelectionMirror` tracks that the demo transfer form mirrors the default
+  // outstanding-order selection; settlement invalidates it (docs/84).
+  // -------------------------------------------------------------------------
+  let backendHealth: BackendHealthFields | null = null
+  let backendReadiness: SellerReadinessFields | null = null
+  let backendVerifyGeneration = 0
+  let demoCodeSelectionMirror: DemoSelectionMirror | null = null
+
+  /** The paired-session verified mode: snapshot + /health + /seller/readiness must agree. */
+  function m11VerifiedMode(state: TillFlowState): VerifiedBackendMode {
+    return verifyBackendMode({
+      connection: state.connection,
+      snapshot: state.snapshot,
+      health: backendHealth,
+      readiness: backendReadiness,
+    })
+  }
+
+  /**
+   * The mode that gates REGISTRATION (docs/84: only positively verified simulation may
+   * offer it). Pre-pair (first-merchant bootstrap) the public `/health` fields are the
+   * only source; a paired session additionally requires the authenticated readiness
+   * report and the authoritative snapshot to agree.
+   */
+  function m11RegistrationMode(state: TillFlowState): VerifiedBackendMode {
+    return activeSession === null ? verifyUnpairedBackendMode(backendHealth) : m11VerifiedMode(state)
+  }
+
+  /**
+   * (Re)fetches the mode verification sources and re-renders. Pre-pair: health only.
+   * Paired: health + the authenticated readiness report (the token is sent only as a
+   * bearer header and never surfaces in any message). Concurrent calls never clobber:
+   * the latest request wins and a result from another session is discarded, so evidence
+   * cached for one session can never verify a different one.
+   */
+  async function refreshBackendVerify(): Promise<void> {
+    const generation = ++backendVerifyGeneration
+    const session = activeSession
+    let health: BackendHealthFields | null = null
+    let readiness: SellerReadinessFields | null = null
+    try {
+      if (session === null) {
+        const res = await fetchBackendHealth(config.apiBaseUrl)
+        health = res.ok ? res.fields : null
+      } else {
+        const [healthRes, readinessRes] = await Promise.allSettled([
+          fetchBackendHealth(config.apiBaseUrl),
+          fetchSellerReadiness(config.apiBaseUrl, session.token),
+        ])
+        health = healthRes.status === 'fulfilled' && healthRes.value.ok ? healthRes.value.fields : null
+        readiness =
+          readinessRes.status === 'fulfilled' && readinessRes.value.ok ? readinessRes.value.fields : null
+      }
+    } catch {
+      // A failing fetch leaves both sources unverified: fail closed.
+      return
+    }
+    // A newer request superseded this one, or the session changed mid-flight (its own
+    // first-snapshot refresh owns the state): never cache stale evidence.
+    if (generation !== backendVerifyGeneration || activeSession !== session) return
+    backendHealth = health
+    backendReadiness = readiness
+    renderUi(app.getState())
+  }
+
+  // -------------------------------------------------------------------------
   // M10 companion state (docs/77 §4). Declared before any code path that can
   // emit a store change: `renderCompanion` (hoisted below) reads these and the
   // preview branch calls `flow.setSimulationText` early, which emits renderUi.
@@ -611,6 +723,27 @@ async function bootstrap(): Promise<void> {
       badgeVoiceMode.textContent = 'M3 Native G2 Mic (Gated)'
       detailVoiceMode.textContent = `Physical G2 microphone path. ${backendVoiceText}.`
     }
+
+    // 4. M11 (docs/84) verified backend mode: the snapshot, /health and the authenticated
+    // /seller/readiness report must agree. Unverified never offers registration or mock actions.
+    const verified = m11VerifiedMode(state)
+    if (verified.kind === 'mock') {
+      badgeVerifiedMode.className = 'badge warn'
+      badgeVerifiedMode.textContent = 'SIMULATION (verified)'
+    } else if (verified.kind === 'testnet-demo') {
+      badgeVerifiedMode.className = 'badge info'
+      badgeVerifiedMode.textContent = 'TESTNET (verified)'
+    } else {
+      badgeVerifiedMode.className = 'badge err'
+      badgeVerifiedMode.textContent = 'Unverified (fail closed)'
+    }
+    const healthText = backendHealth
+      ? ` | /health ${backendHealth.mode}, ${backendHealth.network}, simulation=${backendHealth.simulation}`
+      : ' | /health not verified'
+    const readinessText = backendReadiness
+      ? ` | /seller/readiness ready=${backendReadiness.ready}, watcher=${backendReadiness.watcherStatus}`
+      : ' | /seller/readiness not verified'
+    detailVerifiedMode.textContent = `${modeStatusCopy(verified)}${healthText}${readinessText}`
   }
 
   function renderConnectionBanner(state: TillFlowState): void {
@@ -694,7 +827,14 @@ async function bootstrap(): Promise<void> {
 
     const isMockPaymentBackend = state.paymentMode === 'mock'
     const isTestnetBackend = state.paymentMode === 'testnet-demo'
-    const demoEnabled = config.previewMode && activeSession !== null && isMockPaymentBackend
+    // M11 (docs/84): mock actions require the VERIFIED simulation mode (snapshot + /health +
+    // authenticated /seller/readiness agreeing on mock + simulation), not just a snapshot claim.
+    const m11Gate = {
+      previewMode: config.previewMode,
+      hasSession: activeSession !== null,
+      verified: m11VerifiedMode(state),
+    }
+    const demoEnabled = config.previewMode && activeSession !== null && isMockPaymentBackend && canOfferMockActions(m11Gate)
     btnDemoPay.disabled = !demoEnabled
     btnDemoMessages.disabled = !demoEnabled
 
@@ -707,9 +847,11 @@ async function bootstrap(): Promise<void> {
     } else if (!isMockPaymentBackend) {
       demoModeNotice.textContent =
         'Waiting for authenticated snapshot confirming mock payment mode (simulation=true) before enabling mock demo buttons.'
+    } else if (!canOfferMockActions(m11Gate)) {
+      demoModeNotice.textContent = `Mock demo buttons are disabled (fail closed): ${mockActionGateReason(m11Gate)}.`
     } else {
       demoModeNotice.textContent =
-        'Mock payment mode active (simulation=true): calls authenticated POST /demo/transactions and GET /demo/messages only when clicked. No real transfers and no automatic payment timers.'
+        'Mock payment mode active (simulation=true, M11-verified): calls authenticated POST /demo/transactions and GET /demo/messages only when clicked. No real transfers and no automatic payment timers.'
     }
   }
 
@@ -736,6 +878,129 @@ async function bootstrap(): Promise<void> {
       card.appendChild(createTextLine('div', meta, 'mono muted'))
       card.appendChild(createTextLine('div', entry.text, 'mono'))
       demoMessagesList.appendChild(card)
+    }
+  }
+
+  /** Fetches the mock Telegram message log (`GET /demo/messages`, authenticated; preview only). */
+  const loadMessages = async (): Promise<void> => {
+    if (!activeSession) return
+    btnDemoMessages.disabled = true
+    try {
+      const res = await fetchDemoMessages(config.apiBaseUrl, activeSession.token)
+      latestDemoMessages = res.messages
+      renderDemoMessages(latestDemoMessages)
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) {
+        clearSession(config.apiBaseUrl)
+        activeSession = null
+        wsClient.disconnect()
+        app.handleAuthRejected(err.message)
+        exitToOnboarding('Session ended, pair again.')
+      }
+      clearElement(demoMessagesList)
+      demoMessagesList.appendChild(
+        createTextLine(
+          'div',
+          err instanceof Error ? err.message : 'Failed to load mock Telegram messages',
+          'muted',
+        ),
+      )
+    } finally {
+      renderSessionMeta(flow.getState())
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // M11 developer-only LATE / EXCESS payment scenarios (docs/84). Explicitly labelled
+  // [SIMULATION], gated on the VERIFIED mock mode + an active session, and SEPARATE from
+  // the default outstanding-order selection: they pick their own targets (the newest
+  // expired order for LATE; the selected outstanding order overpaid +25% for EXCESS).
+  // Strictly user-initiated single requests; zero automatic payment timers.
+  // -------------------------------------------------------------------------
+  function renderDemoScenarios(state: TillFlowState): void {
+    const gate = {
+      previewMode: config.previewMode,
+      hasSession: activeSession !== null,
+      verified: m11VerifiedMode(state),
+    }
+    const allowed = canOfferMockActions(gate)
+    const merged = mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders)
+    const late = allowed ? latePaymentTarget(merged) : null
+    const excess = allowed ? excessPaymentTarget(state.selectedOrderCode, state.openOrders) : null
+    btnDemoLate.disabled = late === null
+    btnDemoExcess.disabled = excess === null
+    const lateTitle =
+      late === null
+        ? 'No expired order in view (LATE enqueues a payment to the newest expired order)'
+        : `LATE: enqueue ${formatGram(late.amountNano, { includeAsset: true })} to expired order ${late.code}`
+    const excessTitle =
+      excess === null
+        ? 'No outstanding order to overpay'
+        : `EXCESS: enqueue ${formatGram(excess.amountNano, { includeAsset: true })} (+25% over due) to ${excess.code}`
+    btnDemoLate.title = allowed ? lateTitle : mockActionGateReason(gate)
+    btnDemoExcess.title = allowed ? excessTitle : mockActionGateReason(gate)
+    if (!allowed) {
+      demoScenarioStatus.textContent = `Scenarios disabled (fail closed): ${mockActionGateReason(gate)}`
+    } else if ((demoScenarioStatus.textContent ?? '').startsWith('Scenarios disabled')) {
+      demoScenarioStatus.textContent = ''
+    }
+  }
+
+  async function runDemoScenario(scenario: PaymentScenario): Promise<void> {
+    const session = activeSession
+    const state = flow.getState()
+    // Authoritative gate in the handler itself (the buttons are also disabled while
+    // gated): only the positively VERIFIED simulation mode may enqueue anything.
+    const gate = {
+      previewMode: config.previewMode,
+      hasSession: session !== null,
+      verified: m11VerifiedMode(state),
+    }
+    if (!canOfferMockActions(gate) || session === null) {
+      demoScenarioStatus.textContent = `[SIMULATION] ${scenario.toUpperCase()} unavailable (fail closed): ${mockActionGateReason(gate)}`
+      return
+    }
+    const merged = mergeOrders(state.openOrders, state.recentTerminalOrders, dashboardCache.history.orders)
+    const target =
+      scenario === 'late'
+        ? latePaymentTarget(merged)
+        : excessPaymentTarget(state.selectedOrderCode, state.openOrders)
+    if (target === null) {
+      demoScenarioStatus.textContent =
+        scenario === 'late'
+          ? 'No expired order is in view. Create an order and let it expire first.'
+          : 'No outstanding order is in view to overpay.'
+      return
+    }
+    btnDemoLate.disabled = true
+    btnDemoExcess.disabled = true
+    demoScenarioStatus.textContent = `[SIMULATION] Enqueuing ${target.scenario.toUpperCase()} payment ${formatGram(
+      target.amountNano,
+      { includeAsset: true },
+    )} for ${target.code}...`
+    try {
+      const result = await submitDemoTransaction(config.apiBaseUrl, session.token, {
+        code: target.code,
+        amount_nano: target.amountNano,
+      })
+      demoScenarioStatus.textContent = `[SIMULATION] Enqueued ${target.scenario.toUpperCase()} ${formatGram(
+        target.amountNano,
+        { includeAsset: true },
+      )} for ${target.code}${result.tx_hash ? ` (mock tx ${result.tx_hash})` : ''}. Waiting for the backend watcher snapshot.`
+      void loadMessages()
+    } catch (err) {
+      if (err instanceof ApiError && err.unauthorized) {
+        clearSession(config.apiBaseUrl)
+        activeSession = null
+        wsClient.disconnect()
+        app.handleAuthRejected(err.message)
+        exitToOnboarding('Session ended, pair again.')
+        return
+      }
+      demoScenarioStatus.textContent =
+        err instanceof Error ? err.message : 'Simulated scenario payment failed'
+    } finally {
+      renderUi(app.getState())
     }
   }
 
@@ -948,9 +1213,25 @@ async function bootstrap(): Promise<void> {
       btnScrollUp.disabled = controlsDisabled
       btnScrollDown.disabled = controlsDisabled
       btnDoubleTap.disabled = controlsDisabled
+      // M11 (docs/84): settlement invalidates a stale selection mirror. The demo transfer
+      // form mirrors the default outstanding-order selection (auto-filled below or copied
+      // by [Use Selected Order Code]); the moment the mirrored code is no longer an
+      // awaiting open order the mirror is dropped and the mirrored field cleared. A code
+      // typed by hand is not the selection and is never touched here.
+      const invalidation = invalidateSettledSelection(demoCodeSelectionMirror, state.openOrders)
+      demoCodeSelectionMirror = invalidation.mirror
+      if (invalidation.invalidated && demoCodeInput.value === invalidation.settledCode) {
+        demoCodeInput.value = ''
+        demoTxResult.textContent = `[SELECTION INVALIDATED] Order ${invalidation.settledCode} settled; the mock transfer code was cleared.`
+      }
       if (!demoCodeInput.value && state.selectedOrderCode) {
         demoCodeInput.value = state.selectedOrderCode
+        demoCodeSelectionMirror = { code: state.selectedOrderCode, source: 'selection' }
       }
+
+      // M11: the developer-only LATE / EXCESS scenario buttons render with their own gate
+      // and their own targets, separate from the default outstanding-order selection above.
+      renderDemoScenarios(state)
 
       setVisible(voiceSimControls, true)
       btnRunSimVoice.disabled = controlsDisabled || state.voice !== null || state.connection !== 'authenticated'
@@ -1195,6 +1476,11 @@ async function bootstrap(): Promise<void> {
   // and the /pair response's optional `merchant` summary becomes the defensive baseline.
   async function pairWithCode(code: string): Promise<void> {
     const session = await pairWithBackend(config.apiBaseUrl, code)
+    // M11: a fresh paired session starts with no mode evidence; the first authenticated
+    // snapshot of the new connection (re)fetches /health + /seller/readiness. Cleared only
+    // on success, so a failed pairing attempt leaves the previous verification untouched.
+    backendHealth = null
+    backendReadiness = null
     app.resetSessionToUnpaired()
     flow.notePairedMerchant(session.merchant ?? null)
     saveSession(config.apiBaseUrl, session)
@@ -1343,6 +1629,16 @@ async function bootstrap(): Promise<void> {
     merchantNameInput.value = ''
     merchantWalletInput.value = ''
     btnMerchantRegister.disabled = true
+    // M11 (docs/84): authoritative gate in the handler - only positively verified
+    // simulation may register a merchant (fail closed otherwise, testnet included).
+    if (!canOfferRegistration(m11RegistrationMode(flow.getState()))) {
+      btnMerchantRegister.disabled = false
+      setRegisterFeedback(
+        'err',
+        'Registration unavailable (fail closed): the backend mode is not a verified simulation.',
+      )
+      return
+    }
     setRegisterFeedback('warn', 'Registering merchant with the backend...')
     const result = await merchantConsole.register({ display_name: name, wallet_address: wallet, timezone })
     btnMerchantRegister.disabled = false
@@ -1546,36 +1842,26 @@ async function bootstrap(): Promise<void> {
       const selected = flow.getState().selectedOrderCode
       if (selected) {
         demoCodeInput.value = selected
+        // M11: the copied code is the mirrored default outstanding-order selection.
+        demoCodeSelectionMirror = { code: selected, source: 'selection' }
       }
     })
 
-    const loadMessages = async (): Promise<void> => {
-      if (!activeSession) return
-      btnDemoMessages.disabled = true
-      try {
-        const res = await fetchDemoMessages(config.apiBaseUrl, activeSession.token)
-        latestDemoMessages = res.messages
-        renderDemoMessages(latestDemoMessages)
-      } catch (err) {
-        if (err instanceof ApiError && err.unauthorized) {
-          clearSession(config.apiBaseUrl)
-          activeSession = null
-          wsClient.disconnect()
-          app.handleAuthRejected(err.message)
-          exitToOnboarding('Session ended, pair again.')
-        }
-        clearElement(demoMessagesList)
-        demoMessagesList.appendChild(
-          createTextLine(
-            'div',
-            err instanceof Error ? err.message : 'Failed to load mock Telegram messages',
-            'muted',
-          ),
-        )
-      } finally {
-        renderSessionMeta(flow.getState())
+    demoCodeInput.addEventListener('input', () => {
+      // M11: a hand-typed code is NOT the outstanding-order selection; stop mirroring so
+      // settlement invalidation never clears the seller's own input.
+      const mirror = demoCodeSelectionMirror
+      if (mirror !== null && demoCodeInput.value !== mirror.code) {
+        demoCodeSelectionMirror = null
       }
-    }
+    })
+
+    btnDemoLate.addEventListener('click', () => {
+      void runDemoScenario('late')
+    })
+    btnDemoExcess.addEventListener('click', () => {
+      void runDemoScenario('excess')
+    })
 
     btnDemoMessages.addEventListener('click', () => {
       void loadMessages()
@@ -1590,6 +1876,17 @@ async function bootstrap(): Promise<void> {
       if (flow.getState().paymentMode !== 'mock') {
         demoTxResult.textContent =
           'Mock simulated transfers are disabled because the backend is not in mock payment mode (simulation=true).'
+        return
+      }
+      // M11 (docs/84): authoritative gate in the handler - mock transfers need the VERIFIED
+      // simulation mode (snapshot + /health + authenticated /seller/readiness in agreement).
+      const m11Gate = {
+        previewMode: config.previewMode,
+        hasSession: activeSession !== null,
+        verified: m11VerifiedMode(flow.getState()),
+      }
+      if (!canOfferMockActions(m11Gate)) {
+        demoTxResult.textContent = `[SIMULATION] Unavailable (fail closed): ${mockActionGateReason(m11Gate)}.`
         return
       }
       const code = demoCodeInput.value.trim()
@@ -1816,6 +2113,8 @@ async function bootstrap(): Promise<void> {
     dashboardCache = emptyDashboardCache(flow.getState().merchant?.id ?? null)
     onboarding = initialOnboarding()
     obKeyText.textContent = ''
+    // M11: a fresh session also drops any mirrored outstanding-order selection.
+    demoCodeSelectionMirror = null
     // docs/77 §0: every new session lands on Glasses (the companion supports the glasses).
     activeTab = 'glasses'
     showCompanionView()
@@ -1828,6 +2127,13 @@ async function bootstrap(): Promise<void> {
     // Review R-1: a session ended by any path (unpair, auth rejection, switch) also drops the
     // in-memory merchant key and profile, so the next pairing can never show a previous merchant.
     merchantConsole.clearKey()
+    // M11 (docs/84): every session end drops the cached mode verification and the mirrored
+    // outstanding-order selection; the pre-pair /health verification is re-fetched so the
+    // first-merchant bootstrap stays available on a verified simulation backend.
+    backendHealth = null
+    backendReadiness = null
+    demoCodeSelectionMirror = null
+    void refreshBackendVerify()
     // Review R-2: no transient onboarding or search text survives into the next session.
     obName.value = ''
     obBusinessName = ''
@@ -2130,9 +2436,12 @@ async function bootstrap(): Promise<void> {
       settingsWallet.textContent = state.merchant?.wallet_short ?? 'Unknown until paired.'
       btnSettingsForget.disabled = true
     }
+    // M11 (docs/84): the Settings footer states the VERIFIED mode (TESTNET / SIMULATION),
+    // not just the snapshot's claim.
     settingsVersion.textContent =
-      `Till G2 companion · backend payment mode: ${state.paymentMode}` +
-      (config.previewMode ? ' · developer mode (?preview=1)' : '')
+      `Till G2 companion · backend payment mode: ${state.paymentMode} · M11-verified: ${
+        modeStatusCopy(m11VerifiedMode(state))
+      }` + (config.previewMode ? ' · developer mode (?preview=1)' : '')
   }
 
   // ---- Transaction detail panel (§3.2 sheet / side panel) -------------------
@@ -2194,17 +2503,28 @@ async function bootstrap(): Promise<void> {
     }
     // Developer-mode-only mock action (§4.3), gated on preview + simulation +
     // mock mode + an active session; bound only when ?preview=1 is present.
+    // M11 (docs/84): additionally requires the VERIFIED simulation mode (snapshot +
+    // /health + authenticated /seller/readiness in agreement) - fail closed otherwise.
     const gateInput = {
       previewMode: config.previewMode,
       simulation: state.snapshot?.simulation === true,
       mode: state.snapshot?.mode ?? '',
       hasSession: activeSession !== null,
     }
+    const m11Gate = {
+      previewMode: config.previewMode,
+      hasSession: activeSession !== null,
+      verified: m11VerifiedMode(state),
+    }
     const awaiting = isAwaitingStatus(order.status)
-    const allowed = canSimulateCustomerPayment(gateInput)
+    const allowed = canSimulateCustomerPayment(gateInput) && canOfferMockActions(m11Gate)
     setVisible(btnDetailMockPay, config.previewMode && allowed && awaiting)
     btnDetailMockPay.title =
-      config.previewMode && awaiting && !allowed ? mockPaymentGateReason(gateInput) : ''
+      config.previewMode && awaiting && !allowed
+        ? canSimulateCustomerPayment(gateInput)
+          ? mockActionGateReason(m11Gate)
+          : mockPaymentGateReason(gateInput)
+        : ''
     if (!config.previewMode || !awaiting) {
       detailMockStatus.textContent = ''
     }
@@ -2246,6 +2566,17 @@ async function bootstrap(): Promise<void> {
         simulation: state.snapshot?.simulation === true,
         mode: state.snapshot?.mode ?? '',
         hasSession: session !== null,
+      }
+      // M11 (docs/84): authoritative gate in the handler - the mock action also needs the
+      // VERIFIED simulation mode (fail closed on unknown/disconnect/switch/disagreement).
+      const m11Gate = {
+        previewMode: config.previewMode,
+        hasSession: session !== null,
+        verified: m11VerifiedMode(state),
+      }
+      if (!canOfferMockActions(m11Gate)) {
+        detailMockStatus.textContent = `Simulation unavailable: ${mockActionGateReason(m11Gate)}`
+        return
       }
       if (!canSimulateCustomerPayment(gateInput)) {
         detailMockStatus.textContent = `Simulation unavailable: ${mockPaymentGateReason(gateInput)}`
@@ -2392,18 +2723,34 @@ async function bootstrap(): Promise<void> {
     setVisible(obNotice, s.notice !== null)
     if (s.notice !== null) obNotice.textContent = s.notice
     btnObKeyContinue.disabled = !s.keyStoredConfirmed
-    const paymentMode = flow.getState().paymentMode
-    if (paymentMode === 'mock') {
+    // M11 (docs/84): the create flow follows the VERIFIED backend mode, not a snapshot-only
+    // claim. Only positively verified simulation offers registration; a verified TESTNET
+    // backend presents the operator provisioning instructions instead (there is no HTTP
+    // testnet registration path), keeping the existing merchant-key sign-in and pairing.
+    const registrationMode = m11RegistrationMode(flow.getState())
+    if (registrationMode.kind === 'mock') {
       obCreateLabel.textContent = 'Create a merchant account (simulation only)'
       obEnvNote.textContent =
-        'Simulation only: registering creates a demo merchant on the connected mock backend.'
-    } else if (paymentMode === 'testnet-demo') {
+        'SIMULATION (M11-verified): registering creates a demo merchant on the connected mock backend.'
+      btnObCreate.disabled = false
+      setVisible(btnObCreate, true)
+      setVisible(obProvisioningNote, false)
+    } else if (registrationMode.kind === 'testnet-demo') {
       obCreateLabel.textContent = 'Create a merchant account'
       obEnvNote.textContent =
-        'The connected testnet backend does not accept new merchant registrations from this page.'
+        'TESTNET: this backend runs non-simulated testnet payments; new merchants are provisioned by the operator.'
+      // Registration is never offered on a testnet backend (docs/84: no HTTP path).
+      btnObCreate.disabled = true
+      setVisible(btnObCreate, false)
+      obProvisioningNote.textContent = TESTNET_PROVISIONING_NOTICE
+      setVisible(obProvisioningNote, true)
     } else {
-      obCreateLabel.textContent = 'Create a merchant account'
-      obEnvNote.textContent = 'Merchant registration runs in simulation mode only.'
+      obCreateLabel.textContent = 'Create a merchant account (unavailable)'
+      obEnvNote.textContent =
+        'Registration unavailable (fail closed): the backend mode is not verified. Pair with a provisioned merchant, or connect to a verified simulation backend.'
+      btnObCreate.disabled = true
+      setVisible(btnObCreate, true)
+      setVisible(obProvisioningNote, false)
     }
     if (s.screen === 'create-telegram') {
       renderTelegramBody(s.registeredProfile)
@@ -2470,7 +2817,16 @@ async function bootstrap(): Promise<void> {
     )
   }
 
-  btnObCreate.addEventListener('click', () => dispatchOnboarding({ type: 'start-create' }))
+  btnObCreate.addEventListener('click', () => {
+    // M11 (docs/84): authoritative gate in the handler itself (the button is also disabled
+    // outside verified simulation) - only positively verified simulation may start a
+    // registration; a testnet backend never exposes an HTTP registration path.
+    if (!canOfferRegistration(m11RegistrationMode(flow.getState()))) {
+      renderOnboarding()
+      return
+    }
+    dispatchOnboarding({ type: 'start-create' })
+  })
   btnObKey.addEventListener('click', () => dispatchOnboarding({ type: 'start-return-key' }))
   btnObPair.addEventListener('click', () => dispatchOnboarding({ type: 'start-pair-code' }))
 
@@ -2495,6 +2851,13 @@ async function bootstrap(): Promise<void> {
     obWalletError.textContent = ''
     btnObKeyContinue.disabled = true
     void (async () => {
+      // M11 (docs/84): authoritative gate in the handler - registration only in the
+      // positively verified simulation mode (fail closed on unknown/switch/disagreement).
+      if (!canOfferRegistration(m11RegistrationMode(flow.getState()))) {
+        obWalletError.textContent =
+          'Registration unavailable: the backend mode is not a verified simulation. Ask the operator to provision your merchant, or pair with a pairing code.'
+        return
+      }
       const result = await merchantConsole.register(
         { display_name: obBusinessName, wallet_address: wallet, timezone },
         { retainKey: true },
@@ -2848,6 +3211,8 @@ async function bootstrap(): Promise<void> {
     wsClient.connect(activeSession)
   } else {
     app.setUnpaired()
+    // M11: pre-pair mode verification (public /health) for the first-merchant bootstrap.
+    void refreshBackendVerify()
   }
 
   // 1-second local countdown display refresh only (never triggers any payment or network mutation).
