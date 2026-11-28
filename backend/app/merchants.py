@@ -128,6 +128,20 @@ def validate_wallet(value: Any) -> str:
     raise MerchantError("invalid_wallet", MSG_WALLET)
 
 
+def refuse_secret_like(value: Any) -> None:
+    """M11 (docs/84): refuse operator text that looks like key material or a Till credential before any
+    database or service access. Fixed messages only; the value is never echoed."""
+    if not isinstance(value, str):
+        return
+    text = value.strip()
+    if len(text.split()) >= mc.SEED_PHRASE_MIN_WORDS:
+        raise MerchantError("seed_phrase_refused", mc.KEY_MATERIAL_MESSAGE)
+    for token in text.split():
+        if _PRIVATE_KEY_RE.fullmatch(token) or token.startswith(mc.MERCHANT_KEY_PREFIX) \
+                or re.fullmatch(r"[0-9]{6,}:[A-Za-z0-9_-]{30,}", token):  # also a Telegram bot token shape
+            raise MerchantError("private_key_refused", mc.KEY_MATERIAL_MESSAGE)
+
+
 def wallet_short(address: str) -> str:
     """``"0:abcd…wxyz"`` (docs/72 §5)."""
     workchain, _, account = address.partition(":")

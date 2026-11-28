@@ -432,3 +432,231 @@ def provision_testnet_database(config, client, confirm: str, *, clock, engine_fa
         raise
     finally:
         lock.release()
+
+
+# ---------------------------------------------------------------------------
+# M11 (docs/84): operator-approved additional testnet merchants
+# ---------------------------------------------------------------------------
+#
+# Two phases, like the bootstrap: ``plan_merchant`` is read-only (database opened read-only, one
+# paced capture of the NEW receiver, nothing written) and prints a ``<head_lt>:<approval_digest>``
+# value; ``provision_merchant`` re-validates, recaptures, recomputes the approval and refuses any
+# difference (plan_mismatch), re-reads the head (head_moved), then commits the merchant, its immutable
+# boundary, evidence, checkpoint and console-key hash in ONE engine transaction. Every input check,
+# including secret-like text and duplicate wallets, runs before any credential is read or any service is
+# contacted. There is no HTTP route for this and no spending authority is ever accepted.
+
+MERCHANT_APPROVAL_VERSION = "till-merchant-approval.v1"
+
+
+def _merchant_inputs(name, wallet, timezone_name):
+    """Validated ``(display_name, canonical_receiver, timezone)``; key material refused first, never echoed."""
+    from . import merchants
+    for value in (wallet, name, timezone_name):
+        merchants.refuse_secret_like(value)
+    receiver = merchants.validate_wallet(wallet)  # seed phrase / private key / mainnet tags refused
+    display = merchants.validate_display_name(name)
+    zone = merchants.validate_timezone(timezone_name)
+    return display, receiver, zone
+
+
+def _readonly_live_state(config, receiver) -> str:
+    """Verify (read-only) that ``config`` names an existing verified testnet database that can take
+    ``receiver``; return the merchant-state digest the approval binds to. Writes nothing."""
+    from . import db, merchants
+    from .orders import OrderEngine
+    path = Path(config.database_path)
+    if not path.is_file():
+        raise boundary.CaptureRefused("database_missing", "provision the bootstrap testnet database first")
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+    except sqlite3.Error:
+        raise boundary.CaptureRefused("database_unreadable", "the database cannot be opened read-only") from None
+    try:
+        conn.row_factory = sqlite3.Row
+        if conn.execute("PRAGMA user_version").fetchone()[0] != db.SCHEMA_VERSION:
+            raise boundary.CaptureRefused("database_schema", "the database is not at the current schema; "
+                                          "migrate it offline first")
+        db.verify_current(conn)
+        seller = conn.execute("SELECT wallet_address, network FROM sellers WHERE id = 1").fetchone()
+        if seller is None or seller["wallet_address"] != config.canonical_receiver \
+                or seller["network"] != config.network:
+            raise boundary.CaptureRefused("database_mismatch", "the database does not belong to this configuration")
+        if receiver == config.canonical_receiver:
+            raise merchants.MerchantError("wallet_in_use", merchants.MSG_WALLET_IN_USE, 409)
+        problem = OrderEngine.additional_merchant_problem(conn, receiver)
+        if problem is not None:
+            if problem[0] == "wallet_in_use":
+                raise merchants.MerchantError("wallet_in_use", merchants.MSG_WALLET_IN_USE, 409)
+            raise boundary.CaptureRefused(problem[0], problem[1])
+        return OrderEngine.merchant_state_digest(conn)
+    except db.SchemaError:
+        raise boundary.CaptureRefused("database_unverified", "the database does not verify") from None
+    finally:
+        conn.close()
+
+
+def merchant_preflight(config, name, wallet, timezone_name):
+    """All local checks of both phases; no credential read, no service contact, no write."""
+    _require_testnet(config)
+    display, receiver, zone = _merchant_inputs(name, wallet, timezone_name)
+    state = _readonly_live_state(config, receiver)
+    return display, receiver, zone, state
+
+
+def merchant_approval(capture, display_name, timezone_name, state) -> dict:
+    """The approval record: receiver, kind, head and plan digest of the capture, the merchant's name and
+    IANA zone, and the database state it was planned against."""
+    return {"approval_version": MERCHANT_APPROVAL_VERSION, "network": boundary.NETWORK,
+            "receiver": capture.receiver, "kind": capture.kind,
+            "head": None if capture.head is None else {"tx_hash": capture.head[0], "tx_lt": capture.head[1]},
+            "plan_digest": capture.plan_digest, "display_name": display_name, "timezone": timezone_name,
+            "database_state": state}
+
+
+def approval_digest(approval: dict) -> str:
+    from . import history
+    return history.digest_of(approval)
+
+
+def merchant_confirmation(capture, digest: str) -> str:
+    return f"{'empty' if capture.head is None else capture.head[1]}:{digest}"
+
+
+def parse_merchant_confirmation(value) -> tuple[str | None, str]:
+    try:
+        return boundary.parse_confirmation(value)
+    except boundary.CaptureRefused:
+        raise boundary.CaptureRefused("confirmation_invalid", "--confirm-merchant must be "
+                                      "<head_lt>:<approval_digest> exactly as printed by merchant-plan") from None
+
+
+def plan_merchant(config, client, name, wallet, timezone_name, *, clock, **bounds) -> dict:
+    """Read-only plan for an additional merchant: preflight, one paced capture. Creates nothing."""
+    display, receiver, zone, state = merchant_preflight(config, name, wallet, timezone_name)
+    capture = boundary.capture_boundary(boundary.paced(client), receiver, clock=clock, **bounds)
+    approval = merchant_approval(capture, display, zone, state)
+    digest = approval_digest(approval)
+    return {"capture": capture, "approval": approval, "approval_digest": digest,
+            "confirmation": merchant_confirmation(capture, digest)}
+
+
+def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, clock, key_file=None,
+                       engine_factory=None, fault=None, **bounds) -> dict:
+    """Commit the approved merchant (all or nothing). Returns ``{"merchant", "boundary", "merchant_key",
+    "key_file"}``; the key is returned only when no ``key_file`` was given (print it once)."""
+    from . import merchants
+    from .orders import OrderEngine
+    _require_testnet(config)
+    want_lt, want_digest = parse_merchant_confirmation(confirm)
+    display, receiver, zone, state = merchant_preflight(config, name, wallet, timezone_name)
+    if key_file is not None and os.path.lexists(key_file):
+        raise boundary.CaptureRefused("key_file_exists", "the key file already exists; choose a new path")
+    hook = fault or (lambda step: None)
+    client = boundary.paced(client)
+    target = Path(config.database_path)
+    lock = _Lock(target.parent / f".{target.name}.merchant.lock")
+    lock.acquire()
+    key_fd = None
+    try:
+        hook("lock")
+        capture = boundary.capture_boundary(client, receiver, clock=clock, **bounds)
+        hook("recapture")
+        digest = approval_digest(merchant_approval(capture, display, zone, state))
+        head_lt = None if capture.head is None else capture.head[1]
+        if head_lt != want_lt or digest != want_digest:
+            raise boundary.CaptureRefused("plan_mismatch", "the recaptured history, merchant details or database "
+                                          "state differ from the approved plan; run merchant-plan again")
+        if boundary.reread_head(client, receiver) != capture.head:
+            raise boundary.CaptureRefused("head_moved", "account head changed before commit; run merchant-plan again")
+        hook("head_reread")
+        key = merchants.new_key()
+        if key_file is not None:
+            key_fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        engine = (engine_factory or (lambda p: OrderEngine(p, clock=clock)))(target)
+        try:
+            previous = engine._history_fault
+            engine._history_fault = hook
+            try:
+                result = engine.provision_additional_merchant(display, zone, capture, capture.plan_digest,
+                                                              expected_state=state, key_hash=merchants.key_hash(key))
+            finally:
+                engine._history_fault = previous
+        except DomainError as exc:
+            if isinstance(exc, merchants.MerchantError):
+                raise
+            text = str(exc)
+            code = text[text.find("(") + 1:text.find(")")] if text.startswith("Provisioning refused (") else "refused"
+            raise boundary.CaptureRefused(code, text) from None
+        finally:
+            engine.close()
+        if key_fd is not None:  # committed: the key file is written at once, then kept
+            fd, key_fd = key_fd, None
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, (key + "\n").encode("ascii"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        hook("commit")
+        return {**result, "merchant_key": None if key_file is not None else key, "key_file": key_file}
+    except BaseException:
+        if key_fd is not None:
+            os.close(key_fd)
+            _unlink_quiet(Path(key_file))  # never leave a key for a merchant that was not committed
+        raise
+    finally:
+        lock.release()
+
+
+#: Identity columns per table for the restore comparison (rows present live but absent from the backup).
+BACKUP_IDENTITIES = (("sellers", "id"), ("merchant_profiles", "seller_id"), ("provisioning_boundary", "seller_id"),
+                     ("customers", "telegram_id"), ("seller_customers", "seller_id, customer_id"),
+                     ("orders", "code"), ("payments", "network, receiving_account, tx_hash"),
+                     ("history_dispositions", "network, receiving_account, tx_hash"))
+
+
+def compare_backup(live_path, backup_path) -> dict:
+    """Read-only restore rehearsal (docs/84): verify ``backup_path`` is a consistent Till database and
+    list the history that exists in ``live_path`` but not in the backup, i.e. what restoring the backup
+    would discard. Neither file is written. Restoring stays a manual, stopped-service operator step with
+    the binary that matches the backup's schema; this function only makes the loss explicit."""
+    from . import db
+
+    def open_ro(path):
+        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    for path in (live_path, backup_path):
+        if not Path(path).is_file():
+            raise ValueError("database or backup file not found")
+    backup = open_ro(backup_path)
+    live = open_ro(live_path)
+    try:
+        if backup.execute("PRAGMA integrity_check").fetchall()[0][0] != "ok":
+            raise ValueError("backup failed integrity_check")
+        version = backup.execute("PRAGMA user_version").fetchone()[0]
+        if version == db.SCHEMA_VERSION:
+            try:
+                db.verify_current(backup)
+            except db.SchemaError:
+                raise ValueError("backup does not verify") from None
+        elif version not in db.MIGRATABLE_VERSIONS:
+            raise ValueError("backup has an unsupported schema version")
+        lost: dict[str, int] = {}
+        backup_tables = {r[0] for r in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, key in BACKUP_IDENTITIES:
+            live_keys = {tuple(r) for r in live.execute(f"SELECT {key} FROM {table}")}
+            kept = {tuple(r) for r in backup.execute(f"SELECT {key} FROM {table}")} if table in backup_tables else set()
+            if live_keys - kept:
+                lost[table] = len(live_keys - kept)
+        moved = [r[0] for r in live.execute("SELECT seller_id, tx_lt FROM watcher_checkpoints ORDER BY seller_id")
+                 if tuple(r) not in {tuple(b) for b in backup.execute("SELECT seller_id, tx_lt FROM watcher_checkpoints")}]
+        if moved:
+            lost["advanced_checkpoints"] = len(moved)
+        return {"backup_schema_version": version, "backup_verified": True, "post_backup_history": lost,
+                "safe_to_restore_without_loss": not lost}
+    finally:
+        backup.close()
+        live.close()
