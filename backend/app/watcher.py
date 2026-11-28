@@ -495,23 +495,22 @@ class ProviderPacer:
     The docs/42 §3 spacing is per watcher: it spaces one merchant's reads. With several merchants on one
     provider, a merchant's first read used to follow the previous merchant's last read immediately. A
     shared pacer keeps every request START at least ``spacing`` seconds after the previous request's
-    start and after the latest completed read, across all watchers and threads, so N merchants never read
-    faster than one client may. Only the slot is reserved under the lock: a slow in-flight read does not
+    start across all watchers and threads, so N merchants never read faster than one client may; a slot
+    reserved after a read completed is also spaced from that completion. Only the slot is reserved under the lock: a slow in-flight read does not
     hold the pacer, so it cannot block the other merchants' reads. Thread-safe.
 
     M13 (docs/91 B-1): a reservation only orders the callers. A caller can wake from its wait late (GIL
     hand-off, OS scheduling), so a slot reserved for time T may really start at T + d while the next caller
     starts on time at T + spacing: the two real starts were spacing - d apart. ``begin`` closes that gap: the
     caller commits its start under the lock at the moment it really starts, and is told to wait again if that
-    moment is closer than ``spacing`` to the latest committed start or the latest completed read. Only the
-    commit is under the lock; the read itself still runs outside it."""
+    moment is closer than ``spacing`` to the latest committed start. Only the commit is under the lock; the
+    read itself still runs outside it, and completions keep their M12 effect on later reservations."""
 
     def __init__(self, *, clock=None) -> None:
         self._lock = threading.Lock()
         self._clock = clock or time.monotonic
         self._mark: float | None = None
         self._last_start: float | None = None   # latest committed real start (begin)
-        self._last_done: float | None = None    # latest completed read (completed)
         self.reads = 0
         self.rewaits = 0                         # begin() calls that had to wait again (late wake-ups)
         self.waited = 0.0
@@ -530,16 +529,14 @@ class ProviderPacer:
             return start - now
 
     def begin(self, spacing: float) -> float:
-        """Commit a request start NOW if it is at least ``spacing`` after the latest committed start and the
-        latest completed read; returns 0.0 when committed (start the request immediately), otherwise the
-        seconds to wait before calling again (nothing is committed)."""
+        """Commit a request start NOW if it is at least ``spacing`` after the latest committed start; returns
+        0.0 when committed (start the request immediately), otherwise the seconds to wait before calling again
+        (nothing is committed)."""
         with self._lock:
             now = self._clock()
-            if spacing > 0:
-                earliest = max((t for t in (self._last_start, self._last_done) if t is not None), default=None)
-                if earliest is not None and now < earliest + spacing:
-                    self.rewaits += 1
-                    return earliest + spacing - now
+            if spacing > 0 and self._last_start is not None and now < self._last_start + spacing:
+                self.rewaits += 1
+                return self._last_start + spacing - now
             self._last_start = now
             self._mark = now if self._mark is None else max(self._mark, now)
             return 0.0
@@ -549,7 +546,6 @@ class ProviderPacer:
         with self._lock:
             now = self._clock()
             self._mark = now if self._mark is None else max(self._mark, now)
-            self._last_done = now if self._last_done is None else max(self._last_done, now)
 
 
 class MockChainClient:

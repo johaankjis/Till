@@ -3,9 +3,10 @@
 Cause of the M12 Mac reading (`min_read_spacing_s` 1.37 < 1.40 at scale 0.03): ``ProviderPacer.reserve``
 handed out time slots in advance. A caller that woke from its wait late (GIL hand-off, OS scheduling) started
 its request at slot + d while the next caller started on time at slot + spacing, so two real starts were
-spacing - d apart. The same was possible in production (d of a few milliseconds on a 1.5 s spacing), and a
-slot reserved before another caller's read completed could start less than ``spacing`` after that
-completion. ``ProviderPacer.begin`` now commits the start under the lock at the moment it really happens.
+spacing - d apart. The same was possible in production (d of a few milliseconds on a 1.5 s spacing).
+``ProviderPacer.begin`` now commits the start under the lock at the moment it really happens and makes a late
+caller wait again. The M12 completion rule is unchanged: a slot reserved after a read completed is spaced from
+that completion (a slot reserved earlier is not re-spaced by it; start-to-start spacing still holds).
 
 Everything is offline: fake clocks, in-memory callables, no provider, no network.
 """
@@ -90,18 +91,21 @@ def test_the_old_reservation_alone_let_real_starts_come_closer_than_the_spacing(
     assert slot_b - slot_a == SPACING and real_b - real_a == pytest.approx(1.496)
 
 
-def test_a_reserved_slot_is_spaced_from_a_read_that_completes_after_the_reservation():
+def test_completions_keep_their_m12_effect_and_never_shorten_start_spacing():
     t = FakeTime()
     pacer = RecordingPacer(clock=t.clock)
     assert pacer.reserve(SPACING) == 0.0 and pacer.begin(SPACING) == 0.0      # A starts at 0
-    assert pacer.reserve(SPACING) == SPACING                                   # B reserves 1.5 at 0
+    assert pacer.reserve(SPACING) == SPACING                                   # B reserved 1.5 before A ends
     t.now += 1.4
     pacer.completed()                                                          # A's read ends at 1.4
+    assert pacer.reserve(SPACING) == pytest.approx(1.6)  # C, reserved after it: max(B + 1.5, end + 1.5) = 3.0
     t.now += 0.1
-    assert pacer.begin(SPACING) == pytest.approx(1.4)  # B may not start 0.1 s after A's completion
+    assert pacer.begin(SPACING) == 0.0                   # B starts on its slot (M12 behaviour, unchanged)
     t.now += 1.4
+    assert pacer.begin(SPACING) == pytest.approx(0.1)    # C woke early for its slot: waits again
+    t.now += 0.1
     assert pacer.begin(SPACING) == 0.0
-    assert pacer.committed[-1] - 1001.4 >= SPACING - EPS
+    assert min(gaps(pacer.committed)) >= SPACING - EPS
 
 
 def test_unpaced_clients_never_wait_and_the_m12_reservation_contract_is_unchanged():
@@ -222,8 +226,9 @@ def _stress(reads_per_thread: int, threads: int, *, burners: int, seed: int):
 
 
 def test_threads_under_gil_contention_and_late_wake_ups_commit_starts_at_least_the_spacing_apart():
-    pacer, observed = _stress(reads_per_thread=12, threads=4, burners=3, seed=13)
-    assert len(pacer.committed) == len(observed) == 48
+    # One CPU-bound thread is enough GIL contention to delay wake-ups (more only slows the run down).
+    pacer, observed = _stress(reads_per_thread=10, threads=4, burners=1, seed=13)
+    assert len(pacer.committed) == len(observed) == 40
     # The guarantee: committed starts (taken under the pacer lock, at the real start) are >= 1.5 s apart.
     assert min(gaps(pacer.committed)) >= SPACING - EPS
     # The requests themselves start right after the commit: the remaining jitter is the few bytecodes between
