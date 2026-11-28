@@ -49,6 +49,9 @@ fresh pkg; run 1; run 2
 echo "== B. all stages, the optional key stage, status, then rollback ($GOOD)"
 fresh "$GOOD"
 for st in 1 2 3 4 5 6; do run "$st"; done
+WK="$(ls -d "$RH"/root/backups/m13-*)"
+python3 -c 'import json,sys; print("   webhook-info keys (real code):", sorted(json.load(open(sys.argv[1]))))' "$WK/webhook-pre.json"
+echo "   RC serve startup table (real code): $(grep -E '^(MERCHANT READINESS|1	)' "$WK/backend-start.log" | tr '\t' ' ' | tr '\n' '|')"
 run key
 run key --issue-seller-1-console-key
 run key --issue-seller-1-console-key
@@ -89,6 +92,14 @@ echo '# tampered' >> "$RH/staging/deploy.sh"; run 1
 echo " F8 stage run out of order"; fresh "$GOOD"; run 3
 echo " F9 ledger row changed after the stage-3 baseline"; fresh "$GOOD"; run 1; run 2; run 3
 SQL "UPDATE customers SET username = 'tampered' WHERE telegram_id = 1001"; run 4
+echo " F11 registered webhook URL is not <origin>/telegram/webhook"; fresh "$GOOD"
+RH_WEBHOOK_URL=https://old-tunnel.trycloudflare.com/telegram/webhook run 1
+echo " F12 Telegram reports a webhook delivery error"; fresh "$GOOD"
+RH_WEBHOOK_ERROR="Wrong response from the webhook: 502 Bad Gateway" run 1
+echo " F13 webhook URL changed between stage 3 and stage 4"; fresh "$GOOD"; run 1; run 2; run 3
+RH_WEBHOOK_URL=https://old-tunnel.trycloudflare.com/telegram/webhook run 4
+echo " F14 webhook secret file has the wrong mode"; fresh "$GOOD"
+chmod 0644 "$RH/root/secrets/telegram-webhook.secret"; run 1
 echo " F10 five-merchant limit warning (status on a stand-in file with 6 sellers)"; fresh "$GOOD"
 for i in 2 3 4 5 6; do SQL "INSERT INTO sellers (id, display_name, network, wallet_address, created_at) VALUES ($i, 'Extra $i', 'testnet', '0:$(printf '%064d' $i)', '2026-11-28T00:00:00Z')"; done
 run status

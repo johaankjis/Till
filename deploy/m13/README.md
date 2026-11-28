@@ -14,7 +14,7 @@ It never provisions a merchant, resets a checkpoint, rotates the tunnel, registe
 - **Telegram prerequisites (checked in stage 1, metadata only):**
   - `secrets/telegram.token` and `secrets/telegram-webhook.secret` exist, are regular non-empty files, and have mode 0600 or 0400;
   - `config/testnet-public.json` has `PUBLIC_BASE_URL` equal to `config/public-origin.txt`;
-  - `getWebhookInfo` (read-only) reports the URL `<public origin>/telegram/webhook`, matching the config, with no delivery error.
+  - `app.live webhook-info` (read-only `getWebhookInfo`) reports `status: checked`, `url_matches_config: true` and `has_delivery_error: false`. It never prints the URL itself: `url_matches_config` compares the registered URL with the config's `PUBLIC_BASE_URL` + `/telegram/webhook`, and the previous check proves `PUBLIC_BASE_URL` is the public origin. Together they bind the webhook to `<public origin>/telegram/webhook`. Stages 4 and 6 repeat both checks.
 - **Merchant limit.** At most **five merchants per process** at the 5 s poll interval (docs/90 §2). Stages 1, 3, 4 and 6 and `status` print the merchant count and a `WARNING` above five.
 - **Gateway routes.** Stage 2 refuses unless the RC's `deploy/m6c/nginx.conf` proxies the merchant console routes (`/merchant/*`, `/session/logout`) and still does not publish `/merchants` (self-service registration). Stages 5 and 6 confirm it through the public origin: an unauthenticated `/merchant/me` must get the backend's 401.
 
@@ -156,3 +156,5 @@ All of them were used by earlier live runs on this host. ZimaOS has no `xargs`, 
   - It runs every stage, the key stage and the rollbacks, plus refusal cases, with stand-ins on a restricted PATH.
   - Stand-ins: a Docker shim, a curl shim, a gateway that routes what the image's own `nginx.conf` routes, a tunnel `/ready`, and named `cloudflared` processes.
   - The backends run the images' real source in mock mode. Migration, checks, readiness, audit, backup-check, merchant-key and restore run the real code on the rehearsal database.
+  - Before each backend "container" starts, the image's own `app.live` `serve` runs on the rehearsal config, secrets and database up to `create_app`. Its real validation and its real startup readiness table go to the container log.
+  - `webhook-info` is the image's own command with only the Telegram HTTP call replaced by a canned `getWebhookInfo` reply. Its printed JSON is the real output shape. `RH_WEBHOOK_URL` and `RH_WEBHOOK_ERROR` drive the negative cases.
