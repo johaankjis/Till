@@ -252,7 +252,7 @@ describe('M7B focus anchoring across snapshot updates (docs/50 U-04)', () => {
 })
 
 describe('M7B explicit charge confirmation (owner decision 1)', () => {
-  it('defaults to [Discard Draft (Safe)]; only Down then Click sends confirm {draft_id}', () => {
+  it('defaults to [Discard]; only Down then Click sends confirm {draft_id}', () => {
     const h = createHarness()
     boot(h)
     open(h, 'new')
@@ -262,14 +262,14 @@ describe('M7B explicit charge confirmation (owner decision 1)', () => {
     const card = h.app.getState().lensView
     expect(card.merchantScreen).toBe('CONFIRM_CHARGE')
     expect(card.styles.variant).toBe('confirm-card')
-    expect(card.regions.footer).toBe('1/2 > [Discard Draft (Safe)]\nDown: [Send Request]')
+    expect(card.regions.footer).toBe('1/2 > [Discard]\nDown: [Send Request]')
     expect(card.regions.primary).toBe('0.5 GRAM\n@alex')
 
     up(h) // clamped: Up never reaches Send
     expect(focusOf(h)).toBe('discard')
     down(h)
     expect(focusOf(h)).toBe('send')
-    expect(h.app.getState().lensView.regions.footer).toBe('2/2 > [Send Request]\nUp: [Discard Draft (Safe)]')
+    expect(h.app.getState().lensView.regions.footer).toBe('2/2 > [Send Request]\nTap: send | Up: [Discard]')
     down(h) // clamped at Send
     expect(focusOf(h)).toBe('send')
     click(h)
@@ -398,13 +398,13 @@ describe('M7B explicit charge confirmation (owner decision 1)', () => {
 })
 
 describe('M7B explicit cancel confirmation', () => {
-  it('defaults to [Keep Order (Safe)]; only Down then Click on the card sends cancel {code}', () => {
+  it('defaults to [Keep Order]; only Down then Click on the card sends cancel {code}', () => {
     const h = prepared('CANCEL_CONFIRM')
     const card = h.app.getState().lensView
     expect(card.styles.variant).toBe('confirm-card')
     expect(card.regions.status).toBe('CANCEL ...2M6R8X?')
     expect(card.regions.primary).toBe('0.5 GRAM\n@alex')
-    expect(card.regions.footer).toBe('1/2 > [Keep Order (Safe)]\nDown: [Cancel ...2M6R8X]')
+    expect(card.regions.footer).toBe('1/2 > [Keep Order]\nDown: [Cancel ...2M6R8X]')
     up(h)
     click(h)
     expect(screenOf(h)).toBe('ACTIVE_ORDER_QUEUE')
@@ -430,7 +430,7 @@ describe('M7B explicit cancel confirmation', () => {
 
   it('celebration auto-advances Home after 4 s only when the queue is empty', () => {
     const h = prepared('PAID_CELEBRATION')
-    expect(h.app.getState().lensView.regions.status).toBe('[OK] PAID | ...2M6R8X')
+    expect(h.app.getState().lensView.regions.status).toBe('[OK] PAID | ...2M6R8X | SIM')
     h.clock.advance(4000)
     expect(screenOf(h)).toBe('HOME_DASHBOARD')
   })

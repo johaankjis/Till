@@ -589,7 +589,7 @@ describe('M8B C-7: voice_navigate application rules, target mapping, form preser
     startListeningFrom(h4, 'v-left')
     stopToProcessing(h4, 'v-left')
     focusRow(h4, 'home')
-    click(h4) // [< Back Home]
+    click(h4) // [< Home]
     expect(screenOf(h4)).toBe('HOME_DASHBOARD')
     h4.app.handleVoiceNavigate(navigateFrame('v-left', 'TODAY'))
     expect(screenOf(h4)).toBe('HOME_DASHBOARD')
@@ -718,7 +718,7 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from a hu
     )
 
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
-    expect(lines(h).status).toBe('VOICE | SET AMOUNT')
+    expect(lines(h).status).toBe('ASK TILL | SET AMOUNT')
     expect(lines(h).primary).toEqual(['@johaan_jis', '5 GRAM'])
     click(h) // [Use in New Charge ->]
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
@@ -758,7 +758,7 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from a hu
     )
 
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
-    expect(lines(h).status).toBe('VOICE | SET CUSTOMER')
+    expect(lines(h).status).toBe('ASK TILL | SET CUSTOMER')
     expect(lines(h).primary).toEqual(['@maria_santos', '2 GRAM (kept)'])
     click(h) // [Use in New Charge ->]
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
@@ -782,7 +782,7 @@ describe('M8B BUILD 4: single-field voice_proposal corrections started from a hu
       ),
     )
     expect(sub(h)).toBe('REFUSED')
-    expect(lines(h).status).toBe('VOICE REFUSED | COMMAND')
+    expect(lines(h).status).toBe('ASK TILL | REFUSED COMMAND')
     expect(lines(h).primary[0]).toBe('Voice only fills or jumps')
     assertMirrorAndBudget(h)
   })

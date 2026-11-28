@@ -52,7 +52,7 @@ describe('M7B closeout fixes', () => {
     const h = createHarness()
     driveTo(h, 'SETTINGS_STATUS')
     const primary = h.app.getState().lensView.regions.primary
-    expect(primary).toBe('PAIRED | WATCHER: HEALTHY\nSession active')
+    expect(primary).toBe('CONNECTED | WATCHER: HEALTHY\nSession active')
     expect(primary).not.toMatch(/re-?pair/i)
   })
 

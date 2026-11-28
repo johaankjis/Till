@@ -73,12 +73,12 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     open(h, 'voice')
     expect(sub(h)).toBe('NOT_CONFIGURED')
     expect(lines(h)).toEqual({
-      status: 'VOICE CHARGE | MIC: GATED',
+      status: 'ASK TILL | VOICE OFF',
       primary: ['Voice not configured', 'Backend has no voice form'],
-      footer: ['1/2 > [Go to + New Charge]', 'Down: [< Back Home]'],
+      footer: ['1/2 > [+ New Charge]', 'Down: [< Home]'],
     })
     expect(h.app.startSimulatedVoice('Twelve gram to at Alex')).toEqual({ started: false, reason: 'Backend has no voice form' })
-    click(h) // [Go to + New Charge]: the only actions are navigation
+    click(h) // [+ New Charge]: the only actions are navigation
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
     h.app.handleVoiceListening(listening('forged'))
     expect(micStarts(h)).toBe(0)
@@ -107,24 +107,24 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     open(h, 'voice')
     expect(sub(h)).toBe('READY')
     expect(lines(h)).toEqual({
-      status: 'VOICE CHARGE | READY',
+      status: 'ASK TILL | READY',
       primary: ['Tap to speak a charge', 'Say customer and GRAM amt'],
-      footer: ['1/3 > [Start Listening]', 'Down: [Go to + New Charge]'],
+      footer: ['1/3 > [Start Listening]', 'Down: [+ New Charge]'],
     })
     click(h)
     expect(h.sent.at(-1)).toMatchObject({ type: 'listen_start', simulation: false })
     expect(h.sent.at(-1)).not.toHaveProperty('simulation_text')
     expect(sub(h)).toBe('STARTING')
     expect(lines(h)).toEqual({
-      status: 'LISTENING | STARTING...',
+      status: 'ASK TILL | STARTING',
       primary: ['Opening microphone...', 'Wait for LISTENING prompt'],
-      footer: ['1/2 > [Cancel]', 'Down: [< Back Home]'],
+      footer: ['1/2 > [Cancel Voice]', 'Down: [< Home]'],
     })
     expect(micStarts(h)).toBe(1) // M8C (E-3): the mic opens at Start; frames wait for the ACK
     h.app.handleVoiceListening(listening('v1'))
     expect(micStarts(h)).toBe(1)
     expect(lines(h)).toEqual({
-      status: '* LISTENING | 30s MAX',
+      status: '* ASK TILL | LISTENING',
       primary: ['Speak customer and amount', 'Example: Johaan 0.3 grams'],
       // M8C (docs/68, docs/70): no client silence detector; the backend endpoint is stated.
       footer: ['1/2 > [Stop Listening]', 'Stops after 0.7s quiet'],
@@ -133,7 +133,7 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     expect(h.app.getState().lensView.cadenceHint).toBe('transcript')
     h.app.handleVoiceTranscript(transcript('v1', 'charge johaan zero point three grams'))
     expect(lines(h).primary).toEqual(['charge johaan zero point', 'three grams'])
-    expect(lines(h).status).toBe('* LISTENING | LIVE')
+    expect(lines(h).status).toBe('* ASK TILL | LISTENING')
     click(h)
     // M8C (E-4): PROCESSING at once; the mic keeps forwarding for the tail grace, then closes.
     expect(sub(h)).toBe('PROCESSING')
@@ -143,9 +143,10 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     expect(h.mic.calls.at(-1)).toEqual({ kind: 'stop', arg: 'tap' })
     expect(sub(h)).toBe('PROCESSING')
     expect(lines(h)).toEqual({
-      status: 'PROCESSING | RESOLVING',
-      primary: ['charge johaan zero point', 'three grams'],
-      footer: ['1/2 > [Cancel]', 'Resolving voice proposal...'],
+      status: 'ASK TILL | THINKING',
+      // M10 (docs/77 §5.2): the heard tail plus the mic-closed line, always visible.
+      primary: ['Heard: ...point three grams', 'Mic closed | thinking...'],
+      footer: ['1/2 > [Cancel Voice]', 'Down: [< Home]'],
     })
     expect(financial(h)).toEqual([])
   })
@@ -156,7 +157,7 @@ describe('M8 VOICE_CHARGE entry and lens text per sub-state', () => {
     finish(h, 'v1', proposal('v1', { transcript: 'charge johaan 0.3', customer: CUSTOMER('johaan_jis'), amount_nano: '300000000' }))
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
     expect(lines(h)).toEqual({
-      status: 'VOICE | SET BOTH',
+      status: 'ASK TILL | SET BOTH',
       primary: ['@johaan_jis', '0.3 GRAM'],
       footer: ['1/3 > [Use in New Charge ->]', 'Heard: charge johaan 0.3'],
     })
@@ -252,7 +253,7 @@ describe('M8 merge rule: stated fields overwrite, unstated fields keep the curre
     listenOn(h, 'v1')
     finish(h, 'v1', proposal('v1', { transcript: 'make it three grams', amount_nano: '3000000000' }))
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
-    expect(lines(h).status).toBe('VOICE | SET AMOUNT')
+    expect(lines(h).status).toBe('ASK TILL | SET AMOUNT')
     expect(lines(h).primary).toEqual(['@bob', '3 GRAM'])
     click(h)
     expect(h.app.getState().nav.selection).toEqual({ customer: { customerId: 1002, username: 'bob' }, amountNano: '3000000000' })
@@ -267,7 +268,7 @@ describe('M8 merge rule: stated fields overwrite, unstated fields keep the curre
     open(h, 'home')
     listenOn(h, 'v1')
     finish(h, 'v1', proposal('v1', { transcript: 'charge johaan', customer: CUSTOMER('johaan_jis') }))
-    expect(lines(h).status).toBe('VOICE | SET CUSTOMER')
+    expect(lines(h).status).toBe('ASK TILL | SET CUSTOMER')
     expect(lines(h).primary).toEqual(['@johaan_jis', '5 GRAM (kept)'])
     click(h)
     expect(h.app.getState().nav.selection).toEqual({ customer: { customerId: 1005, username: 'johaan_jis' }, amountNano: '5000000000' })
@@ -279,7 +280,7 @@ describe('M8 merge rule: stated fields overwrite, unstated fields keep the curre
     finish(h, 'v1', proposal('v1', { transcript: 'three grams', amount_nano: '3000000000' }))
     expect(sub(h)).toBe('PROPOSAL_PARTIAL')
     expect(lines(h)).toEqual({
-      status: 'VOICE PARTIAL | NO CUSTOMER',
+      status: 'ASK TILL | NO CUSTOMER',
       primary: ['Customer: not heard', '3 GRAM'],
       footer: ['1/3 > [Use in New Charge ->]', 'Heard: three grams'],
     })
@@ -300,7 +301,7 @@ describe('M8 merge rule: stated fields overwrite, unstated fields keep the curre
     h.app.handleVoiceListening(listening('v2'))
     finish(h, 'v2', proposal('v2', { transcript: 'make it one gram', amount_nano: '1000000000' }))
     expect(lines(h)).toEqual({
-      status: 'VOICE UPDATED | AMOUNT',
+      status: 'ASK TILL | NEW AMOUNT',
       primary: ['@johaan_jis', '1 GRAM'],
       footer: ['1/3 > [Use in New Charge ->]', 'Changed: 0.3 -> 1 GRAM'],
     })
@@ -308,7 +309,7 @@ describe('M8 merge rule: stated fields overwrite, unstated fields keep the curre
     click(h)
     h.app.handleVoiceListening(listening('v3'))
     finish(h, 'v3', proposal('v3', { transcript: 'for bob', customer: CUSTOMER('bob') }))
-    expect(lines(h).status).toBe('VOICE UPDATED | CUSTOMER')
+    expect(lines(h).status).toBe('ASK TILL | NEW CUSTOMER')
     expect(lines(h).primary).toEqual(['@bob', '1 GRAM'])
     expect(lines(h).footer[1]).toBe('Changed from @johaan_jis')
     click(h)
@@ -354,7 +355,7 @@ describe('M8 ambiguity and refusals', () => {
       }),
     )
     expect(lines(h)).toEqual({
-      status: 'PICK CUSTOMER (1/4) | 1.5G',
+      status: 'ASK TILL | CHECK (1/4) 1.5G',
       primary: ['> @maria_coffee_roasters', '  @maria_santos'],
       footer: ['1/4 > [Use Customer ->]', 'Amount: 1.5 GRAM'],
     })
@@ -374,19 +375,19 @@ describe('M8 ambiguity and refusals', () => {
     down(h)
     expect(lines(h).primary).toEqual([`>@${HANDLE_32}`, '  [Speak Again]'])
     expect(lines(h).primary[0]).toHaveLength(34)
-    expect(lines(h).status).toBe('PICK CUSTOMER (2/4) | 0.5G')
+    expect(lines(h).status).toBe('ASK TILL | CHECK (2/4) 0.5G')
     expect(lines(h).footer[1]).toBe('Amount: 0.5 GRAM') // the hub amount is kept, not erased
     expect(h.app.getState().lensView.budgetViolations).toEqual([])
   })
 
   it('refusals leave the hub unchanged and show seller-safe copy', () => {
     const cases: Array<[string, string, string, string]> = [
-      ['Only GRAM charges are supported', 'charge bob five dollars', 'VOICE REFUSED | CURRENCY', 'Only GRAM charges supported'],
-      ["Customer is not one of this seller's customers", 'charge carol one gram', 'VOICE REFUSED | CUSTOMER', 'Customer not in roster'],
-      ['Amount exceeds the voice charge limit', '25 grams to bob', 'VOICE REFUSED | OVER LIMIT', 'Amount over 20 GRAM limit'],
-      ['Amount must be greater than zero', 'zero grams to bob', 'VOICE REFUSED | AMOUNT', 'Amount must be over 0 GRAM'],
-      ['Only voice charges are supported here', 'cancel the last order', 'VOICE REFUSED | COMMAND', 'Voice only fills charges'],
-      ['Could not understand the charge', 'send it', 'VOICE REFUSED | UNCLEAR', 'Could not resolve charge'],
+      ['Only GRAM charges are supported', 'charge bob five dollars', 'ASK TILL | REFUSED CURRENCY', 'Only GRAM charges supported'],
+      ["Customer is not one of this seller's customers", 'charge carol one gram', 'ASK TILL | REFUSED CUSTOMER', 'Customer not in roster'],
+      ['Amount exceeds the voice charge limit', '25 grams to bob', 'ASK TILL | REFUSED', 'Amount over 20 GRAM limit'],
+      ['Amount must be greater than zero', 'zero grams to bob', 'ASK TILL | REFUSED AMOUNT', 'Amount must be over 0 GRAM'],
+      ['Only voice charges are supported here', 'cancel the last order', 'ASK TILL | REFUSED COMMAND', 'Voice only fills charges'],
+      ['Could not understand the charge', 'send it', 'ASK TILL | REFUSED UNCLEAR', 'Could not resolve charge'],
     ]
     for (const [message, said, status, line] of cases) {
       const h = voiceHarness()
@@ -519,7 +520,7 @@ describe('M8 mic gates, format check, double-tap, disconnect and watcher', () =>
       expect(sentTypes(h)).toContain('discard_draft')
       expect(sentTypes(h)).not.toContain('listen_stop')
       expect(sub(h)).toBe('VOICE_ERROR')
-      expect(lines(h).status).toBe('! MIC FORMAT ERROR')
+      expect(lines(h).status).toBe('! ASK TILL | MIC FORMAT')
       expect(lines(h).primary[0]).toBe('Mic format error')
       expect(focusOf(h)).toBe('new')
     }
@@ -637,14 +638,14 @@ describe('M8 simulated run (companion ?preview=1 only)', () => {
     const r = h.app.startSimulatedVoice('Twelve gram to at Alex')
     expect(r.started).toBe(true)
     expect(h.sent.at(-1)).toMatchObject({ type: 'listen_start', simulation: true, simulation_text: 'Twelve gram to at Alex' })
-    expect(lines(h).status).toBe('SIM VOICE | STARTING...')
+    expect(lines(h).status).toBe('ASK TILL | SIM STARTING')
     h.app.handleVoiceListening(listening('s1', true))
     expect(h.mic.calls).toEqual([])
-    expect(lines(h).status).toBe('* SIM LISTENING | NO MIC')
+    expect(lines(h).status).toBe('* ASK TILL | SIM LISTENING')
     click(h)
     h.app.handleVoiceProcessing(processing('s1'))
     h.app.handleVoiceProposal(proposal('s1', { customer: CUSTOMER('alex'), amount_nano: '12000000000', simulation: true, transcript: 'Twelve gram to at Alex' }))
-    expect(lines(h).status).toBe('SIM VOICE | SET BOTH')
+    expect(lines(h).status).toBe('ASK TILL | SIM SET BOTH')
     expect(h.app.getState().lensView.rowIds).toEqual(['use', 'home']) // no glasses Speak Again for SIM
     click(h)
     expect(lines(h).status).toBe('NEW CHARGE | SIM VOICE')

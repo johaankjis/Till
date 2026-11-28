@@ -105,32 +105,32 @@ describe('M9 lens identity display (docs/72 §8)', () => {
     const h = createHarness()
     bootMerchant(h)
     const view = h.app.getState().lensView
-    // Base candidates: [TILL] MOCK | TODAY: 1 OK (25) -> name variants take precedence.
-    expect(view.regions.status).toBe('[TILL] MERCHANT ONE | READY')
+    // M10 (docs/77 §5.1): <NAME> | <ENV> | <today's total>, the name word-snapped to fit.
+    expect(view.regions.status).toBe('MERCHANT | SIM | 0.5 GRAM')
     expect(view.regions.status.length).toBeLessThanOrEqual(28)
     expect(view.budgetViolations).toEqual([])
   })
 
-  it('renders byte-identically to M8C without a merchant', () => {
+  it('renders the name-less [TILL] header without a merchant', () => {
     const h = createHarness()
     bootMerchant(h, merchantSnapshot({ merchant: undefined }))
     const view = h.app.getState().lensView
-    expect(view.regions.status).toBe('[TILL] MOCK | TODAY: 1 OK')
-    expect(view.regions.primary).toContain('WAITING')
+    expect(view.regions.status).toBe('[TILL] SIM | TODAY 0.5 GRAM')
+    expect(view.regions.primary).toContain('PENDING')
   })
 
   it('truncates long names safely and keeps alert/watcher states informative', () => {
     const long = createHarness()
     bootMerchant(long, merchantSnapshot({ merchant: merchantSummary({ display_name: 'A'.repeat(64) }) }))
     const longView = long.app.getState().lensView
-    expect(longView.regions.status).toBe(`[TILL] ${'A'.repeat(13)} | READY`)
+    expect(longView.regions.status).toBe(`${'A'.repeat(11)} | SIM | 0.5 GRAM`)
     expect(longView.regions.status.length).toBeLessThanOrEqual(28)
     expect(longView.budgetViolations).toEqual([])
 
     const alert = createHarness()
     bootMerchant(alert, merchantSnapshot({ problems: [{ kind: 'unknown_code', code: 'TILL-NOPE1', amount_nano: '1' }] }))
     const alertView = alert.app.getState().lensView
-    expect(alertView.regions.status).toBe('[TILL] MERCHANT | !1 ALERT')
+    expect(alertView.regions.status).toBe('MERCHANT | SIM | !1 ALERT')
     expect(alertView.budgetViolations).toEqual([])
   })
 
@@ -149,18 +149,18 @@ describe('M9 lens identity display (docs/72 §8)', () => {
     bootMerchant(h)
     open(h, 'status')
     const view = h.app.getState().lensView
-    expect(view.regions.primary).toBe('MERCHANT ONE (SIMULATION)\nPAIRED | WATCHER: HEALTHY')
+    expect(view.regions.primary).toBe('MERCHANT ONE (SIMULATION)\nCONNECTED | WATCHER: HEALTHY')
 
     const legacy = createHarness()
     bootMerchant(legacy, merchantSnapshot({ merchant: undefined }))
     open(legacy, 'status')
-    expect(legacy.app.getState().lensView.regions.primary).toBe('PAIRED | WATCHER: HEALTHY\nSession active')
+    expect(legacy.app.getState().lensView.regions.primary).toBe('CONNECTED | WATCHER: HEALTHY\nSession active')
 
     const long = createHarness()
     bootMerchant(long, merchantSnapshot({ merchant: merchantSummary({ display_name: 'B'.repeat(64) }) }))
     open(long, 'status')
     const longView = long.app.getState().lensView
-    expect(longView.regions.primary).toBe(`${'B'.repeat(28)}\nPAIRED | WATCHER: HEALTHY`)
+    expect(longView.regions.primary).toBe(`${'B'.repeat(28)}\nCONNECTED | WATCHER: HEALTHY`)
     expect(longView.budgetViolations).toEqual([])
   })
 })
