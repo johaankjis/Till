@@ -393,24 +393,24 @@ describe('M8C Answer state (docs/67 §5)', () => {
     expect(h.app.getState().nav.voice.phase).toBe('ANSWER')
     // Page 0: title + the first two lines, exactly as sent.
     expect(lines(h)).toEqual({
-      status: 'TODAY',
+      status: 'ASK TILL | TODAY',
       primary: ['3 sales', '4.5 GRAM'],
-      footer: ['1/6 > [Answer (read only)]', 'Down: [Answer (read only)]'],
+      footer: ['Page 1/3 | read only', 'Down: more'],
     })
     assertMirrorAndBudget(h)
     // Page 1: the remaining two lines, exactly as sent.
     down(h)
     expect(lines(h)).toEqual({
-      status: 'TODAY',
+      status: 'ASK TILL | TODAY',
       primary: ['Best: 2 GRAM', 'Newest 12:00'],
-      footer: ['2/6 > [Answer (read only)]', 'Down: [Payments (read only)]'],
+      footer: ['Page 2/3 | read only', 'Down: more'],
     })
     // Item pages: read-only list, two items per page.
     down(h)
     expect(lines(h)).toEqual({
       status: 'ASK TILL | LIST 1/1',
       primary: ['@alex 1.5 PAID', '@bob 2 PENDING'],
-      footer: ['3/6 > [Payments (read only)]', 'Down: [Speak Again]'],
+      footer: ['Page 3/3 | read only', 'Down: [Speak Again]'],
     })
     assertMirrorAndBudget(h)
     // Click on any page row does nothing and sends nothing (the other rows are ordinary
@@ -438,7 +438,8 @@ describe('M8C Answer state (docs/67 §5)', () => {
       askAndProcess(h, `a-${c.title}`)
       h.app.handleAssistantAnswer(answerFrame(`a-${c.title}`, { title: c.title, lines: c.lines }))
       expect(sub(h)).toBe('ANSWER')
-      expect(lines(h).status).toBe(c.title)
+      // M10 (docs/77 §5.2): the title, exactly as sent, behind the shared Ask Till header.
+      expect(lines(h).status).toBe(`ASK TILL | ${c.title}`)
       for (let page = 0; page < c.want.length; page += 1) {
         focusRow(h, `page:${page}`)
         expect(lines(h).primary, `${c.title} page ${page}`).toEqual(c.want[page])
@@ -547,7 +548,7 @@ describe('M8C Clarification state (docs/67 §3.4 rule 2, §5)', () => {
       clarifyFrame('v1', { reason: 'AMBIGUOUS_CUSTOMER', question: 'Which Maria?', heard: 'maria', candidates: [CUSTOMER('maria_santos'), CUSTOMER('maria_coffee_roasters')] }),
     )
     expect(sub(h)).toBe('CLARIFY')
-    expect(lines(h).status).toBe('PICK CUSTOMER (1/4) | 2G')
+    expect(lines(h).status).toBe('ASK TILL | CHECK (1/4) 2G')
     expect(lines(h).primary).toEqual(['> @maria_santos', '  @maria_coffee_roasters'])
     assertMirrorAndBudget(h)
     const before = h.sent.length
@@ -607,7 +608,7 @@ describe('M8C Clarification state (docs/67 §3.4 rule 2, §5)', () => {
     )
     expect(sub(h)).toBe('CLARIFY')
     expect(lines(h)).toEqual({
-      status: 'ASK TILL | CLARIFY',
+      status: 'ASK TILL | CHECK',
       primary: ['Do you want a charge or', 'today info?'],
       footer: ['1/2 > [Speak Again]', 'Heard: ...sam three grams'],
     })
@@ -656,7 +657,7 @@ describe('M8C Ready, Listening and Error states (docs/67 §3.5-§3.7)', () => {
     // The listening ACK's endpoint overrides the snapshot value.
     click(h)
     h.app.handleVoiceListening(listening('v1', false, { ...ENDPOINT, silence_ms: 1200 }))
-    expect(lines(h).status).toBe('* LISTENING | 30s MAX')
+    expect(lines(h).status).toBe('* ASK TILL | LISTENING')
     expect(lines(h).footer).toEqual(['1/2 > [Stop Listening]', 'Stops after 1.2s quiet'])
     assertMirrorAndBudget(h)
     // A snapshot without endpoint data falls back to the contract default 700 ms.
@@ -669,9 +670,9 @@ describe('M8C Ready, Listening and Error states (docs/67 §3.5-§3.7)', () => {
     bootVoice(h3, voiceSnapshot())
     open(h3, 'voice')
     expect(lines(h3)).toEqual({
-      status: 'VOICE CHARGE | READY',
+      status: 'ASK TILL | READY',
       primary: ['Tap to speak a charge', 'Say customer and GRAM amt'],
-      footer: ['1/3 > [Start Listening]', 'Down: [Go to + New Charge]'],
+      footer: ['1/3 > [Start Listening]', 'Down: [+ New Charge]'],
     })
   })
 
@@ -681,7 +682,7 @@ describe('M8C Ready, Listening and Error states (docs/67 §3.5-§3.7)', () => {
     h.app.handleServerError({ type: 'error', stage: 'voice', voice_id: 'v1', message: 'Speech service unavailable' })
     expect(sub(h)).toBe('VOICE_ERROR')
     expect(h.app.getState().lensView.rowIds).toContain('again')
-    expect(lines(h).status).toBe('! VOICE UNAVAILABLE')
+    expect(lines(h).status).toBe('! ASK TILL | UNAVAILABLE')
     expect(lines(h).primary).toEqual(['Speech service unavailable', 'Speak again or use the hub'])
     assertMirrorAndBudget(h)
     expect(orderMutating(h)).toEqual([])
@@ -707,7 +708,7 @@ describe('M8C Ready, Listening and Error states (docs/67 §3.5-§3.7)', () => {
     askAndProcess(h, 'v1')
     h.app.handleVoiceProposal(proposal('v1', { customer: CUSTOMER('johaan_jis'), amount_nano: '300000000' }))
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
-    expect(lines(h).status).toBe('VOICE | SET BOTH')
+    expect(lines(h).status).toBe('ASK TILL | SET BOTH')
     click(h) // [Use in New Charge ->]
     expect(screenOf(h)).toBe('NEW_CHARGE_HUB')
     expect(focusOf(h)).toBe('prepare')
@@ -725,7 +726,7 @@ describe('M8C Ready, Listening and Error states (docs/67 §3.5-§3.7)', () => {
     h.app.handleVoiceProcessing(processing('v2'))
     h.app.handleVoiceProposal(proposal('v2', { transcript: 'actually make that five', customer: null, amount_nano: '5000000000' }))
     expect(sub(h)).toBe('PROPOSAL_COMPLETE')
-    expect(lines(h).status).toBe('VOICE | SET AMOUNT')
+    expect(lines(h).status).toBe('ASK TILL | SET AMOUNT')
     expect(lines(h).primary).toEqual(['@johaan_jis', '5 GRAM'])
     assertMirrorAndBudget(h)
     expect(orderMutating(h)).toEqual([])

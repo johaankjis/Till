@@ -783,7 +783,7 @@ export function customerRoster(flow: Pick<TillFlowState, 'snapshot'>): CustomerR
   return roster === null ? null : roster.slice(0, MAX_LENS_CUSTOMERS)
 }
 
-/** Roster entries beyond the lens limit (shown as "see companion"). */
+/** Roster entries beyond the lens limit (shown as "+N more on phone"). */
 export function rosterOverflow(flow: Pick<TillFlowState, 'snapshot'>): number {
   const roster = fullCustomerRoster(flow)
   return roster === null ? 0 : Math.max(0, roster.length - MAX_LENS_CUSTOMERS)
@@ -977,7 +977,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
   const caps = backendCapabilities(flow)
   switch (screen) {
     case 'BOOT_CONNECTING':
-      return [row('retry', 'Retry Handshake')]
+      return [row('retry', 'Retry Connection')]
     case 'GUARD_UNPAIRED':
     case 'GUARD_ORIGIN':
     case 'GUARD_OFFLINE':
@@ -1000,7 +1000,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         row('prepare', 'Prepare Draft ->'),
         row('customer', 'Customer'),
         row('amount', 'Amount'),
-        row('home', '< Back Home'),
+        row('home', '< Home'),
       ]
     case 'CUSTOMER_SELECT': {
       const roster = customerRoster(flow)
@@ -1014,7 +1014,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       return [
         ...roster.map(entry => row(customerRowId(entry.customer_id), 'Select Customer')),
         // docs/49 (b): beyond 20 customers the lens only points to the companion (no action).
-        ...(overflow > 0 ? [row('more', `+${overflow} more: companion`, 'More: see companion')] : []),
+        ...(overflow > 0 ? [row('more', `+${overflow} more on phone`, 'More on phone')] : []),
         row('back', '< Back'),
       ]
     }
@@ -1033,7 +1033,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       return [
         row('use', `Use ${value} GRAM`, 'Use Amount ->'),
         row('edit', 'Edit Again'),
-        row('back', '< Back to Presets'),
+        row('back', '< Back'),
       ]
     }
     case 'CONFIRM_CHARGE': {
@@ -1042,14 +1042,14 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
         : flow.confirmTimedOut || flow.confirmAttempts > 0
           ? ['Retry Send']
           : ['Send Request']
-      return [row('discard', 'Discard Draft (Safe)'), row('send', ...sendLabels)]
+      return [row('discard', 'Discard'), row('send', ...sendLabels)]
     }
     case 'CONFIRM_BLOCKED':
-      return [row('reprepare', 'Re-Prepare Draft'), row('home', '< Back Home')]
+      return [row('reprepare', 'Re-Prepare Draft'), row('home', '< Home')]
     case 'ACTIVE_ORDER_QUEUE': {
       const order = resolveQueueOrder(nav, flow)
       if (!order) {
-        return [row('new', '+ New Charge'), row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), row('home', '< Home')]
       }
       const ref = orderRef(order, flow)
       const total = flow.openOrders.length
@@ -1058,14 +1058,14 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       const inspect = row('inspect', `Inspect ${ref}`, 'Inspect Order')
       const next = total > 1 ? [row('next', `Next (${(idx % total) + 1}/${total})`, 'Next Order')] : []
       const newCharge = row('new', '+ New Charge')
-      const home = row('home', '< Back Home')
+      const home = row('home', '< Home')
       return order.status === 'underpaid'
         ? [inspect, cancel, ...next, newCharge, home]
         : [newCharge, cancel, inspect, ...next, home]
     }
     case 'CANCEL_CONFIRM': {
       const cancel = nav.cancel
-      const rows = [row('keep', 'Keep Order (Safe)')]
+      const rows = [row('keep', 'Keep Order')]
       if (cancel && cancelCardRenderable(cancel.order)) {
         rows.push(row('cancel', `Cancel ${orderRef(cancel.order, flow)}`, 'Cancel Order'))
       }
@@ -1075,7 +1075,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
       return [
         flow.openOrders.length > 0
           ? row('done', 'Next Open Order')
-          : row('done', 'Done -> Home'),
+          : row('done', '< Home'),
         row('new', '+ New Charge'),
       ]
     case 'HISTORY_LIST': {
@@ -1087,7 +1087,7 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           : []
       const all = historyOrders(flow, 'ALL', paged)
       if (all.length === 0) {
-        return [row('new', '+ New Charge'), ...older, row('home', '< Back Home')]
+        return [row('new', '+ New Charge'), ...older, row('home', '< Home')]
       }
       const filtered = historyOrders(flow, nav.historyFilter, paged)
       return [
@@ -1097,27 +1097,27 @@ export function computeRows(screen: MerchantScreenId, ctx: RowContext): Merchant
           return row(orderRowId(order.code), `Inspect ${ref}`, 'Inspect Order')
         }),
         ...older,
-        row('home', '< Back Home'),
+        row('home', '< Home'),
       ]
     }
     case 'HISTORY_DETAIL':
       return [
         row('page', nav.detail?.page === 2 ? 'Page 1: Summary' : 'Page 2: Audit Info'),
         row('repeat', 'Repeat Charge'),
-        row('list', nav.detail?.returnTo === 'ACTIVE_ORDER_QUEUE' ? '< Back to Queue' : '< Back to List'),
-        row('home', '< Back Home'),
+        row('list', '< Back'),
+        row('home', '< Home'),
       ]
     case 'DAILY_SUMMARY':
       return [
         row('orders', 'View Today Orders'),
         row('new', '+ New Charge'),
-        row('home', '< Back Home'),
+        row('home', '< Home'),
       ]
     case 'SETTINGS_STATUS':
       return [
         row('page', nav.settingsPage === 2 ? 'Page 1: Status' : 'Page 2: Gates'),
         row('sync', 'Request Snapshot'),
-        row('home', '< Back Home'),
+        row('home', '< Home'),
       ]
     case 'VOICE_CHARGE':
       return voiceChargeRows(ctx)
@@ -1169,37 +1169,36 @@ function voiceChargeRows(ctx: RowContext): MerchantRow[] {
     : []
   switch (sub) {
     case 'NOT_CONFIGURED':
-      return [row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+      return [row('new', '+ New Charge'), row('home', '< Home')]
     case 'READY':
-      return [row('listen', 'Start Listening'), row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+      return [row('listen', 'Start Listening'), row('new', '+ New Charge'), row('home', '< Home')]
     case 'STARTING':
     case 'PROCESSING':
-      return [row('cancel', 'Cancel'), row('home', '< Back Home')]
+      return [row('cancel', 'Cancel Voice'), row('home', '< Home')]
     case 'LISTENING':
       return [row('stop', 'Stop Listening'), row('cancel', 'Cancel Voice')]
     case 'PROPOSAL_COMPLETE':
     case 'PROPOSAL_PARTIAL':
-      return [row('use', 'Use in New Charge ->', 'Use in New Charge'), ...again, row('home', '< Back Home')]
+      return [row('use', 'Use in New Charge ->', 'Use in New Charge'), ...again, row('home', '< Home')]
     case 'AMBIGUITY':
       return [
         ...(ctx.nav.voice.proposal?.candidates ?? []).map(c =>
           row(voiceCandidateRowId(c.customer_id), 'Use Customer ->', 'Use Customer'),
         ),
         ...again,
-        row('home', '< Back Home'),
+        row('home', '< Home'),
       ]
     case 'ANSWER': {
       // M8C: read-only pages (answer lines, then 2-item pages); Click on a page does nothing.
       const answer = ctx.nav.voice.answer
       const pages = answerPageCount(answer)
-      const linesPages = answer ? Math.max(1, Math.ceil(answer.lines.length / 2)) : 0
       const pageRows =
         answer !== null
           ? Array.from({ length: pages }, (_, i) =>
-              row(answerPageRowId(i), i < linesPages ? 'Answer (read only)' : 'Payments (read only)'),
+              row(answerPageRowId(i), `Page ${i + 1}/${pages}`),
             )
           : []
-      return [...pageRows, ...again, row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+      return [...pageRows, ...again, row('new', '+ New Charge'), row('home', '< Home')]
     }
     case 'CLARIFY': {
       // M8C: the candidates are a pick list, plus Speak Again and Back (docs/67 §5).
@@ -1207,11 +1206,11 @@ function voiceChargeRows(ctx: RowContext): MerchantRow[] {
       const candidateRows = (clarify?.candidates ?? []).map(c =>
         row(voiceCandidateRowId(c.customer_id), 'Use Customer ->', 'Use Customer'),
       )
-      return [...candidateRows, ...again, row('home', '< Back Home')]
+      return [...candidateRows, ...again, row('home', '< Home')]
     }
     case 'REFUSED':
     case 'VOICE_ERROR':
-      return [...again, ...previous, row('new', 'Go to + New Charge'), row('home', '< Back Home')]
+      return [...again, ...previous, row('new', '+ New Charge'), row('home', '< Home')]
   }
 }
 

@@ -314,7 +314,7 @@ describe('M7C parameterised prepare (owner scope 1-3)', () => {
 })
 
 describe('M7C customer roster', () => {
-  it('shows at most 20 customers on the lens and points to the companion beyond that', () => {
+  it('shows at most 20 customers on the lens and points to the phone beyond that', () => {
     const roster = Array.from({ length: 25 }, (_, i) => ({
       customer_id: 2000 + i,
       username: `customer_${String(i).padStart(2, '0')}`,
@@ -328,7 +328,7 @@ describe('M7C customer roster', () => {
     expect(rows.slice(-2)).toEqual(['more', 'back'])
     focusRow(h, 'more')
     const view = h.app.getState().lensView
-    expect(view.regions.primary.split('\n')[0]).toBe('> +5 more: see companion')
+    expect(view.regions.primary.split('\n')[0]).toBe('> +5 more on phone')
     expect(view.budgetViolations).toEqual([])
     const before = h.sent.length
     click(h)

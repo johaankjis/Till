@@ -214,16 +214,43 @@ function problemTitle(kind: string): string {
   }
 }
 
-function modeTag(flow: TillFlowState): string {
-  if (flow.paymentMode === 'mock') return 'MOCK'
+/**
+ * M10 (docs/77 §5.1): the environment tag shown on Home, the confirm card and System Status.
+ * `SIM` = mock payments (simulation), `TESTNET` = testnet demo; never implies mainnet.
+ */
+export function envTag(flow: Pick<TillFlowState, 'paymentMode'>): string {
+  if (flow.paymentMode === 'mock') return 'SIM'
   if (flow.paymentMode === 'testnet-demo') return 'TESTNET'
-  return 'MODE?'
+  return 'ENV?'
+}
+
+/** `m:ss` countdown (`9:40`), `0:00` once expired, or `null` for an unreadable expiry. */
+export function countdownLabel(expiresAtIso: string, nowMs: number): string | null {
+  const left = secondsLeft(expiresAtIso, nowMs)
+  if (left === null) return null
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+}
+
+/**
+ * M10 Home header (docs/77 §5.1): `<NAME> | <ENV> | <tail>`, the name truncated (word-snapped,
+ * never ellipsised) to what fits and kept only when at least 8 characters of it (or the whole
+ * name) survive. Callers append their own name-less fallbacks.
+ */
+function namedHeader(merchant: MerchantSummary | null, env: string, tail: string | null): string[] {
+  if (merchant === null || tail === '') return []
+  const rest = tail === null ? ` | ${env}` : ` | ${env} | ${tail}`
+  const tag = merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET - rest.length)
+  const full = merchantNameTag(merchant.display_name, 200)
+  if (tag === null || full === null) return []
+  if (tag.length < Math.min(8, full.length) && tail !== null) return []
+  return [`${tag}${rest}`]
 }
 
 /**
  * M9 (docs/72 §8): the merchant display name as a printable single-spaced lens tag that
  * fits `budget` characters. Truncation is safe by construction: the cut is snapped to a word
- * boundary when one fits (a single long word is hard-cut), the tag is always printable
+ * boundary when one fits (a single long word is hard-cut; M10: a cut that ends exactly at a
+ * word boundary keeps the last word), the tag is always printable
  * ASCII, and no ellipsis is spent — real name characters win. `null` without room or name.
  */
 export function merchantNameTag(name: string, budget: number): string | null {
@@ -232,29 +259,11 @@ export function merchantNameTag(name: string, budget: number): string | null {
   if (clean.length === 0) return null
   if (clean.length <= budget) return clean
   const cut = clean.slice(0, budget)
+  // M10: a cut that already ends on a word boundary keeps that whole last word.
+  if (clean[budget] === ' ') return cut
   const space = cut.lastIndexOf(' ')
   if (space >= 1) return cut.slice(0, space)
   return cut
-}
-
-/**
- * M9 (docs/72 §8): `[TILL] <NAME> | <rest>` variants for every `[TILL] <rest>` candidate,
- * each with the name truncated to exactly what fits. Variants are ordered by NAME length
- * first (identity is the point of the header), then by base-candidate order; they all
- * precede the plain candidates, so a pre-M9 snapshot renders byte-identically.
- */
-function withMerchantName(merchant: MerchantSummary | null, candidates: readonly string[]): string[] {
-  if (merchant === null) return []
-  const variants = candidates
-    .map((candidate, index) => {
-      if (!candidate.startsWith('[TILL] ')) return null
-      const rest = candidate.slice('[TILL] '.length)
-      const tag = merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET - candidate.length - 3)
-      return tag !== null ? { line: `[TILL] ${tag} | ${rest}`, tagLength: tag.length, order: index } : null
-    })
-    .filter((entry): entry is { line: string; tagLength: number; order: number } => entry !== null)
-  variants.sort((a, b) => b.tagLength - a.tagLength || a.order - b.order)
-  return variants.map(entry => entry.line)
 }
 
 function legacyScreenFor(screen: MerchantScreenId, voiceSub: VoiceChargeSubstate | null = null): FrontendScreen {
@@ -305,6 +314,8 @@ interface ScreenText {
   status: LensLine[]
   primary: LensLine[]
   l2Override: ReadonlyArray<string | null | undefined> | null
+  /** M10: a complete footer (both lines) replacing the row footer (Ask Till answer pages). */
+  footer?: LensLine[]
   /** Card identity key (draft id / order code). */
   key?: string
   sendAvailable?: boolean
@@ -368,33 +379,42 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const alerts = alertCount(flow)
   const open = flow.openOrders.length
   const paidCount = snapshot?.today.count ?? 0
-  const mode = modeTag(flow)
+  const env = envTag(flow)
   const watcher = snapshot?.watcher.status ?? 'healthy'
+  const total = gramLabel(snapshot?.today.total_nano ?? '0')
+  const totalNum = gramNumber(snapshot?.today.total_nano ?? '0')
+  const compactTotal = totalNum !== null ? `${totalNum}G` : null
 
-  const statusCandidates =
+  // M10 (docs/77 §5.1): identity + environment + today's figure. An alert or a paused watcher
+  // takes the figure's place (the figure stays in the primary summary otherwise).
+  const urgent =
     alerts > 0
-      ? [`[TILL] !${alerts} ALERT | ${open} OPEN`, `[TILL] !${alerts} ALERT`, '[TILL] ! ALERTS']
+      ? `!${alerts} ALERT${alerts === 1 ? '' : 'S'}`
       : watcher === 'catching_up'
-        ? ['[TILL] ! CATCHING UP']
+        ? '! CATCHING UP'
         : watcher === 'error'
-          ? ['[TILL] ! WATCHER ERROR']
-          : [
-              `[TILL] ${mode} | TODAY: ${paidCount} OK`,
-              `[TILL] ${mode} | ${paidCount} OK`,
-              `[TILL] TODAY: ${paidCount} OK`,
-              '[TILL] READY',
-            ]
-  // M9 (docs/72 §8): the merchant display name leads the Home header when the snapshot
-  // carries one; every variant keeps the `[TILL]` prefix and fits the 28-char budget.
-  const homeStatus = [...withMerchantName(flow.merchant, statusCandidates), ...statusCandidates]
+          ? '! WATCHER ERROR'
+          : null
+  const homeStatus =
+    urgent !== null
+      ? [...namedHeader(flow.merchant, env, urgent), `[TILL] ${env} | ${urgent}`, '[TILL] ! ALERTS']
+      : [
+          ...namedHeader(flow.merchant, env, total),
+          ...namedHeader(flow.merchant, env, compactTotal),
+          ...namedHeader(flow.merchant, env, null),
+          total ? `[TILL] ${env} | TODAY ${total}` : null,
+          total ? `[TILL] ${env} | ${total}` : null,
+          `[TILL] ${env}`,
+        ]
 
   let primary: LensLine[]
   const underpaid = flow.openOrders.find(o => o.status === 'underpaid')
   if (underpaid) {
     const ref = orderRef(underpaid, flow)
+    const rem = gramLabel(underpaid.remaining_nano)
     primary = [
       b.normal('primary[0]', [`! ${ref} UNDERPAID`, '! ORDER UNDERPAID']),
-      b.normal('primary[1]', ratioCandidates(underpaid)),
+      b.normal('primary[1]', [rem ? `REMAINING ${rem}` : null, rem ? `DUE ${rem}` : null, ...ratioCandidates(underpaid)]),
     ]
   } else if (alerts > 0 && snapshot && snapshot.problems.length > 0) {
     const problem = snapshot.problems[0]
@@ -412,29 +432,38 @@ function buildHome(b: LineBuilder, input: MerchantLensInput): ScreenText {
       b.normal('primary[0]', ['CHARGES PAUSED']),
       b.normal('primary[1]', [watcher === 'error' ? 'Watcher error' : 'Watcher catching up']),
     ]
-  } else if (open > 0) {
-    const order = flow.openOrders[0]
-    const ref = orderRef(order, flow)
-    const left = secondsLeft(order.expires_at, nowMs)
-    primary = [
-      b.normal('primary[0]', [
-        left !== null ? `WAITING ${ref} ${left}s` : null,
-        `WAITING ${ref}`,
-        `WAITING (${open} OPEN)`,
-      ]),
-      b.normal('primary[1]', [gramLabel(order.amount_nano), 'Amount: see companion']),
-    ]
   } else {
-    const lastPaid = flow.recentTerminalOrders.find(o => o.status === 'paid')
-    if (lastPaid) {
-      const ref = orderRef(lastPaid, flow)
-      primary = [
-        b.normal('primary[0]', [`READY | LAST ${ref} PAID`, 'READY | LAST SALE PAID']),
-        b.normal('primary[1]', [gramLabel(lastPaid.amount_nano), 'Amount: see companion']),
+    // M10 summary: today's total + paid count, then the pending count.
+    const line0 =
+      paidCount === 0 && (total === null || total === '0 GRAM')
+        ? ['NO SALES YET TODAY']
+        : [
+            total ? `TODAY ${total} | ${paidCount} PAID` : null,
+            total ? `TODAY ${total}` : null,
+            total,
+            `TODAY: ${paidCount} PAID`,
+          ]
+    let line1: Array<string | null>
+    if (open === 0) {
+      line1 = ['0 PENDING | READY TO CHARGE', '0 PENDING']
+    } else if (open === 1) {
+      const order = flow.openOrders[0]
+      const amount = gramLabel(order.amount_nano)
+      const left = secondsLeft(order.expires_at, nowMs)
+      const clock = countdownLabel(order.expires_at, nowMs)
+      const when = left === 0 ? 'EXPIRED' : clock !== null ? `${clock} LEFT` : null
+      const whenShort = left === 0 ? 'EXPIRED' : clock
+      line1 = [
+        amount && when ? `1 PENDING | ${amount} ${when}` : null,
+        amount && whenShort ? `1 PENDING | ${amount} ${whenShort}` : null,
+        amount ? `1 PENDING | ${amount}` : null,
+        `1 PENDING | ${orderRef(order, flow)}`,
+        '1 PENDING',
       ]
     } else {
-      primary = [b.normal('primary[0]', ['READY']), b.normal('primary[1]', ['No sales yet today'])]
+      line1 = [`${open} PENDING | SEE ACTIVE QUEUE`, `${open} PENDING | SEE QUEUE`, `${open} PENDING`]
     }
+    primary = [b.normal('primary[0]', line0), b.normal('primary[1]', line1)]
   }
   return { status: [b.normal('status', homeStatus)], primary, l2Override: input.nav.notice ? [input.nav.notice] : null }
 }
@@ -517,8 +546,8 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
     return {
       status: [b.normal('status', ['SELECT CUSTOMER | 0 FOUND', 'SELECT CUSTOMER'])],
       primary: [
-        b.normal('primary[0]', ['NO CUSTOMERS JOINED YET']),
-        b.normal('primary[1]', ['Join via Till Telegram bot']),
+        b.normal('primary[0]', ['NO CUSTOMERS YET']),
+        b.normal('primary[1]', ['Share invite link on phone']),
       ],
       l2Override: notice,
     }
@@ -530,7 +559,7 @@ function buildCustomerSelect(b: LineBuilder, input: MerchantLensInput): ScreenTe
     if (r.id === 'back') return b.normal(role, [`${prefix}[< Back]`])
     if (r.id === 'more') {
       const more = rosterOverflow(input.flow)
-      return b.normal(role, [`${prefix}+${more} more: see companion`, `${prefix}More: see companion`])
+      return b.normal(role, [`${prefix}+${more} more on phone`, `${prefix}More on phone`])
     }
     const id = Number(r.id.slice('customer:'.length))
     const entry = roster.find(c => c.customer_id === id)
@@ -612,7 +641,16 @@ function buildConfirm(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const evaluation = terms ? evaluateConfirmTerms(terms, nav.selection) : null
   const draftMatches =
     confirm !== null && flow.draft !== null && flow.draft.draft_id === confirm.draftId
-  const status = b.normal('status', [tag ? `CONFIRM CHARGE | DFT:${tag}` : null, 'CONFIRM CHARGE'])
+  // M10 (docs/77 §5.5): amount, then customer (the bordered card), then the asset/network
+  // line on the status row (the card has two lines; the footer keeps Discard / Send).
+  const asset = terms && /^[A-Z0-9]{1,8}$/.test(terms.asset) ? terms.asset : null
+  const env = envTag(flow)
+  const status = b.normal('status', [
+    asset ? `CONFIRM | ${asset} ON ${env}` : null,
+    `CONFIRM | ${env}`,
+    tag ? `CONFIRM CHARGE | DFT:${tag}` : null,
+    'CONFIRM CHARGE',
+  ])
   const amount = evaluation?.amountLine ?? null
   const handle = evaluation?.handle ?? null
   const primary: LensLine[] = [
@@ -626,7 +664,10 @@ function buildConfirm(b: LineBuilder, input: MerchantLensInput): ScreenText {
   if (focused === 'send' && flow.confirmInFlight && !flow.confirmTimedOut) {
     l2 = ['Waiting for server...']
   } else if (focused === 'send' && flow.confirmTimedOut) {
-    l2 = ['No reply: retry same draft', 'Up: [Discard Draft (Safe)]']
+    l2 = ['No reply: retry same draft', 'Up: [Discard]']
+  } else if (focused === 'send' && !flow.confirmInFlight && flow.confirmAttempts === 0) {
+    // M10: Send Request is the deliberate action: say what the tap does.
+    l2 = ['Tap: send | Up: [Discard]', 'Up: [Discard]']
   }
   return {
     status: [status],
@@ -720,7 +761,20 @@ function buildQueue(b: LineBuilder, input: MerchantLensInput): ScreenText {
   const left = secondsLeft(order.expires_at, nowMs)
   const word = statusWord(order, nowMs)
   const label = word === 'UNDERPAID' ? '! UNDERPAID' : word === 'EXPIRED' ? 'EXPIRED' : 'WAITING'
-  const secs = left !== null && word !== 'EXPIRED' ? ` ${left}s` : ''
+  const clock = left !== null && word !== 'EXPIRED' ? countdownLabel(order.expires_at, nowMs) : null
+  const secs = clock !== null ? ` ${clock}` : ''
+  // M10 (docs/77 §5.6): what is still due first (the full amount while pending, the
+  // remainder of the total when underpaid), then the customer; the countdown is m:ss.
+  const amount = gramLabel(order.amount_nano)
+  const amountNum = gramNumber(order.amount_nano)
+  const remNum = gramNumber(order.remaining_nano)
+  const rem = gramLabel(order.remaining_nano)
+  const due =
+    word === 'UNDERPAID'
+      ? [remNum && amountNum ? `DUE ${remNum} OF ${amountNum} GRAM` : null, rem ? `DUE ${rem}` : null]
+      : word === 'PENDING'
+        ? [amount ? `DUE ${amount}` : null]
+        : []
   return {
     status: [
       b.normal('status', [
@@ -730,7 +784,7 @@ function buildQueue(b: LineBuilder, input: MerchantLensInput): ScreenText {
         `${label} ${idx}/${total}`,
       ]),
     ],
-    primary: [b.normal('primary[0]', ratioCandidates(order)), b.handle('primary[1]', order.customer)],
+    primary: [b.normal('primary[0]', [...due, ...ratioCandidates(order)]), b.handle('primary[1]', order.customer)],
     l2Override: nav.notice ? [nav.notice] : null,
   }
 }
@@ -775,9 +829,14 @@ function buildCelebration(b: LineBuilder, input: MerchantLensInput): ScreenText 
   }
   const ref = orderRef(order, input.flow)
   return {
-    status: [b.normal('status', [`[OK] PAID | ${ref}`, '[OK] PAID'])],
+    status: [b.normal('status', [`[OK] PAID | ${ref} | ${envTag(input.flow)}`, `[OK] PAID | ${ref}`, '[OK] PAID'])],
     primary: [
-      b.normal('primary[0]', [gramLabel(order.amount_nano), 'Amount: see companion']),
+      // M10 (docs/77 §5.6): unambiguous PAID with the amount.
+      b.normal('primary[0]', [
+        gramLabel(order.amount_nano) ? `PAID ${gramLabel(order.amount_nano)}` : null,
+        gramLabel(order.amount_nano),
+        'Amount: see companion',
+      ]),
       b.handle('primary[1]', order.customer),
     ],
     l2Override: null,
@@ -972,32 +1031,39 @@ function buildSettings(b: LineBuilder, input: MerchantLensInput): ScreenText {
   }
   const watcher = flow.snapshot?.watcher.status ?? 'healthy'
   const watcherWord = watcher === 'healthy' ? 'HEALTHY' : watcher === 'catching_up' ? 'LAGGING' : 'ERROR'
-  // M9 (docs/72 §8): the merchant display name is the identity line on System Status; the
-  // pairing/watcher line moves to primary[1] (both fit the 28-char budget). Without a
-  // merchant the screen is byte-identical to M8C.
+  const env = envTag(flow)
+  const healthy = watcher === 'healthy'
+  // M10 (docs/77 §5.8): environment on the title row; merchant name; connection + watcher;
+  // voice readiness + problems count on footer[1] (a notice, e.g. a voice ack, still wins).
+  // The screen only renders while authenticated (guards replace it otherwise).
   const merchant = flow.merchant
+  const problems = flow.snapshot?.problems.length ?? 0
+  const gate = voiceGate(flow, input.nativeAudioAttached === true)
+  const backendVoice =
+    backendCapabilities(flow).assistant || (flow.snapshot?.capabilities ?? []).includes('voice_proposal')
+  const voiceWord = gate.configured ? 'READY' : backendVoice && flow.snapshot?.voice?.live_configured === true ? 'GATED' : 'OFF'
+  const link = `CONNECTED | WATCHER: ${watcherWord}`
   return {
     status: [
       b.normal('status', [
-        watcher === 'healthy'
-          ? 'SYSTEM STATUS | P1/2'
-          : watcher === 'catching_up'
-            ? '! WATCHER CATCHING UP | P1/2'
-            : '! WATCHER ERROR | P1/2',
+        `${healthy ? '' : '! '}SYSTEM STATUS | ${env} | P1/2`,
+        `${healthy ? '' : '! '}STATUS | ${env} | P1/2`,
+        healthy ? 'SYSTEM STATUS | P1/2' : `! WATCHER ${watcherWord} | P1/2`,
         'SYSTEM STATUS',
       ]),
     ],
     primary: [
-      b.normal('primary[0]', [
-        merchant !== null ? merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET) : null,
-        `PAIRED | WATCHER: ${watcherWord}`,
-      ]),
+      b.normal('primary[0]', [merchant !== null ? merchantNameTag(merchant.display_name, LENS_SINGLE_LINE_BUDGET) : null, link]),
       b.normal('primary[1]', [
-        merchant !== null ? `PAIRED | WATCHER: ${watcherWord}` : null,
-        watcher === 'healthy' ? 'Session active' : 'Charges paused until ready',
+        merchant !== null ? link : null,
+        healthy ? 'Session active' : 'Charges paused until ready',
       ]),
     ],
-    l2Override: notice,
+    l2Override: notice ?? [
+      `VOICE: ${voiceWord} | ${problems} PROBLEM${problems === 1 ? '' : 'S'}`,
+      `VOICE: ${voiceWord} | ${problems} PROB`,
+      `${problems} PROBLEMS`,
+    ],
   }
 }
 
@@ -1090,9 +1156,9 @@ export function refusalCopy(message: string): VoiceCopy {
 export function voiceErrorCopy(kind: string, message: string): VoiceCopy {
   switch (kind) {
     case 'format':
-      return { tag: '! MIC FORMAT ERROR', line1: 'Mic format error', line2: 'Use [+ New Charge] presets' }
+      return { tag: '! MIC FORMAT', line1: 'Mic format error', line2: 'Use [+ New Charge] presets' }
     case 'mic':
-      return { tag: '! MIC FAILED TO OPEN', line1: 'Microphone failed to open', line2: 'Check simulator mic device' }
+      return { tag: '! MIC FAILED', line1: 'Microphone failed to open', line2: 'Check simulator mic device' }
     case 'limit':
       return { tag: '! VOICE LIMIT', line1: 'Voice spend limit reached', line2: 'Use [+ New Charge] presets' }
     case 'no_speech':
@@ -1100,7 +1166,7 @@ export function voiceErrorCopy(kind: string, message: string): VoiceCopy {
     case 'watcher':
       return { tag: '! CHARGES PAUSED', line1: 'Charges paused: watcher', line2: 'Wait until watcher healthy' }
     case 'service':
-      return { tag: '! VOICE UNAVAILABLE', line1: 'Speech service unavailable', line2: 'Speak again or use the hub' }
+      return { tag: '! UNAVAILABLE', line1: 'Speech service unavailable', line2: 'Speak again or use the hub' }
     default:
       return {
         tag: '! VOICE ERROR',
@@ -1131,8 +1197,16 @@ function changeLine(p: VoiceProposalView): string[] | null {
   return ['Same values as before']
 }
 
-function voicePrefix(simulation: boolean): string {
-  return simulation ? 'SIM VOICE' : 'VOICE'
+/**
+ * M10 (docs/77 §5.2): every Ask Till state shares one header grammar, `ASK TILL | <STATE>`
+ * (READY, STARTING, LISTENING with the `*` live marker, THINKING, the answer title, CHECK for
+ * a clarification/pick, SET/NEW for a charge proposal, REFUSED, and `! ASK TILL | <error>`).
+ * A simulated run says `SIM` inside the state.
+ */
+const ASK = 'ASK TILL |'
+
+function simWord(simulation: boolean): string {
+  return simulation ? 'SIM ' : ''
 }
 
 function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
@@ -1146,7 +1220,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
     case 'NOT_CONFIGURED': {
       const gate = voiceGate(flow, input.nativeAudioAttached === true)
       return {
-        status: [b.normal('status', ['VOICE CHARGE | MIC: GATED'])],
+        status: [b.normal('status', [`${ASK} VOICE OFF`])],
         primary: [
           b.normal('primary[0]', ['Voice not configured']),
           b.normal('primary[1]', [gate.reason, 'Use [+ New Charge] presets']),
@@ -1163,7 +1237,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const hasAssistant = backendCapabilities(flow).assistant
       const silence = silenceLine(endpointSilenceMs(flow, nav.voiceEndpoint))
       return {
-        status: [b.normal('status', [hasAssistant ? 'ASK TILL | READY' : 'VOICE CHARGE | READY'])],
+        status: [b.normal('status', [`${ASK} READY`])],
         primary:
           hasAssistant
             ? customer !== null
@@ -1202,7 +1276,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
     }
     case 'STARTING':
       return {
-        status: [b.normal('status', [sim ? 'SIM VOICE | STARTING...' : 'LISTENING | STARTING...'])],
+        status: [b.normal('status', [`${ASK} ${simWord(sim)}STARTING`])],
         primary: [
           b.normal('primary[0]', [sim ? 'Simulated run (no mic)' : 'Opening microphone...']),
           b.normal('primary[1]', ['Wait for LISTENING prompt']),
@@ -1216,7 +1290,6 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         ['Speak customer and amount', 'Example: Johaan 0.3 grams'],
         'Listening... tap to stop',
       )
-      const hasText = cleanTranscript(text).length > 0
       // M8C (docs/67 §3.5/§3.7): the backend is the ONLY automatic stop; with the assistant
       // capability the lens states the configured silence instead of the M8 frontend value.
       // The client silence detector was removed (docs/68): every backend stops on its own endpoint.
@@ -1224,7 +1297,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       return {
         status: [
           b.normal('status', [
-            sim ? '* SIM LISTENING | NO MIC' : hasText ? '* LISTENING | LIVE' : '* LISTENING | 30s MAX',
+            `* ${ASK} ${simWord(sim)}LISTENING`,
           ]),
         ],
         primary: [b.normal('primary[0]', [p0]), b.normal('primary[1]', [p1])],
@@ -1232,31 +1305,35 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       }
     }
     case 'PROCESSING': {
-      const text = flow.voice?.transcriptText ?? ''
-      const [p0, p1] = formatTranscriptLines(text, ['Mic closed', 'Resolving voice proposal'], 'Mic closed')
+      // M10: the mic-closed line is always on the lens while Till thinks; what was heard
+      // (tail window) sits above it.
+      const heard = heardLine(flow.voice?.transcriptText ?? '')
       return {
-        status: [b.normal('status', [sim ? 'PROCESSING | SIMULATED' : 'PROCESSING | RESOLVING'])],
-        primary: [b.normal('primary[0]', [p0]), b.normal('primary[1]', [p1])],
-        l2Override: notice ?? (focused === 'cancel' ? ['Resolving voice proposal...'] : null),
+        status: [b.normal('status', [`${ASK} ${simWord(sim)}THINKING`])],
+        primary: [
+          b.normal('primary[0]', [heard, 'Mic closed']),
+          b.normal('primary[1]', [heard !== null ? 'Mic closed | thinking...' : 'Thinking...']),
+        ],
+        l2Override: notice,
       }
     }
     case 'PROPOSAL_COMPLETE':
     case 'PROPOSAL_PARTIAL': {
       const p = v.proposal!
-      const pfx = voicePrefix(sim)
       // What THIS utterance stated: `VOICE | SET ...` first time, `VOICE UPDATED | ...` after
       // Speak Again (manager decision 4: show clearly which fields voice changed).
       const what =
         p.customerStated && p.amountStated ? 'BOTH' : p.customerStated ? 'CUSTOMER' : 'AMOUNT'
       const updated = p.previous !== null
+      const sw = simWord(sim)
       const status =
         p.customer === null
-          ? [`${pfx} PARTIAL | NO CUSTOMER`, `${sim ? 'SIM' : 'VOICE'} | NO CUSTOMER`]
+          ? [`${ASK} ${sw}NO CUSTOMER`, `${ASK} NO CUSTOMER`]
           : p.amountNano === null
-            ? [`${pfx} PARTIAL | NO AMOUNT`, `${sim ? 'SIM' : 'VOICE'} | NO AMOUNT`]
+            ? [`${ASK} ${sw}NO AMOUNT`, `${ASK} NO AMOUNT`]
             : updated
-              ? [`${sim ? 'SIM UPDATED' : 'VOICE UPDATED'} | ${what}`, `${sim ? 'SIM' : 'VOICE'} | NEW ${what}`]
-              : [`${pfx} | SET ${what}`, `${sim ? 'SIM' : 'VOICE'} | SET ${what}`]
+              ? [`${ASK} ${sw}NEW ${what}`, `${ASK} NEW ${what}`]
+              : [`${ASK} ${sw}SET ${what}`, `${ASK} SET ${what}`]
       const amount = gramLabel(p.amountNano)
       const heard = heardLine(p.transcript)
       const change = updated ? changeLine(p) : null
@@ -1286,18 +1363,19 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         const r = rows[idx]
         if (!r) return normalLine('')
         if (r.id === 'again') return b.normal(role, [`${prefix}[Speak Again]`])
-        if (r.id === 'home') return b.normal(role, [`${prefix}[< Back Home]`])
+        if (r.id === 'home') return b.normal(role, [`${prefix}[< Home]`])
         const id = Number(r.id.slice('candidate:'.length))
         const entry = p.candidates.find(c => c.customer_id === id)
         return b.handle(role, entry?.username ?? null, prefix)
       }
-      const head = sim ? 'SIM PICK' : 'PICK CUSTOMER'
+      const head = `${ASK} ${simWord(sim)}CHECK`
       return {
         status: [
           b.normal('status', [
-            amount !== null ? `${head} ${pos} | ${amount}G` : null,
+            amount !== null ? `${head} ${pos} ${amount}G` : null,
             `${head} ${pos}`,
-            `PICK ${pos}`,
+            `${ASK} CHECK ${pos}`,
+            `${ASK} CHECK`,
           ]),
         ],
         primary: [lineFor(focusIndex, '> ', 'primary[0]'), lineFor((focusIndex + 1) % n, '  ', 'primary[1]')],
@@ -1314,7 +1392,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const heard = heardLine(r?.transcript ?? '')
       return {
         status: [
-          b.normal('status', [`${sim ? 'SIM REFUSED' : 'VOICE REFUSED'} | ${copy.tag}`, sim ? 'SIM REFUSED' : 'VOICE REFUSED']),
+          b.normal('status', [`${ASK} ${simWord(sim)}REFUSED ${copy.tag}`, `${ASK} ${simWord(sim)}REFUSED`, `${ASK} REFUSED`]),
         ],
         primary: [b.normal('primary[0]', [copy.line1]), b.normal('primary[1]', [heard, copy.line2])],
         l2Override: notice ?? (focused === 'again' || focused === 'new' ? ['Hub unchanged'] : null),
@@ -1327,20 +1405,39 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const a = v.answer
       if (a === null) {
         return {
-          status: [b.normal('status', ['ASK TILL | ANSWER'])],
+          status: [b.normal('status', [`${ASK} ANSWER`])],
           primary: [b.normal('primary[0]', ['Answer unavailable'])],
           l2Override: notice,
         }
       }
       const linesPages = Math.max(1, Math.ceil(a.lines.length / 2))
       const itemPages = Math.ceil(a.items.length / 2)
-      const page = focused !== null && focused.startsWith('page:') ? Number(focused.slice('page:'.length)) : 0
+      const onPage = focused !== null && focused.startsWith('page:')
+      const page = onPage ? Number(focused.slice('page:'.length)) : 0
       const heard = heardLine(a.transcript)
+      // M10 (docs/77 §5.3): a page footer says where the seller is and what Down does next;
+      // the page rows stay read-only (Click does nothing). Other rows keep the row footer.
+      const pages = linesPages + itemPages
+      let pageFooter: LensLine[] | undefined
+      if (onPage) {
+        const nextRow = rows[(focusIndex + 1) % rows.length]
+        const nextLabels = nextRow?.labels ?? []
+        pageFooter = [
+          b.normal('footer[0]', [`Page ${page + 1}/${pages} | read only`, `Page ${page + 1}/${pages}`]),
+          b.normal(
+            'footer[1]',
+            notice ?? (page + 1 < pages ? ['Down: more'] : [...nextLabels.map(l => `Down: [${l}]`), 'Down: next']),
+          ),
+        ]
+      }
       const itemLine = (item: AssistantAnswerView['items'][number] | undefined, role: string): LensLine => {
         if (item === undefined) return normalLine('')
         const handle = lensHandle(item.customer)
         const gram = gramNumber(item.amount_nano)
         const status = toAsciiSafe(item.status).trim().toUpperCase()
+        // M10: a long (up to 32-char) handle that only fits as a handle-only line renders as
+        // one, like every other customer list, instead of the companion placeholder.
+        if (handle !== null && handle.length > LENS_SINGLE_LINE_BUDGET) return b.handle(role, item.customer)
         return b.normal(role, [
           handle !== null && gram !== null && status.length > 0 ? `${handle} ${gram} ${status}` : null,
           handle !== null && gram !== null ? `${handle} ${gram}` : null,
@@ -1356,9 +1453,10 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         const lineOr = (value: string | undefined): LensLine =>
           value !== undefined && value.length > 0 ? b.normal('primary', [value]) : normalLine('')
         return {
-          status: [b.normal('status', [a.title, 'ASK TILL | ANSWER'])],
+          status: [b.normal('status', [`${ASK} ${a.title}`, a.title, `${ASK} ANSWER`])],
           primary: [lineOr(l0), lineOr(l1)],
           l2Override: notice ?? (focused === 'again' ? [heard] : null),
+          footer: pageFooter,
         }
       }
       const itemPage = Math.min(itemPages - 1, Math.max(0, page - linesPages))
@@ -1373,6 +1471,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         ],
         primary: [itemLine(i0, 'primary[0]'), itemLine(i1, 'primary[1]')],
         l2Override: notice ?? (focused === 'again' ? [heard] : null),
+        footer: pageFooter,
       }
     }
     case 'CLARIFY': {
@@ -1381,7 +1480,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const c = v.clarify
       if (c === null) {
         return {
-          status: [b.normal('status', ['ASK TILL | CLARIFY'])],
+          status: [b.normal('status', [`${ASK} CHECK`])],
           primary: [b.normal('primary[0]', ['Say a customer name'])],
           l2Override: notice,
         }
@@ -1391,7 +1490,7 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       if (c.candidates.length === 0) {
         const [q0, q1] = splitAt(toAsciiSafe(c.question).replace(/\s+/g, ' ').trim(), LENS_LINE)
         return {
-          status: [b.normal('status', ['ASK TILL | CLARIFY'])],
+          status: [b.normal('status', [`${ASK} CHECK`])],
           primary: [
             b.normal('primary[0]', [q0.length > 0 ? q0 : 'Say a customer name']),
             b.normal('primary[1]', [q1.length > 0 ? q1 : heard, heard, 'Tap [Speak Again]']),
@@ -1405,18 +1504,19 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
         const r = rows[idx]
         if (!r) return normalLine('')
         if (r.id === 'again') return b.normal(role, [`${prefix}[Speak Again]`])
-        if (r.id === 'home') return b.normal(role, [`${prefix}[< Back Home]`])
+        if (r.id === 'home') return b.normal(role, [`${prefix}[< Home]`])
         const id = Number(r.id.slice('candidate:'.length))
         const entry = c.candidates.find(x => x.customer_id === id)
         return b.handle(role, entry?.username ?? null, prefix)
       }
-      const head = sim ? 'SIM PICK' : 'PICK CUSTOMER'
+      const head = `${ASK} ${simWord(sim)}CHECK`
       return {
         status: [
           b.normal('status', [
-            amount !== null ? `${head} ${pos} | ${amount}G` : null,
+            amount !== null ? `${head} ${pos} ${amount}G` : null,
             `${head} ${pos}`,
-            `PICK ${pos}`,
+            `${ASK} CHECK ${pos}`,
+            `${ASK} CHECK`,
           ]),
         ],
         primary: [lineFor(focusIndex, '> ', 'primary[0]'), lineFor((focusIndex + 1) % n, '  ', 'primary[1]')],
@@ -1433,7 +1533,13 @@ function buildVoice(b: LineBuilder, input: MerchantLensInput): ScreenText {
       const e = v.error
       const copy = voiceErrorCopy(e?.kind ?? 'other', e?.message ?? '')
       return {
-        status: [b.normal('status', [sim ? `${copy.tag} | SIM` : copy.tag, copy.tag])],
+        status: [
+          b.normal('status', [
+            `! ${ASK} ${simWord(sim)}${copy.tag.replace(/^! /, '')}`,
+            `! ${ASK} ${copy.tag.replace(/^! /, '')}`,
+            `! ${ASK} ERROR`,
+          ]),
+        ],
         primary: [b.normal('primary[0]', [copy.line1]), b.normal('primary[1]', [copy.line2])],
         l2Override: notice ?? (focused === 'again' || focused === 'new' ? ['Hub unchanged'] : null),
       }
@@ -1512,7 +1618,7 @@ export function buildMerchantLensView(input: MerchantLensInput): MerchantLensVie
   const text = buildScreenText(b, input)
   const clamp = CLAMPED_FOCUS_SCREENS.has(input.screen)
   const footer =
-    customFooter(b, input) ?? footerLines(b, input.rows, input.focusIndex, clamp, text.l2Override)
+    customFooter(b, input) ?? text.footer ?? footerLines(b, input.rows, input.focusIndex, clamp, text.l2Override)
 
   const lines = { status: text.status, primary: text.primary, footer }
   const violations = [
