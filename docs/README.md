@@ -115,6 +115,10 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 80 | [M10 integration and review](80-m10-integration-and-review.md) | Workers, merges, browser-verified fixes, decisions, Argon reviews, tests, open items |
 | 81 | [M10 90-second demo script](81-m10-demo-script.md) | Glasses-first demo with deterministic `s demo-prepare` setup and evidence labels |
 | 82 | [Hackathon submission readiness](82-hackathon-submission-readiness.md) | What is ready, what needs the user, and the claims to make or avoid |
+| 83 | [M10 closeout](83-m10-closeout.md) | Johaan's Mac acceptance of M10 in simulation; animations stay OFF |
+| 84 | [M11 contract](84-m11-contract.md) | Multi-merchant TON testnet readiness: provisioning, routing, wire and evidence contract; ownership in `FILE_OWNERSHIP.md` |
+| 85 | [M11 integration and review](85-m11-integration-and-review.md) | Workers, ownership compliance, migration rehearsal, verification, Argon reviews, blockers |
+| 86 | [M11 testnet runbook](86-m11-testnet-runbook.md) | Not executed: upgrade, operator merchant onboarding, controlled live acceptance checklist, rollback |
 
 ## References
 
