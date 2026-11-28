@@ -898,9 +898,12 @@ async function bootstrap(): Promise<void> {
       : ''
     const fallbackActive = g2Controller?.styleFallbackActive === true
     const deliveredStyle = g2Controller?.lastRenderedStyleVariant ?? (fallbackActive ? 'plain' : 'pending')
+    // G2-11: report the motion the merchant lens actually renders (its view model), not the
+    // legacy flow-state sequence the M7B navigator no longer uses.
+    const lensMotion = lensView.motion
     const motionDesc =
-      state.motion.transition !== 'none'
-        ? `${state.motion.transition} (frame ${state.motion.frameIndex + 1}/${state.motion.totalFrames}, gen ${state.motion.generation}, ${state.motion.active ? 'in-progress' : 'settled'})`
+      lensMotion.transition !== 'none'
+        ? `${lensMotion.transition} (frame ${lensMotion.frameIndex + 1}/${lensMotion.totalFrames}, gen ${lensMotion.generation}, ${lensMotion.active ? 'in-progress' : 'settled'})`
         : 'static'
 
     chkAnimationsEnabled.checked = state.animationsEnabled
