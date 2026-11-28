@@ -243,15 +243,18 @@ def test_backup_check_lists_post_backup_history_and_restore_reproduces_the_backu
         assert live.cycle() is True
     result = provision.compare_backup(config.database_path, backup)
     assert result["safe_to_restore_without_loss"] is False
-    assert result["post_backup_history"] == {"sellers": 1, "merchant_profiles": 1, "provisioning_boundary": 1,
-                                             "customers": 1, "seller_customers": 1, "orders": 1, "payments": 1,
-                                             "history_dispositions": 1,
-                                             "advanced_checkpoints": 2}  # B moved; C is new
+    diff = result["differences"]
+    for table in ("sellers", "merchant_profiles", "provisioning_boundary", "customers", "seller_customers", "orders",
+                  "payments", "history_dispositions"):
+        assert diff[table]["live_only"] == 1 and diff[table]["backup_only"] == 0, table
+    assert diff["watcher_checkpoints"] == {"live_only": 2, "backup_only": 1}  # B moved (same key); C is new
+    assert diff["sessions"]["live_only"] >= 1 and diff["pairing_codes"]["live_only"] >= 1
     public = public_config(tmp_path, config)
     live_before = dump(config.database_path)
     assert main(["backup-check", "--config", str(public), "--backup", str(backup)]) == 3
     captured = capsys.readouterr()
-    assert "would discard" in captured.err and '"payments": 1' in captured.out
+    assert "would discard or roll back" in captured.err and '"payments"' in captured.out
+    assert WALLET_B not in captured.out and "till_mk_" not in captured.out  # summary counts only
     assert dump(config.database_path) == live_before and dump(backup) == backup_dump  # read-only
     # Restore (service stopped): replace the file and its sidecars with the verified backup.
     for suffix in ("", "-wal", "-shm", "-journal"):

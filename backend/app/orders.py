@@ -1128,6 +1128,23 @@ class OrderEngine:
                 return "no verified checkpoint"
             return None
 
+    AUDITED, LEGACY_UNATTESTED, UNVERIFIED = "audited", "legacy_unattested", "unverified"
+
+    @_locked
+    def receiver_audit_state(self, seller_id: int) -> str:
+        """``audited`` (own verified live boundary), ``legacy_unattested`` (the M6C seller-1 disclosure:
+        a checkpoint without any captured pre-Till history) or ``unverified`` (simulated, missing or
+        inconsistent). Truthful per merchant; never inherited from seller 1 or the configuration."""
+        sid = self._seller_id(seller_id)
+        if self.live_receiver_problem(sid) is None:
+            return self.AUDITED
+        with self._tx.transaction() as conn:
+            legacy = conn.execute(
+                "SELECT 1 FROM legacy_unattested_boundary u JOIN sellers s ON s.id = u.seller_id "
+                "WHERE u.seller_id = ? AND u.receiving_account = s.wallet_address", (sid,)).fetchone()
+            checkpoint = conn.execute("SELECT 1 FROM watcher_checkpoints WHERE seller_id = ?", (sid,)).fetchone()
+        return self.LEGACY_UNATTESTED if legacy is not None and checkpoint is not None else self.UNVERIFIED
+
     @_locked
     def boundary_summary(self, seller_id: int) -> dict[str, Any] | None:
         """Redacted provisioning-boundary summary (no raw evidence) for authenticated diagnostics."""

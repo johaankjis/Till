@@ -48,9 +48,8 @@ def main():
 
 
 def _emit_key(key, key_file):
-    from .provision import write_key_file
+    """Report the key. A ``key_file`` was already written durably BEFORE the hash was committed."""
     if key_file:
-        write_key_file(key_file, key)
         print(f"Merchant key written once to {key_file} (mode 0600). Till stores only its hash.")
     else:
         print("Merchant key (shown ONCE; Till stores only its hash):", key)
@@ -73,17 +72,20 @@ def merchant_command(args):
     with OrderEngine(database) as engine:
         try:
             if args.command == "register-merchant":
+                from .provision import commit_with_key_file
                 key = merchants.new_key()
-                merchant = engine.register_merchant(args.name, args.wallet, args.timezone,
-                                                    key_hash=merchants.key_hash(key))
+                merchant = commit_with_key_file(args.key_file or None, key, lambda: engine.register_merchant(
+                    args.name, args.wallet, args.timezone, key_hash=merchants.key_hash(key)))
                 print("SIMULATION only. Registered merchant", merchant["id"], "·", merchant["display_name"], "·",
                       merchants.wallet_short(merchant["wallet_address"]), "·", merchant["timezone"], "·",
                       merchants.onboarding_payload(merchant["onboarding_slug"]))
                 _emit_key(key, args.key_file)
             elif args.command == "merchant-key":
+                from .provision import commit_with_key_file
                 engine.merchant(args.merchant)
                 key = merchants.new_key()
-                engine.set_merchant_key(args.merchant, merchants.key_hash(key))
+                commit_with_key_file(args.key_file or None, key,
+                                     lambda: engine.set_merchant_key(args.merchant, merchants.key_hash(key)))
                 print(f"Merchant {args.merchant}: a new console key replaces any previous one (the old key "
                       "stops working).")
                 _emit_key(key, args.key_file)

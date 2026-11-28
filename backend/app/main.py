@@ -791,7 +791,24 @@ def create_app(*, database_path=None, mode=None, public_base_url=None, allowed_o
                                   watcher_status=rt.watcher_detail_status_for(seller))
         # Authenticated only: redacted boundary summary (kind, head LT, counts, digests; no raw evidence).
         report["provisioning_boundary"] = rt.engine.boundary_summary(seller)
+        merchant_receiver_facts(rt, report, seller)
         return report
+
+    def merchant_receiver_facts(rt, report, seller):
+        """M11 audit repair: the payments entry describes the SESSION merchant's receiver, never the
+        bootstrap configuration's. Same keys and types; no address is added. The operator's ownership
+        acknowledgement covers only the configured receiver, so another merchant never inherits it."""
+        from .orders import SYNTHETIC_RECEIVER
+        from .provision import SYNTHETIC_RECEIVER_2
+        wallet = rt.engine.get_seller(seller)["wallet_address"]
+        entry = report["providers"]["payments"]
+        receiver = entry["receiver"]
+        receiver["configured"] = True
+        receiver["synthetic"] = wallet in (SYNTHETIC_RECEIVER, SYNTHETIC_RECEIVER_2)
+        receiver["owned_acknowledged"] = bool(config.receiver_owned) and wallet == config.canonical_receiver
+        receiver["ownership_verified"] = False
+        if not config.simulation:
+            entry["configured"] = rt.engine.receiver_audit_state(seller) != rt.engine.UNVERIFIED
 
     @app.post("/telegram/webhook")
     async def telegram_webhook(request: Request):

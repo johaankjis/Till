@@ -110,14 +110,46 @@ FIXTURE_TELEGRAM_IDS = {"alex": 1001, "maria_santos": 1006, "lina_k": 1009}
 
 
 def write_key_file(path, key: str) -> None:
-    """Write a merchant key to a NEW file with mode 0600 (refuses an existing path)."""
+    """Write a merchant key DURABLY to a NEW file with mode 0600 (refuses an existing path).
+
+    Every byte is written (short writes are continued), the file and its directory are fsynced and the
+    file is closed before this returns. On any failure the partial file is removed and the error is
+    re-raised, so a caller that writes the key BEFORE committing its hash never commits a credential
+    whose only copy was lost (M11 audit repair)."""
+    data = (key + "\n").encode("ascii")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    created = True
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, (key + "\n").encode("ascii"))
-        os.fsync(fd)
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                if not isinstance(written, int) or written <= 0:
+                    raise OSError(errno.EIO, "key file write made no progress")
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _fsync_dir(Path(path).resolve().parent)
+        created = False
     finally:
-        os.close(fd)
+        if created:
+            _unlink_quiet(Path(path))
+
+
+def commit_with_key_file(key_file, key: str, commit: Callable[[], Any]) -> Any:
+    """Recoverable credential protocol: the key file (if any) is made durable FIRST, then ``commit`` stores
+    the key's hash. A failed write commits nothing; a failed commit removes the key file. A crash between
+    the two leaves only a key file whose hash is unknown to Till (harmless; rerun or rotate)."""
+    if key_file is not None:
+        write_key_file(key_file, key)
+    try:
+        return commit()
+    except BaseException:
+        if key_file is not None:
+            _unlink_quiet(Path(key_file))
+        raise
 
 
 def telegram_start(engine, payload: str, telegram_id: int, username: str | None) -> dict:
@@ -162,10 +194,9 @@ def add_two_merchants(database, *, key_file=None, engine_factory=None) -> dict[s
             if key_file is not None and os.path.lexists(key_file):
                 raise RuntimeError("Refusing fixtures: the key file already exists; choose a new path")
             key = merchants.new_key()
-            merchant = engine.register_merchant(mc.FIXTURE_MERCHANT_2_NAME, SYNTHETIC_RECEIVER_2,
-                                                mc.FIXTURE_MERCHANT_2_TIMEZONE, key_hash=merchants.key_hash(key))
-            if key_file is not None:
-                write_key_file(key_file, key)
+            merchant = commit_with_key_file(key_file, key, lambda: engine.register_merchant(
+                mc.FIXTURE_MERCHANT_2_NAME, SYNTHETIC_RECEIVER_2, mc.FIXTURE_MERCHANT_2_TIMEZONE,
+                key_hash=merchants.key_hash(key)))
         payload = merchants.onboarding_payload(merchant["onboarding_slug"])
         for username in mc.FIXTURE_SHARED_CUSTOMERS + mc.FIXTURE_MERCHANT_2_ONLY:
             result = telegram_start(engine, payload, ids[username], username)
@@ -557,7 +588,7 @@ def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, 
     target = Path(config.database_path)
     lock = _Lock(target.parent / f".{target.name}.merchant.lock")
     lock.acquire()
-    key_fd = None
+    key_written = committed = False
     try:
         hook("lock")
         capture = boundary.capture_boundary(client, receiver, clock=clock, **bounds)
@@ -572,7 +603,9 @@ def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, 
         hook("head_reread")
         key = merchants.new_key()
         if key_file is not None:
-            key_fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            write_key_file(key_file, key)  # durable BEFORE the hash is committed; removed on any failure
+            key_written = True
+        hook("key_file")
         engine = (engine_factory or (lambda p: OrderEngine(p, clock=clock)))(target)
         try:
             previous = engine._history_fault
@@ -590,73 +623,115 @@ def provision_merchant(config, client, name, wallet, timezone_name, confirm, *, 
             raise boundary.CaptureRefused(code, text) from None
         finally:
             engine.close()
-        if key_fd is not None:  # committed: the key file is written at once, then kept
-            fd, key_fd = key_fd, None
-            try:
-                os.fchmod(fd, 0o600)
-                os.write(fd, (key + "\n").encode("ascii"))
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        committed = True
         hook("commit")
         return {**result, "merchant_key": None if key_file is not None else key, "key_file": key_file}
     except BaseException:
-        if key_fd is not None:
-            os.close(key_fd)
+        if key_written and not committed:
             _unlink_quiet(Path(key_file))  # never leave a key for a merchant that was not committed
         raise
     finally:
         lock.release()
 
 
-#: Identity columns per table for the restore comparison (rows present live but absent from the backup).
-BACKUP_IDENTITIES = (("sellers", "id"), ("merchant_profiles", "seller_id"), ("provisioning_boundary", "seller_id"),
-                     ("customers", "telegram_id"), ("seller_customers", "seller_id, customer_id"),
-                     ("orders", "code"), ("payments", "network, receiving_account, tx_hash"),
-                     ("history_dispositions", "network, receiving_account, tx_hash"))
+_BACKUP_VERIFIERS = {}  # filled lazily: schema version -> exact verifier of that released schema
 
 
-def compare_backup(live_path, backup_path) -> dict:
-    """Read-only restore rehearsal (docs/84): verify ``backup_path`` is a consistent Till database and
-    list the history that exists in ``live_path`` but not in the backup, i.e. what restoring the backup
-    would discard. Neither file is written. Restoring stays a manual, stopped-service operator step with
-    the binary that matches the backup's schema; this function only makes the loss explicit."""
+def _verify_schema(conn, label: str) -> int:
+    """Exact verification of a current or historical (v1..v5) Till schema; refuse anything else."""
     from . import db
-
-    def open_ro(path):
-        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    for path in (live_path, backup_path):
-        if not Path(path).is_file():
-            raise ValueError("database or backup file not found")
-    backup = open_ro(backup_path)
-    live = open_ro(live_path)
+    if not _BACKUP_VERIFIERS:
+        _BACKUP_VERIFIERS.update({db.LEGACY_SCHEMA_VERSION: db._verify_v1, db.JOURNAL_SCHEMA_VERSION: db._verify_v2,
+                                  db.BOUNDARY_SCHEMA_VERSION: db._verify_v3,
+                                  db.RECONCILIATION_SCHEMA_VERSION: db._verify_v4,
+                                  db.CORRECTION_SCHEMA_VERSION: db._verify_v5, db.SCHEMA_VERSION: db.verify_current})
+    if [tuple(r) for r in conn.execute("PRAGMA integrity_check").fetchall()] != [("ok",)]:
+        raise ValueError(f"{label} failed integrity_check")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    verifier = _BACKUP_VERIFIERS.get(version)
+    if verifier is None:
+        raise ValueError(f"{label} has an unsupported schema version")
     try:
-        if backup.execute("PRAGMA integrity_check").fetchall()[0][0] != "ok":
-            raise ValueError("backup failed integrity_check")
-        version = backup.execute("PRAGMA user_version").fetchone()[0]
-        if version == db.SCHEMA_VERSION:
+        verifier(conn)
+    except db.SchemaError:
+        raise ValueError(f"{label} does not verify as a Till schema v{version} database") from None
+    return version
+
+
+def _table_rows(conn, table: str) -> dict:
+    """Multiset of complete rows (every column, typed) of one table."""
+    from collections import Counter
+    rows = Counter()
+    for row in conn.execute(f'SELECT * FROM "{table}"'):
+        rows[tuple((type(v).__name__, v.hex() if isinstance(v, bytes) else v) for v in tuple(row))] += 1
+    return rows
+
+
+def compare_backup(live_path, backup_path, *, expected_receiver: str | None = None) -> dict:
+    """Read-only restore rehearsal (docs/84; M11 audit repair: fail closed).
+
+    Each file is read inside ONE read transaction (a consistent snapshot even while Till writes in WAL
+    mode). Both must pass ``integrity_check`` and the exact verifier of their schema version (v1..v6);
+    both must be the same database (seller 1 identity, network, receiver and creation time; and, when
+    given, the configured receiver). Then EVERY table present in either file is compared row by row over
+    every column, so a same-key change (a rotated key hash, a revoked or expired session, a suspended
+    merchant, an edited order or notification state, an allocation, a moved checkpoint) counts exactly
+    like a lost row. ``safe_to_restore_without_loss`` is True only when the live data is fully
+    contained in the backup with no difference at all. Only per-table summary counts are reported:
+    ``live_only`` rows (lost by a restore) and ``backup_only`` rows (a same-key change appears in both).
+    Neither file is written; restoring stays a manual, stopped-service step with the matching binary."""
+    if not live_path or not backup_path:
+        raise ValueError("give both the database and the backup file")
+    paths = {"database": Path(live_path), "backup": Path(backup_path)}
+    for label, path in paths.items():
+        if not path.is_file():
+            raise ValueError(f"{label} file not found")
+    conns = {}
+    try:
+        for label, path in paths.items():
             try:
-                db.verify_current(backup)
-            except db.SchemaError:
-                raise ValueError("backup does not verify") from None
-        elif version not in db.MIGRATABLE_VERSIONS:
-            raise ValueError("backup has an unsupported schema version")
-        lost: dict[str, int] = {}
-        backup_tables = {r[0] for r in backup.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        for table, key in BACKUP_IDENTITIES:
-            live_keys = {tuple(r) for r in live.execute(f"SELECT {key} FROM {table}")}
-            kept = {tuple(r) for r in backup.execute(f"SELECT {key} FROM {table}")} if table in backup_tables else set()
-            if live_keys - kept:
-                lost[table] = len(live_keys - kept)
-        moved = [r[0] for r in live.execute("SELECT seller_id, tx_lt FROM watcher_checkpoints ORDER BY seller_id")
-                 if tuple(r) not in {tuple(b) for b in backup.execute("SELECT seller_id, tx_lt FROM watcher_checkpoints")}]
-        if moved:
-            lost["advanced_checkpoints"] = len(moved)
-        return {"backup_schema_version": version, "backup_verified": True, "post_backup_history": lost,
-                "safe_to_restore_without_loss": not lost}
+                conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+                conn.row_factory = sqlite3.Row
+                conns[label] = conn
+                conn.execute("BEGIN")  # deferred: the first read below pins this file's snapshot
+                conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            except sqlite3.Error:
+                raise ValueError(f"{label} is not a readable SQLite database") from None
+        try:
+            versions = {label: _verify_schema(conn, label) for label, conn in conns.items()}
+            identity = {}
+            for label, conn in conns.items():
+                row = conn.execute("SELECT id, network, wallet_address, created_at FROM sellers WHERE id = 1").fetchone()
+                identity[label] = None if row is None else tuple(row)
+            if identity["database"] is None or identity["database"] != identity["backup"]:
+                raise ValueError("the backup belongs to a different database (bootstrap merchant differs)")
+            if expected_receiver is not None and identity["database"][2] != expected_receiver:
+                raise ValueError("the database does not belong to this configuration")
+            tables = {}
+            for label, conn in conns.items():
+                tables[label] = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_stat%'")}
+            differences: dict[str, dict] = {}
+            for table in sorted(tables["database"] | tables["backup"]):
+                live_rows = _table_rows(conns["database"], table) if table in tables["database"] else {}
+                kept_rows = _table_rows(conns["backup"], table) if table in tables["backup"] else {}
+                from collections import Counter
+                live_only = sum((Counter(live_rows) - Counter(kept_rows)).values())
+                backup_only = sum((Counter(kept_rows) - Counter(live_rows)).values())
+                if live_only or backup_only or (table in tables["database"]) != (table in tables["backup"]):
+                    differences[table] = {"live_only": live_only, "backup_only": backup_only}
+            schema = {label: [tuple(r) for r in conn.execute(
+                "SELECT type, name, sql FROM sqlite_master ORDER BY type, name")] for label, conn in conns.items()}
+        except sqlite3.Error:
+            raise ValueError("database or backup could not be read consistently") from None
+        same_schema = versions["database"] == versions["backup"] and schema["database"] == schema["backup"]
+        return {"database_schema_version": versions["database"], "backup_schema_version": versions["backup"],
+                "backup_verified": True, "same_schema": same_schema, "differences": differences,
+                "safe_to_restore_without_loss": same_schema and not differences}
     finally:
-        backup.close()
-        live.close()
+        for conn in conns.values():
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            finally:
+                conn.close()

@@ -192,7 +192,8 @@ def _local_merchant_command(args, config):
                 raise ValueError('That merchant has no audited testnet boundary')
         if args.command == 'merchants':
             for m in engine.merchants():
-                audited = 'audited' if m['id'] == 1 or engine.live_receiver_problem(m['id']) is None else 'UNVERIFIED'
+                audited = {'audited': 'audited', 'legacy_unattested': 'legacy-unattested'}.get(
+                    engine.receiver_audit_state(m['id']), 'UNVERIFIED')
                 print(f'{m["id"]}\t{m["display_name"]}\t{wallet_short(m["wallet_address"])}\t{m["timezone"]}\t'
                       f'{m["status"]}\t{audited}\t{onboarding_payload(m["onboarding_slug"])}')
         elif args.command == 'pair':
@@ -204,12 +205,12 @@ def _local_merchant_command(args, config):
         elif args.command == 'merchant-key':
             if args.key_file and Path(args.key_file).exists():
                 raise ValueError('The key file already exists; choose a new path')
+            from .provision import commit_with_key_file
             key = new_key()
-            engine.set_merchant_key(sid, key_hash(key))
+            # The key file is durable BEFORE the rotation commits; a failed write rotates nothing.
+            commit_with_key_file(args.key_file or None, key, lambda: engine.set_merchant_key(sid, key_hash(key)))
             print(f'Merchant {sid}: a new console key replaces any previous one (the old key stops working).')
             if args.key_file:
-                from .provision import write_key_file
-                write_key_file(args.key_file, key)
                 print(f'Merchant key written once to {args.key_file} (mode 0600). Till stores only its hash.')
             else:
                 print('Merchant key (shown ONCE; Till stores only its hash):', key)
@@ -316,10 +317,14 @@ def main(argv=None):
             return 0
         if args.command == 'backup-check':
             from .provision import compare_backup
-            result = compare_backup(config.database_path, args.backup)
+            try:
+                result = compare_backup(config.database_path, args.backup, expected_receiver=config.canonical_receiver)
+            except ValueError as exc:
+                print(f'BLOCKED (backup_refused): {exc}. Do not restore it.', file=sys.stderr)
+                return 2
             print(json.dumps(result, indent=2))
             if not result['safe_to_restore_without_loss']:
-                print('WARNING: restoring this backup would discard the post-backup history listed above. Restore '
+                print('WARNING: restoring this backup would discard or roll back the live data counted above. Restore '
                       'only while Till is stopped, with the matching binary, after an explicit operator decision.',
                       file=sys.stderr)
                 return 3
