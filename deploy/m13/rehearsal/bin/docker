@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Rehearsal-only Docker stand-in (no Docker daemon). State lives in $RH/shim.
+
+* Images: `build` copies the export's backend/app (backend images) or runs the companion's real Vite build for
+  the given public origin and keeps the export's nginx.conf (web images).
+* Backend "containers": real uvicorn processes of the image's frozen source in MOCK mode, each on a mock database
+  for that image (no Toncenter, no Telegram). The release candidate's mock database is the M7D one migrated by
+  the RC's own `app.cli migrate --backup-verified`. Before the RC starts, its own `app.live diagnose` runs on the
+  LIVE rehearsal database and its stderr readiness table is written to the container log, as `serve` does.
+* One-off `run --rm --entrypoint python`: the image's source with the host venv; every `--mount` dst is mapped
+  to its src in the arguments; a mounted config file gets a copy whose DATABASE_PATH is mapped the same way.
+  The probe's --db is the image's mock database (the probe talks to the mock backend). `webhook-info` is a
+  canned read-only reply (no Telegram).
+* Web "containers": gateway.py serving the image's build and routing what the image's nginx.conf proxies.
+"""
+import hashlib, json, os, shutil, signal, subprocess, sys, time
+if "RH_FULL_PATH" in os.environ:
+    os.environ["PATH"] = os.environ["RH_FULL_PATH"]  # shim internals only; deploy.sh runs on the restricted PATH
+
+RH = os.environ["RH"]
+SH = os.path.join(RH, "shim")
+VENV_PY = os.environ["RH_PY"]
+NODE_MODULES = os.environ["RH_NODE_MODULES"]
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOT = os.environ["TILL_REHEARSAL_ROOT"]
+ORIGIN = open(os.path.join(ROOT, "config", "public-origin.txt")).read().strip()
+STATE_F = os.path.join(SH, "state.json")
+os.makedirs(SH, exist_ok=True)
+st = json.load(open(STATE_F)) if os.path.exists(STATE_F) else {"images": {}, "containers": {}}
+a = sys.argv[1:]
+with open(os.path.join(SH, "calls.log"), "a") as log:
+    log.write(" ".join(x if len(x) < 120 else x[:60] + "..." for x in a)[:400] + "\n")
+
+
+def save():
+    json.dump(st, open(STATE_F, "w"), indent=1)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def running(c):
+    return c.get("pid") is not None and alive(c["pid"])
+
+
+def opt(args, name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def opts(args, name):
+    return [args[i + 1] for i, x in enumerate(args[:-1]) if x == name]
+
+
+def mockdb(tag):
+    return os.path.join(RH, "mock", tag.replace(":", "_") + ".db")
+
+
+def fmt(f, c=None, img=None):
+    if img is not None:
+        if f == "{{.Id}}":
+            return img["id"]
+        if "revision" in f:
+            return img["labels"].get("org.opencontainers.image.revision", "")
+    if c is not None:
+        vals = {"{{.Config.Image}}": c["image"],
+                '{{index .Config.Labels "com.till.demo"}}': c["labels"].get("com.till.demo", ""),
+                "{{.State.Running}}": "true" if running(c) else "false",
+                "{{.HostConfig.RestartPolicy.Name}}": c.get("restart", "no")}
+        out = f
+        for k, v in vals.items():
+            out = out.replace(k, v)
+        return out
+    sys.exit("shim: unsupported format " + f)
+
+
+def mounts(args):
+    m = {}
+    for spec in opts(args, "--mount"):
+        kv = dict(p.split("=", 1) for p in spec.split(",") if "=" in p)
+        m[kv["dst"]] = kv["src"]
+    return m
+
+
+def mapper(args):
+    m = mounts(args)
+
+    def apply(s):
+        for dst in sorted(m, key=len, reverse=True):
+            s = s.replace(dst, m[dst])
+        return s
+
+    def config_copy(path):
+        data = json.load(open(path))
+        data["DATABASE_PATH"] = apply(data["DATABASE_PATH"])
+        out = os.path.join(SH, "mapped-" + hashlib.sha256(path.encode()).hexdigest()[:8] + ".json")
+        json.dump(data, open(out, "w"))
+        return out
+    return apply, config_copy
+
+
+def src_of(image):
+    return os.path.join(st["images"][image]["dir"], "backend")
+
+
+def py(image, argv, env_extra=None, **kw):
+    src = src_of(image)
+    env = dict(os.environ, PYTHONPATH=src, PYTHONDONTWRITEBYTECODE="1", **(env_extra or {}))
+    return subprocess.run([VENV_PY] + argv, cwd=src, env=env, **kw)
+
+
+if os.environ.get("RH_FAIL_MATCH") and os.environ["RH_FAIL_MATCH"] in " ".join(a):
+    sys.exit("shim: injected failure (" + os.environ["RH_FAIL_MATCH"] + ")")  # rehearsal fault injection only
+cmd = a[0]
+if cmd == "inspect":
+    c = st["containers"].get(a[-1])
+    if c is None:
+        sys.exit(1)
+    print(fmt(opt(a, "-f"), c=c)); sys.exit(0)
+if cmd == "container" and a[1] == "inspect":
+    sys.exit(0 if a[-1] in st["containers"] else 1)
+if cmd == "image" and a[1] == "inspect":
+    img = st["images"].get(a[-1])
+    if img is None:
+        sys.exit(1)
+    if "-f" in a:
+        print(fmt(opt(a, "-f"), img=img))
+    sys.exit(0)
+if cmd == "ps":
+    f = opt(a, "--format")
+    rows = []
+    for n, c in sorted(st["containers"].items()):
+        if "--filter" in a and c["labels"].get("com.till.demo") != "m6c":
+            continue
+        if "-a" not in a and not running(c):
+            continue
+        s = f.replace("{{.ID}}", c["id"]).replace("{{.Names}}", n).replace("{{.State}}", "running" if running(c) else "exited")
+        s = s.replace('{{.Label "com.till.demo"}}', c["labels"].get("com.till.demo", "")).replace("{{.Image}}", c["image"])
+        s = s.replace("{{.Status}}", "Up" if running(c) else "Exited")
+        rows.append(s)
+    print("\n".join(rows)); sys.exit(0)
+if cmd == "logs":
+    c = st["containers"][a[-1]]
+    lines = open(c["log"]).read().splitlines()
+    n = int(opt(a, "--tail") or len(lines))
+    print("\n".join(lines[-n:]) if n else ""); sys.exit(0)
+if cmd == "stop":
+    c = st["containers"][a[-1]]
+    if running(c):
+        os.killpg(c["pid"], signal.SIGTERM)
+        for _ in range(100):
+            if not alive(c["pid"]):
+                break
+            time.sleep(0.1)
+            try:
+                os.waitpid(c["pid"], os.WNOHANG)
+            except ChildProcessError:
+                pass
+    c["pid"] = None; save(); print(a[-1]); sys.exit(0)
+if cmd == "rm":
+    c = st["containers"][a[-1]]
+    if running(c):
+        sys.exit("shim: cannot remove a running container")
+    del st["containers"][a[-1]]; save(); print(a[-1]); sys.exit(0)
+if cmd == "build":
+    tag, dockerfile = opt(a, "-t"), opt(a, "-f")
+    labels = dict(l.split("=", 1) for l in opts(a, "--label"))
+    bargs = dict(l.split("=", 1) for l in opts(a, "--build-arg"))
+    if tag in st["images"]:
+        sys.exit("shim: refusing to overwrite an existing tag in the rehearsal")
+    d = os.path.join(SH, "images", tag.replace(":", "_"))
+    shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+    if dockerfile.endswith("Dockerfile.backend"):
+        shutil.copytree(os.path.join(os.getcwd(), "backend", "app"), os.path.join(d, "backend", "app"))
+        kind = "backend"
+    else:
+        work = os.path.join(d, "g2-app")
+        shutil.copytree(os.path.join(os.getcwd(), "g2-app"), work, ignore=shutil.ignore_patterns("node_modules", "dist"))
+        assert bargs.get("TILL_PUBLIC_ORIGIN"), "web build needs the public origin"
+        h = hashlib.sha256(bargs["TILL_PUBLIC_ORIGIN"].encode())
+        for root, dirs, files in sorted(os.walk(work)):
+            dirs.sort()
+            for f in sorted(files):
+                h.update(os.path.relpath(os.path.join(root, f), work).encode())
+                h.update(open(os.path.join(root, f), "rb").read())
+        cache = os.environ.get("RH_BUILD_CACHE") and os.path.join(os.environ["RH_BUILD_CACHE"], h.hexdigest())
+        if cache and os.path.isdir(cache):  # the same companion tree and origin were built before (Vite output)
+            shutil.copytree(cache, os.path.join(d, "dist"))
+            print("[shim] companion build reused from the cache", h.hexdigest()[:12])
+        else:
+            os.symlink(NODE_MODULES, os.path.join(work, "node_modules"))
+            r = subprocess.run(["npm", "run", "build"], cwd=work, env=dict(os.environ, VITE_API_BASE_URL=bargs["TILL_PUBLIC_ORIGIN"]),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            print(r.stdout[-300:])
+            if r.returncode:
+                sys.exit("shim: web build failed")
+            shutil.move(os.path.join(work, "dist"), os.path.join(d, "dist"))
+            if cache:
+                shutil.copytree(os.path.join(d, "dist"), cache)
+        shutil.copy(os.path.join(os.getcwd(), "deploy", "m6c", "nginx.conf"), os.path.join(d, "nginx.conf"))
+        shutil.rmtree(work)
+        kind = "web"
+    st["images"][tag] = {"id": "sha256:" + hashlib.sha256((tag + str(time.time())).encode()).hexdigest(),
+                         "labels": labels, "kind": kind, "dir": d}
+    save(); print("[shim] built", tag); sys.exit(0)
+if cmd == "run":
+    image = next(t for t in a if t in st["images"])
+    i = a.index(image)
+    head, rest = a[:i], a[i + 1:]
+    env_extra = dict(e.split("=", 1) for e in opts(head, "-e"))
+    if "-d" in head:
+        name = opt(head, "--name")
+        assert name not in st["containers"], "container name in use: " + name
+        labels = dict(l.split("=", 1) for l in opts(head, "--label"))
+        img = st["images"][image]
+        logf = os.path.join(SH, name + "-" + str(int(time.time() * 1000)) + ".log")
+        if img["kind"] == "backend":
+            src = src_of(image)
+            db = mockdb(image)
+            if not os.path.exists(db):  # the RC's mock database: the M7D one, migrated by the RC itself
+                base = [t for t in st["images"] if st["images"][t]["kind"] == "backend" and os.path.exists(mockdb(t))]
+                shutil.copy(mockdb(base[0]), db)
+                for side in (".mock-chain.json", ".mock-telegram.json"):  # the mock chain/Telegram state files
+                    if os.path.exists(mockdb(base[0]) + side):
+                        shutil.copy(mockdb(base[0]) + side, db + side)
+                r = py(image, ["-m", "app.cli", "migrate", "--backup-verified", "--database", db], capture_output=True, text=True)
+                assert r.returncode == 0, r.stdout + r.stderr
+            with open(logf, "w") as out:
+                if "--config" in rest:  # serve's startup readiness table, from the LIVE database (RC only)
+                    apply, config_copy = mapper(head)
+                    r = py(image, ["-m", "app.live", "diagnose", "--config", config_copy(apply(opt(rest, "--config")))],
+                           capture_output=True, text=True)
+                    if r.stderr.strip():
+                        out.write("[rehearsal stand-in: serve's startup readiness table, read with this image's diagnose]\n")
+                        out.write(r.stderr)
+            env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "PYTHONPATH": src, "TILL_MODE": "mock",
+                   "TON_NETWORK": "testnet", "DATABASE_PATH": db, "PUBLIC_BASE_URL": ORIGIN, "ALLOWED_ORIGINS": ORIGIN,
+                   "PYTHONDONTWRITEBYTECODE": "1"}
+            env.update(env_extra)
+            p = subprocess.Popen([VENV_PY, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "18681",
+                                  "--no-access-log"], cwd=src, env=env, stdout=open(logf, "a"), stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+        else:
+            p = subprocess.Popen(["python3", os.path.join(HERE, "gateway.py"), os.path.join(img["dir"], "dist"),
+                                  os.path.join(img["dir"], "nginx.conf")], stdout=open(logf, "w"),
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        st["containers"][name] = {"id": hashlib.sha256((name + image).encode()).hexdigest()[:12], "image": image,
+                                  "labels": labels, "restart": opt(head, "--restart") or "no", "pid": p.pid, "log": logf}
+        save(); print(st["containers"][name]["id"]); sys.exit(0)
+    # --rm one-off
+    ep = opt(head, "--entrypoint")
+    img = st["images"][image]
+    if ep == "grep":
+        sys.exit(subprocess.call(["grep"] + [r.replace("/srv/till/web", os.path.join(img["dir"], "dist")) for r in rest]))
+    if ep is None and rest == ["-t"]:
+        print("nginx: the configuration file /etc/nginx/nginx.conf syntax is ok (rehearsal stand-in)")
+        sys.exit(0)
+    assert ep == "python", a
+    if rest[:2] == ["-m", "app.live"] and "webhook-info" in rest:
+        print(json.dumps({"url": ORIGIN + "/telegram/webhook", "url_matches_config": True, "pending_update_count": 0,
+                          "last_error_message": None, "rehearsal_stand_in": True}))
+        sys.exit(0)
+    apply, config_copy = mapper(head)
+    rest = [apply(r) for r in rest]
+    if "--config" in rest:
+        rest[rest.index("--config") + 1] = config_copy(rest[rest.index("--config") + 1])
+    if "--release" in rest:  # the probe talks to the mock backend, so it pairs in that image's mock database
+        running_backend = st["containers"].get("till6c-backend")
+        rest[rest.index("--db") + 1] = mockdb(running_backend["image"] if running_backend else image)
+    sys.exit(py(image, rest, env_extra).returncode)
+sys.exit("shim: unsupported: " + " ".join(a))
