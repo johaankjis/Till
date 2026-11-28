@@ -27,8 +27,9 @@ json.dump({"TILL_MODE": "testnet-demo", "TON_NETWORK": "testnet", "DATABASE_PATH
            "TILL_POLL_INTERVAL": "2.0"}, open(sys.argv[1], "w"), indent=2)
 PY
 echo '{}' > "$RH/root/config/cloudflared.yml"
-echo rehearsal-dummy-not-a-token > "$RH/root/secrets/telegram.token"
-echo rehearsal-dummy-not-a-secret > "$RH/root/secrets/telegram-webhook.secret"
+# Dummy values in the REAL formats the code checks (non-empty token; 32-256 URL-safe webhook secret).
+echo 000000000:REHEARSAL-dummy-token-not-real > "$RH/root/secrets/telegram.token"
+echo rehearsal_dummy_webhook_secret_not_real_0001 > "$RH/root/secrets/telegram-webhook.secret"
 chmod 0600 "$RH/root/secrets"/*
 install -m 0600 "$V5DB" "$RH/root/state/live-testnet.db"
 
@@ -47,7 +48,16 @@ OSRC="$RH/shim/images/till6c-backend_9ba6bda/backend"
 MOCK="$RH/mock/till6c-backend_9ba6bda.db"
 (cd "$OSRC" && env -i HOME="$HOME" PATH="$PATH" PYTHONPATH="$OSRC" TILL_MODE=mock TON_NETWORK=testnet \
   DATABASE_PATH="$MOCK" "$RH_PY" -m app.cli provision --database "$MOCK" >/dev/null)
-docker run -d --name till6c-backend --init --network host --label com.till.demo=m6c --restart no till6c-backend:9ba6bda serve >/dev/null
+# Same flags as deploy.sh start_backend, so M7D's own serve validates the rehearsal config, secrets and database.
+docker run -d --name till6c-backend --init --network host --read-only --label com.till.demo=m6c --restart no \
+  --stop-timeout 70 --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
+  --mount "type=bind,src=$RH/root/state,dst=/var/lib/till" \
+  --mount "type=bind,src=$RH/root/config,dst=/run/till-config,readonly" \
+  --mount "type=bind,src=$RH/root/secrets,dst=/run/till-secrets,readonly" \
+  till6c-backend:9ba6bda serve --config /run/till-config/testnet-public.json \
+  --authorize-live-services --telegram-token-file /run/till-secrets/telegram.token \
+  --webhook-secret-file /run/till-secrets/telegram-webhook.secret --port 18681 >/dev/null
+grep -q 'BLOCKED' "$(ls "$RH"/shim/till6c-backend-*.log)" && { cat "$RH"/shim/till6c-backend-*.log; exit 1; }
 docker run -d --name till6c-web --network host --label com.till.demo=m6c --restart no till6c-web:9ba6bda >/dev/null
 python3 - "$RH/shim/state.json" "$(cat "$RH/hermes.pid")" <<'PY'
 import json, sys

@@ -157,15 +157,25 @@ probe() {  # m7d|rc output-file
 }
 
 webhook_gate() {  # output file; Telegram getWebhookInfo is a read; the token stays in its file
+  # app.live webhook-info prints only {status, url_matches_config, pending_update_count, has_delivery_error, scope}
+  # (M7D live.py:119, RC live.py:146): never the URL itself. url_matches_config compares the registered URL with
+  # config PUBLIC_BASE_URL + /telegram/webhook; telegram_prereq_gate proves PUBLIC_BASE_URL == the public origin.
+  telegram_prereq_gate
   till_py "$(live_image)" -m app.live webhook-info --config "$CONFIG" --authorize-live-services \
-    --telegram-token-file /run/till-secrets/telegram.token > "$1"
-  python3 -I - "$1" "$(origin)" <<'PY'
+    --telegram-token-file /run/till-secrets/telegram.token > "$1" \
+    || { cat "$1" >&2; die "webhook-info failed (Telegram read or local configuration); nothing was changed"; }
+  python3 -I - "$1" "$(origin)" <<'PY' || die "webhook gate failed (reason above); the webhook was not touched"
 import json, sys
-d = json.load(open(sys.argv[1]))
-assert d.get("url_matches_config") is True, "STOP: webhook URL does not match the config"
-assert d.get("url") == sys.argv[2] + "/telegram/webhook", "STOP: webhook URL is not the public origin's /telegram/webhook"
-assert not d.get("last_error_message"), "STOP: webhook delivery error present"
-print("PASS webhook unchanged and equal to the public origin:", d.get("url"))
+d, origin = json.load(open(sys.argv[1])), sys.argv[2]
+if d.get("status") != "checked":
+    sys.exit(f"STOP: webhook-info status is {d.get('status')!r}, not 'checked'")
+if d.get("url_matches_config") is not True:
+    sys.exit(f"STOP: the registered Telegram webhook is not {origin}/telegram/webhook (url_matches_config is not true)")
+if d.get("has_delivery_error") is not False:
+    sys.exit("STOP: Telegram reports a webhook delivery error (has_delivery_error is not false)")
+print(f"PASS webhook unchanged: registered URL == config PUBLIC_BASE_URL + /telegram/webhook (url_matches_config) and "
+      f"PUBLIC_BASE_URL == the public origin (Telegram prerequisites), so it is {origin}/telegram/webhook; "
+      f"no delivery error; {d.get('pending_update_count')} pending update(s)")
 PY
 }
 
