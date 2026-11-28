@@ -1,6 +1,6 @@
-# 94. M13 integration and review: release candidate `3ef246c`
+# 94. M13 integration and review: release candidate `11d7ef4` (application `3ef246c`)
 
-**Reviewed release candidate (application):** `3ef246c6232f861ecc263f8401dd464133d76cd0` on `m13/integration`. Argon **APPROVED, 0 findings**. Later commits on `m13/integration` change documentation only.
+**Reviewed release candidate:** `11d7ef47306fa83942f30da659a7ed4517a17841` on `m13/integration` (Argon **APPROVED, 0 findings**, §7). Its application code (`backend`, `g2-app`, `release`, `deploy/m6c`) is byte-identical to `3ef246c` (Argon **APPROVED, 0 findings**, §5); only the ZimaOS package `deploy/m13` changed. Later commits change documentation only.
 
 ## 1. Workers (models verified with `orchestrator_capabilities` before launch; no substitution, no Fable)
 
@@ -53,3 +53,15 @@ Manager correction routed to the frontend: the privacy draft promised per-record
 - **B-5** stable HTTPS origin (operator) and **B-10** packaged-app WebView origin / `wss://` whitelist (beta install): block the Even Hub package only, not the testnet launch through the hosted companion (docs/93 §2).
 - **Not proven by rehearsal:** real Docker builds and `nginx -t`, uid 10001 ownership, ZimaOS bash, real tunnel/webhook/Toncenter.
 - **Cosmetic, nonblocking:** the pacer docstring keeps a slot reserved before another read's completion spaced only start-to-start; Ask Till mid-word name split.
+
+## 7. Package defect found in pre-run review, and re-review of `11d7ef4`
+
+Before the operator ran anything, the manager checked the stage gates against the real code. The stage 1/4/6 `webhook_gate` asserted the keys `url` and `last_error_message`. The real `app.live webhook-info` output (M7D `live.py:119`, RC `live.py:146`) has only `status`, `url_matches_config`, `pending_update_count`, `has_delivery_error` and `scope`. Stage 1 would therefore **always stop** on the host, and the delivery-error check could never fire (the same vacuous check existed in the M7D package). The rehearsal had hidden this with a fabricated reply.
+
+**Fix (backend, `a3c7a81`, `cf71290`; merged `11d7ef4`):** the gate requires `status == "checked"`, `url_matches_config is True` (bound to `<origin>/telegram/webhook` by the prerequisite check `PUBLIC_BASE_URL == origin`) and `has_delivery_error is False`. The rehearsal shim now runs each image's own `app.live.main` with only the Telegram transport replaced, and starts `serve` with the real code up to `create_app`. A stand-in audit table is in the backend report. New refusals: F11 wrong webhook URL, F12 delivery error, F13 URL changed between stages 3 and 4, F14 secret mode 0644.
+
+**Manager rehearsal of the republished package for `11d7ef4`:** all scenarios A–F14 pass as expected; the real keys are printed; `M13 DEPLOYMENT VERIFIED`. Backend suite at `cf71290`: 2018 passed.
+
+**Argon re-review of `git diff 3ef246c 11d7ef4 -- deploy/m13`:** **APPROVED, 0 findings**. It verified the gate against both images' `webhook_admin` and the transitive URL binding, confirmed no secret is printed and failures stop with a `STOP:` line, and confirmed the negative cases.
+
+Manager correction: docs/92 step 12's `backup-check` pointed at an unmounted path; it now mounts the stage 3 verified copy read-only.

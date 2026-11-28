@@ -6,7 +6,7 @@
 
 | Artifact | Location | Status |
 |---|---|---|
-| Release candidate | `m13/integration` application commit `3ef246c` (docs/94) | Built, tested, reviewed |
+| Release candidate | `m13/integration` `11d7ef4` (application identical to `3ef246c`; docs/94) | Built, tested, reviewed |
 | ZimaOS deployment package | `/home/node/artifacts/till-m13-deploy/` (`TARGET_SHA` = RC; `SHA256SUMS`) | Rehearsed on a v5 file written by M7D code; not run |
 | Even Hub manifest | `g2-app/app.json`: `Till`, `1.0.0`, `com.till.g2probe`, edition `202601`, SDK `0.0.16`, min app `2.2.10`, permission `network` only (no microphone) | Ready except the origin (B-5) |
 | `.ehpk` | built by `npm run pack` | **Not built for release**: needs the stable origin (B-5) |
