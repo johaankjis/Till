@@ -388,8 +388,8 @@ describe('M7B explicit charge confirmation (owner decision 1)', () => {
   it('history shows today only and detail uses snapshot data (no get_order/list_orders)', () => {
     const h = prepared('HISTORY_DETAIL')
     const view = h.app.getState().lensView
-    expect(view.regions.status).toBe('...2M6R8X PENDING P1/2') // 'ORDER ' form would exceed 28
-    expect(view.regions.primary).toBe('0 / 0.5 GRAM\n@alex')
+    expect(view.regions.status).toBe('...2M6R8X WAITING P1/2') // 'ORDER ' form would exceed 28
+    expect(view.regions.primary).toBe('DUE 0.5 GRAM\n@alex')
     click(h) // page 2
     expect(h.app.getState().lensView.regions.status).toBe(`${OPEN_CODE} P2/2`)
     expect(h.sent).toEqual([])

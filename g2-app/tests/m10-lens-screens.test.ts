@@ -750,8 +750,8 @@ describe('M10 lens text (docs/77 §5)', () => {
     expect(L(byTitle('ASK TILL answer page 1/4')).footer).toEqual(['Page 1/4 | read only', 'Down: more'])
     expect(L(byTitle('ASK TILL answer page 3/4 (payments)')).footer).toEqual(['Page 3/4 | read only', 'Down: more'])
     expect(L(byTitle('ASK TILL answer page 4/4 (payments, last)'))).toEqual({
-      status: 'ASK TILL | LIST 2/2',
-      primary: ['@merchant_vip_customer_dubai_2026', ''],
+      status: 'ASK TILL | TODAY | ORDERS',
+      primary: ['@merchant_vip_customer_dubai_2026', '19.999999999 GRAM WAITING'],
       footer: ['Page 4/4 | read only', 'Down: [Speak Again]'],
     })
     expect(L(byTitle('ASK TILL SIM answer (single page)')).footer).toEqual(['Page 1/1 | read only', 'Down: [+ New Charge]'])
