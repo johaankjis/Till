@@ -275,6 +275,42 @@ export function verifyUnpairedBackendMode(health: BackendHealthFields | null): V
 }
 
 // ---------------------------------------------------------------------------
+// F-2 retry policy: re-verify the public /health source while UNPAIRED (docs/84)
+// ---------------------------------------------------------------------------
+
+/** Minimum spacing between two /health re-verification attempts (the tight-loop guard). */
+export const HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS = 5000
+
+export interface HealthVerificationRetryInput {
+  /** True while a glasses session is paired (paired sessions verify on their first snapshot). */
+  readonly paired: boolean
+  /** True once the public `/health` fields are verified (nothing left to retry). */
+  readonly healthVerified: boolean
+  /** True while a verification request is already in flight. */
+  readonly inFlight: boolean
+  /** Milliseconds since the last verification attempt, or `null` when none was ever made. */
+  readonly sinceLastAttemptMs: number | null
+}
+
+/**
+ * F-2 (Argon review of 55be3ed): while UNPAIRED, the `/health` verification ran only at
+ * boot and after session ends - a backend unreachable at first load left the mode
+ * unverified (fail closed, correct) until a page reload, and clicking "Create a merchant
+ * account" never retried. This pure policy decides when a retry MAY run: only while
+ * unpaired, still unverified, with no attempt in flight, and at most once per
+ * HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS. It stays fail closed by construction: a retry only
+ * refetches the public mode evidence - registration remains gated on a POSITIVE
+ * verification and is never reachable from the retry path.
+ */
+export function shouldRetryHealthVerification(input: HealthVerificationRetryInput): boolean {
+  if (input.paired) return false
+  if (input.healthVerified) return false
+  if (input.inFlight) return false
+  if (input.sinceLastAttemptMs === null) return true
+  return input.sinceLastAttemptMs >= HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS
+}
+
+// ---------------------------------------------------------------------------
 // Gates (pure): only positively verified simulation offers registration or mock actions
 // ---------------------------------------------------------------------------
 

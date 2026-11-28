@@ -12,7 +12,10 @@
  *   mock / testnet verifications;
  * - the gates: ONLY positively verified simulation offers registration or mock actions;
  * - the honest companion copy (TESTNET vs SIMULATION vs UNVERIFIED) and the operator
- *   provisioning instructions shown on a testnet backend.
+ *   provisioning instructions shown on a testnet backend;
+ * - the F-2 retry policy (Argon review of 55be3ed): while UNPAIRED and unverified the
+ *   public `/health` verification may retry (rate-limited, never stacked, never while
+ *   paired or already verified) - and the retry path itself never offers registration.
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -21,11 +24,13 @@ import {
   canOfferRegistration,
   fetchBackendHealth,
   fetchSellerReadiness,
+  HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS,
   mockActionGateReason,
   MODE_FAIL_CLOSED_COPY,
   modeStatusCopy,
   parseBackendHealthFields,
   parseSellerReadinessFields,
+  shouldRetryHealthVerification,
   TESTNET_PROVISIONING_NOTICE,
   verifyBackendMode,
   verifyUnpairedBackendMode,
@@ -446,5 +451,83 @@ describe('M11 honest status copy and TESTNET provisioning instructions', () => {
 
   it('keeps the closed mode set', () => {
     expect(BACKEND_MODES).toEqual(['mock', 'testnet-demo'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// F-2 (Argon review of 55be3ed): the UNPAIRED /health re-verification policy
+// ---------------------------------------------------------------------------
+
+describe('M11 F-2 retry policy: re-verify the public /health source while UNPAIRED', () => {
+  /** The state the companion starts in when the backend was unreachable at first load. */
+  const unpairedUnverified = {
+    paired: false,
+    healthVerified: false,
+    inFlight: false,
+    sinceLastAttemptMs: null,
+  } as const
+
+  it('retries while unpaired, unverified and idle - including when no attempt was ever made', () => {
+    expect(shouldRetryHealthVerification(unpairedUnverified)).toBe(true)
+    // The first boot attempt failed long ago: the next gated entry may retry.
+    expect(shouldRetryHealthVerification({ ...unpairedUnverified, sinceLastAttemptMs: 60_000 })).toBe(true)
+    // Exactly at the interval boundary counts (>=), so a slow click still retries.
+    expect(
+      shouldRetryHealthVerification({ ...unpairedUnverified, sinceLastAttemptMs: HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS }),
+    ).toBe(true)
+  })
+
+  it('rate-limits: never twice within the interval (the tight-loop guard)', () => {
+    expect(HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS).toBe(5000)
+    // The failed boot attempt just happened: a Welcome render or an immediate blocked
+    // Create click must not stack another fetch (this is the F-2 tight loop).
+    expect(shouldRetryHealthVerification({ ...unpairedUnverified, sinceLastAttemptMs: 0 })).toBe(false)
+    expect(
+      shouldRetryHealthVerification({
+        ...unpairedUnverified,
+        sinceLastAttemptMs: HEALTH_VERIFY_RETRY_MIN_INTERVAL_MS - 1,
+      }),
+    ).toBe(false)
+  })
+
+  it('never retries while an attempt is already in flight', () => {
+    expect(shouldRetryHealthVerification({ ...unpairedUnverified, inFlight: true })).toBe(false)
+    // Even past the interval: the in-flight request owns the next result.
+    expect(
+      shouldRetryHealthVerification({ ...unpairedUnverified, inFlight: true, sinceLastAttemptMs: 60_000 }),
+    ).toBe(false)
+  })
+
+  it('never retries once the /health source is verified', () => {
+    expect(shouldRetryHealthVerification({ ...unpairedUnverified, healthVerified: true })).toBe(false)
+    // A failed readiness poll does not un-verify /health: pre-pair only /health matters.
+    expect(
+      shouldRetryHealthVerification({ ...unpairedUnverified, healthVerified: true, sinceLastAttemptMs: 60_000 }),
+    ).toBe(false)
+  })
+
+  it('never retries while PAIRED (a paired session verifies on its first authenticated snapshot)', () => {
+    expect(shouldRetryHealthVerification({ ...unpairedUnverified, paired: true })).toBe(false)
+    expect(
+      shouldRetryHealthVerification({
+        paired: true,
+        healthVerified: false,
+        inFlight: false,
+        sinceLastAttemptMs: 60_000,
+      }),
+    ).toBe(false)
+  })
+
+  it('stays fail closed: the retry path itself never offers registration', () => {
+    // A retry only refetches the public mode evidence; the registration gate still
+    // requires a POSITIVE verification of it. Unverified (the retry-eligible state)
+    // never flips the gate, whatever the retry policy says:
+    expect(canOfferRegistration(verifyUnpairedBackendMode(null))).toBe(false)
+    expect(
+      canOfferRegistration(verifyUnpairedBackendMode({ mode: 'mock', network: 'testnet', simulation: false })),
+    ).toBe(false) // contradicted evidence stays unverified -> refused
+    // Only positively verified simulation opens it (testnet stays refused):
+    expect(canOfferRegistration(verifyUnpairedBackendMode(HEALTH_MOCK))).toBe(true)
+    expect(canOfferRegistration(verifyUnpairedBackendMode(HEALTH_TESTNET))).toBe(false)
   })
 })
