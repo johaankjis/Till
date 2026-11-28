@@ -121,6 +121,8 @@ Milestone 2 implements the hardcoded payment thin path with real local HTTP/WebS
 | 86 | [M11 testnet runbook](86-m11-testnet-runbook.md) | Not executed: upgrade, operator merchant onboarding, controlled live acceptance checklist, rollback |
 | 87 | [M11 Mac acceptance](87-m11-mac-acceptance.md) | Johaan's M11 acceptance (simulation + offline synthetic testnet), observations driving M12 |
 | 88 | [M12 contract](88-m12-contract.md) | Operational readiness and glasses UX polish: order_detail.exceptions, provisioning audit (v7), watcher scaling, expiry notice; ownership in `FILE_OWNERSHIP.md` |
+| 89 | [M12 integration and review](89-m12-integration-and-review.md) | Workers, ownership compliance, benchmark, migration/rollback rehearsal, observation-3 cause, Argon APPROVED |
+| 90 | [M12 operational readiness](90-m12-operational-readiness.md) | Not executed: v7 upgrade path, provisioning audit, readiness table, capacity limit, rollback, deployment blockers |
 
 ## References
 
