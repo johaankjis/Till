@@ -175,7 +175,7 @@ npm --prefix g2-app run build
 - **Ephemeral public URL.** The demo uses a Cloudflare Quick Tunnel; a stable domain is required before an Even Hub package (`.ehpk`) can be published.
 - **Data retention.** The payment ledger is append-only by design; individual records cannot be deleted (see [`release/evenhub/privacy.md`](release/evenhub/privacy.md)).
 - **Build window.** Pre-hackathon baseline: commit `ce3fb97` (planning documents only). All later work is in the public Git history with its real timestamps. AI coding agents were used extensively during development; every change went through tests and independent review recorded in `docs/`.
-- **License:** not yet chosen. The G2 scaffold's MIT notice is kept in [`g2-app/THIRD_PARTY_NOTICES.md`](g2-app/THIRD_PARTY_NOTICES.md).
+- **License:** MIT — see [LICENSE](LICENSE). The G2 scaffold's MIT notice is kept in [`g2-app/THIRD_PARTY_NOTICES.md`](g2-app/THIRD_PARTY_NOTICES.md).
 
 ## More
 
