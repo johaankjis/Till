@@ -9,7 +9,7 @@
 
 ## 1. Official Publisher Provenance & Pinned Versions
 
-Community repositories (e.g., `pangoleen/awesome-even-realities-g2`) were **not** trusted as templates. All packages and starter templates come directly from Even Realities' official npm scope (`@evenrealities/*`, maintainers `whiskee.chen@evenrealities.com` and `carson.zhu@evenrealities.com`) and official GitHub organization (`github.com/even-realities`, linked by `hub.evenrealities.com` official docs).
+Community repositories (e.g., `pangoleen/awesome-even-realities-g2`) were **not** trusted as templates. All packages and starter templates come directly from Even Realities' official npm scope (`@evenrealities/*`, maintainers listed on the npm registry) and official GitHub organization (`github.com/even-realities`, linked by `hub.evenrealities.com` official docs).
 
 | Artifact | Source URL | Retrieval Date | Exact Version / Commit | Evidence Method | Status |
 |---|---|---|---|---|---|

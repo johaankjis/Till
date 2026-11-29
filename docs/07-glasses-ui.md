@@ -1,6 +1,13 @@
 # 7. Glasses UI contract
 
-Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. Aim for three short lines, about 28 characters each. Use ASCII fallbacks if necessary.
+Design target: monochrome 576 × 288 per eye; verify SDK/display limits and actual glyph support. M5A/M5B/M5C use three text regions, normally one short line each, with explicit multiline variants for exact amounts/identities. About 28 characters is a normal-line target, not proof of native fit. ASCII is the default; verify long variants on the simulator.
+
+Milestone 2 implements IDLE, CONFIRM, WAITING, PAID, PROBLEM and OFFLINE with ASCII-safe display references and SDK/mock tests. M3 adds LISTENING, partial transcripts and processing/preview while retaining hardcoded 0.5-GRAM mode by default. Explicit browser voice simulation is implemented; physical capture remains gated. The menu design below remains future gated work. Browser `?preview=1` explicitly simulates SDK transport and is not native simulator/device evidence. Native root double-tap exit is preserved; long-press/menu input bindings are ignored until validation.
+
+M5B implements [design v1.1](23-glasses-design-system.md) with compact status `(32,20,512,36)`, primary `(24,68,528,88)` with padding8 and footer `(32,168,512,76)`. Primary is the sole input-capture container; text alignment targets x32 and inter-region gaps are 12 px. Native brightness 2/4 and a CONFIRM outline use declared SDK fields; progress is lightweight text. Optional 150 ms PAID accent remains off by default. [M5B results](27-milestone-5b-results.md) record exact styles/fallbacks and pending new native checks. Johaan reports successful M5A native layouts/settlement; historical synchronization/regression details remain in [M5A results](25-milestone-5a-results.md). Earlier screen sketches below are conceptual; the design system governs current region placement and wording.
+
+
+M5C keeps that geometry and updates [design v1.2](23-glasses-design-system.md): shared financial/decorative view model, uniform neutral browser typography labelled uncalibrated, explicit local Animations switch (default OFF), OS reduced-motion override, and finite150–300ms text accents. PAID is immediate and still ends at4s. Decorative frames never gate an already-delivered proposal. Native typography, borders, brightness and timing remain pending; see [M5C results and Mac checklist](29-milestone-5c-results.md).
 
 ## Screens (0.5 GRAM example)
 
@@ -16,9 +23,9 @@ Tap: send                @alex · …2M6R8X
 Swipe: next name         9:41 left · +1 more
 
 PAID                     PROBLEM
-PAID · …2M6R8X           Short 0.2 GRAM
-0.5 GRAM · @alex          @alex · …2M6R8X
-                         Requesting remainder
+PAID · …2M6R8X           Payment short | MOCK
+0.5 GRAM · @alex          0.2 GRAM remaining
+                         @alex | 0.3 / 0.5 paid
 ```
 
 Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display reference on the lens; preserve the full code internally and in every command. Extend suffixes on collisions as specified in [payment flow](05-payment-flow.md); a display reference is never an identifier. Wrap exceptional full-code display rather than truncate ambiguously.
@@ -27,14 +34,14 @@ Full example code is `TILL-7F3K9Q2M6R8X`. Show only its shortened display refere
 
 ## Inputs and selection
 
-**Approved input revision:** root double-tap is reserved for `bridge.shutDownPageContainer(1)` (the system exit confirmation); never assign it to payment cancellation, totals or draft discard. The action-menu design below replaces those secondary gestures. Hardware validation is required before implementation. The directly fetched [QA guideline](https://hub.evenrealities.com/docs/ship/app-submission) confirms the root exit requirement (retrieved 2026-11-22; page updated 2026-10-09).
+**Approved input revision:** root double-tap is reserved for `bridge.shutDownPageContainer(1)` (the system exit confirmation); never repurpose it as payment cancellation, totals or a standalone draft-discard gesture; exit cleanup still discards transient drafts. The action-menu design below replaces those secondary gestures. Hardware validation is required before implementation. The directly fetched [QA guideline](https://hub.evenrealities.com/docs/ship/app-submission) confirms the root exit requirement (retrieved 2026-11-22; page updated 2026-10-09).
 
 | Input | IDLE | LISTENING | CONFIRM | WAITING | PROBLEM |
 |---|---|---|---|---|---|
 | Tap | start listening | stop/parse | confirm draft ID | start listening with selected code | dismiss locally |
 | Swipe/scroll | none | none | next name alternative, if enabled | next open order | next problem |
 
-Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting to begin another charge or a voice cancellation with the selected code captured as context. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
+Selection is client-local by full code/payment ID. Open orders are newest first, then full code ascending; preserve selection while it exists, otherwise select newest. Display `+N more`; cycling wraps. Tap from waiting begins another charge in the selected input mode. Voice cancellation with selected-code context remains future scope; M3 parses charges only. Local dismissal never deletes ledger evidence or resolves funds. Terminal/payment-problem history is bounded to the current business day in snapshots; older evidence stays in SQLite. Unresolved delivery errors are the exception and remain visible across days.
 
 The table above specifies main-screen tap/scroll actions. Root double-tap always uses the OS exit flow, including when an overlay is visible. Handle protobuf-omitted `CLICK_EVENT = 0` only inside an existing input envelope; audio-only events must never trigger a tap.
 

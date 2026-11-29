@@ -1,0 +1,89 @@
+stateDiagram-v2
+    direction TB
+
+    [*] --> BOOT_CONNECTING
+
+    state "Safety & Guard Overrides" as GUARDS {
+        BOOT_CONNECTING: 0A. Connecting / Handshake
+        GUARD_UNPAIRED: 0B. Unpaired / Auth Error (4401)
+        GUARD_ORIGIN: 0C. Origin Blocked (4403)
+        GUARD_OFFLINE: 0D. Offline / Reconnecting
+    }
+
+    BOOT_CONNECTING --> HOME_DASHBOARD: authenticate -> snapshot
+    BOOT_CONNECTING --> GUARD_UNPAIRED: WS 4401 / not paired in companion
+    BOOT_CONNECTING --> GUARD_ORIGIN: WS 4403
+    BOOT_CONNECTING --> GUARD_OFFLINE: WS close / timeout
+    GUARD_OFFLINE --> HOME_DASHBOARD: auto-reconnect + snapshot
+    GUARD_UNPAIRED --> BOOT_CONNECTING: Click [Retry Connect] after 6-digit pair
+
+    state "1. Home Dashboard (HOME_DASHBOARD)" as HOME_DASHBOARD
+    state "2. New Charge Hub (NEW_CHARGE_HUB)" as NEW_CHARGE_HUB
+    state "3. Customer Selection (CUSTOMER_SELECT)" as CUSTOMER_SELECT
+    state "4A. Amount Presets (AMOUNT_PRESET)" as AMOUNT_PRESET
+    state "4B. Custom Amount Editor, coarse-to-fine (AMOUNT_CUSTOM)" as AMOUNT_CUSTOM
+    state "5A/5B. Explicit Charge Confirm (CONFIRM_CHARGE) [Bordered]" as CONFIRM_CHARGE
+    state "5C. Stale / Blocked Draft (CONFIRM_BLOCKED) [Bordered]" as CONFIRM_BLOCKED
+    state "6A/6B. Waiting / Partial / Active Queue (ACTIVE_ORDER_QUEUE)" as ACTIVE_ORDER_QUEUE
+    state "6C. Cancel Order Confirm (CANCEL_CONFIRM) [Bordered]" as CANCEL_CONFIRM
+    state "6D. Paid Celebration (PAID_CELEBRATION)" as PAID_CELEBRATION
+    state "7. Transaction History (HISTORY_LIST)" as HISTORY_LIST
+    state "8. Transaction Detail (HISTORY_DETAIL)" as HISTORY_DETAIL
+    state "9. Daily Summary (DAILY_SUMMARY)" as DAILY_SUMMARY
+    state "10. Settings & System Status (SETTINGS_STATUS)" as SETTINGS_STATUS
+    state "11. Voice Shortcut Gate (VOICE_SHORTCUT)" as VOICE_SHORTCUT
+
+    HOME_DASHBOARD --> NEW_CHARGE_HUB: Click [1 + New Charge]
+    HOME_DASHBOARD --> ACTIVE_ORDER_QUEUE: Click [2 Queue / Alerts]
+    HOME_DASHBOARD --> HISTORY_LIST: Click [3 History]
+    HOME_DASHBOARD --> DAILY_SUMMARY: Click [4 Today Summary]
+    HOME_DASHBOARD --> SETTINGS_STATUS: Click [5 System Status]
+    HOME_DASHBOARD --> VOICE_SHORTCUT: Click [6 Voice Shortcut]
+
+    NEW_CHARGE_HUB --> CUSTOMER_SELECT: Click [Select Customer]
+    NEW_CHARGE_HUB --> AMOUNT_PRESET: Click [Select Amount]
+    NEW_CHARGE_HUB --> CONFIRM_CHARGE: Click [Prepare Draft] -> prepare_charge -> confirm msg
+    NEW_CHARGE_HUB --> HOME_DASHBOARD: Click [< Back Home]
+
+    CUSTOMER_SELECT --> NEW_CHARGE_HUB: Click [@customer] (sets draft customer)
+    CUSTOMER_SELECT --> NEW_CHARGE_HUB: Click [< Back]
+
+    AMOUNT_PRESET --> NEW_CHARGE_HUB: Click [0.5 / 1 / 2 / 5 / 10 GRAM]
+    AMOUNT_PRESET --> AMOUNT_CUSTOM: Click [Custom Stepper...]
+    AMOUNT_PRESET --> NEW_CHARGE_HUB: Click [< Back]
+
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Up/Down snap value (5 / 1 / 0.1 GRAM grid, clamped 0.1-20)
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: editing - Click COARSE -> WHOLE -> TENTHS -> locked (focus [Use X GRAM])
+    AMOUNT_CUSTOM --> AMOUNT_CUSTOM: locked - Click [Edit Again] (restart at COARSE)
+    AMOUNT_CUSTOM --> NEW_CHARGE_HUB: locked - Click [Use X GRAM] (saves exact nano, focus Prepare)
+    AMOUNT_CUSTOM --> AMOUNT_PRESET: locked - Click [< Back to Presets] (no save)
+
+    CONFIRM_CHARGE --> ACTIVE_ORDER_QUEUE: Click [Send Request] -> confirm {draft_id}
+    CONFIRM_CHARGE --> CONFIRM_BLOCKED: WS drop / identity unsafe
+    CONFIRM_CHARGE --> NEW_CHARGE_HUB: Click [Discard Draft] -> discard_draft
+    CONFIRM_BLOCKED --> NEW_CHARGE_HUB: Click [Re-Prepare Draft]
+
+    ACTIVE_ORDER_QUEUE --> CANCEL_CONFIRM: Click [Cancel ...XXXXXX]
+    ACTIVE_ORDER_QUEUE --> HISTORY_DETAIL: Click [Inspect ...XXXXXX]
+    ACTIVE_ORDER_QUEUE --> NEW_CHARGE_HUB: Click [+ New Charge]
+    ACTIVE_ORDER_QUEUE --> HOME_DASHBOARD: Click [< Back Home]
+    ACTIVE_ORDER_QUEUE --> PAID_CELEBRATION: snapshot transition -> paid
+
+    CANCEL_CONFIRM --> ACTIVE_ORDER_QUEUE: Click [Keep Order (Safe)] or [Cancel ...XXXXXX] (cancel {code})
+
+    PAID_CELEBRATION --> HOME_DASHBOARD: Click [Done] or 4s auto-advance (if Queue=0)
+    PAID_CELEBRATION --> ACTIVE_ORDER_QUEUE: Click [Next Open Order] (if Queue>0)
+
+    HISTORY_LIST --> HISTORY_DETAIL: Click [Order Row ...XXXXXX] -> PROPOSED (M7C) get_order {code}
+    HISTORY_LIST --> HOME_DASHBOARD: Click [< Back Home]
+
+    HISTORY_DETAIL --> HISTORY_LIST: Click [< Back to List]
+    HISTORY_DETAIL --> NEW_CHARGE_HUB: Click [Repeat Charge]
+
+    DAILY_SUMMARY --> HISTORY_LIST: Click [View Today Orders]
+    DAILY_SUMMARY --> HOME_DASHBOARD: Click [< Back Home]
+
+    SETTINGS_STATUS --> HOME_DASHBOARD: Click [< Back Home]
+
+    VOICE_SHORTCUT --> CONFIRM_CHARGE: Simulated / Gated Voice Proposal
+    VOICE_SHORTCUT --> HOME_DASHBOARD: Click [< Back Home]

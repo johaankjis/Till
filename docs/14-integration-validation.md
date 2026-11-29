@@ -1,5 +1,7 @@
 # 14. Milestone 1 integration evidence
 
+Historical M1 evidence follows. [Milestone 2 results](16-milestone-2-results.md) supersede Python environment and frontend toolchain status and add simulated application integration; external manual gates remain open.
+
 Base: `c8268b2460356904c1e17ceeb36ca3b7a29e5c59`, clean manager checkout verified before launch. Preserve original pre-hackathon baseline `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d` and disclose probe work separately. All three workers returned and their probe commits were reviewed and integrated. External validation is partial: real simulator/device, authenticated transcription and operator wallet gates remain blocked; those integrations have not passed end to end.
 
 ## Orchestration and ownership

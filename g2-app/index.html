@@ -3,43 +3,1999 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
-    <title>Till G2 SDK Probe</title>
+    <title>Till — Merchant Companion</title>
     <style>
+      :root {
+        --bg: #181a1b;
+        --panel: #222628;
+        --border: #343a3d;
+        --text: #e7ecea;
+        --muted: #9aa6a1;
+        --lens-bg: #000000;
+        --lens-fg: #f2f5f3;
+        --lens-fg-dim: #9aa49e;
+        --lens-border: #383e42;
+        --warn-bg: #3b2a10;
+        --warn-border: #c58a2b;
+        --warn-text: #ffe0a3;
+        --err-bg: #3b1616;
+        --err-border: #c94a4a;
+        --err-text: #ffc2c2;
+        --ok-bg: #12331f;
+        --ok-border: #39a864;
+        --ok-text: #b7f5cd;
+        --info-bg: #142838;
+        --info-border: #3d84b8;
+        --info-text: #bfe4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
       html, body {
         margin: 0;
-        height: 100%;
-        background: #232323;
-        color: #E5E5E5;
-        font: 14px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
         touch-action: manipulation;
         -webkit-text-size-adjust: 100%;
         overscroll-behavior: none;
       }
       #app {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .banner {
+        border-radius: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+      .banner.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .banner.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
+      .banner.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .banner.info {
+        background: var(--info-bg);
+        border-color: var(--info-border);
+        color: var(--info-text);
+      }
+      .provenance-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px;
+      }
+      .provenance-item {
+        background: #191d1f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .provenance-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .badge {
+        display: inline-block;
+        align-self: flex-start;
+        border-radius: 4px;
+        padding: 2px 7px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: #272d30;
+        color: var(--text);
+      }
+      .badge.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .badge.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
+      .badge.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .badge.info {
+        background: var(--info-bg);
+        border-color: var(--info-border);
+        color: var(--info-text);
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card h2 {
+        margin: 0;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      .lens-frame {
+        background: #0b0d0e;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 12px 14px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .lens-caption {
+        font-size: 11px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      /* Proportional 576x288 browser mirror: shared geometry/padding/style model at uniform logical scale (font/brightness metrics uncalibrated until Mac native simulator). */
+      .lens-canvas {
+        position: relative;
+        width: 100%;
+        max-width: 576px;
+        aspect-ratio: 576 / 288;
+        background: var(--lens-bg);
+        border: 1px solid var(--lens-border);
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .lens-region {
+        position: absolute;
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: clamp(11px, 2.4vw, 14px);
+        line-height: 1.28;
+        font-weight: 400;
+        color: var(--lens-fg);
+        white-space: pre-wrap;
+        word-break: break-word;
+        overflow: hidden;
+        border: none;
+        background: transparent;
+      }
+      /* status: x32 y20 w512 h36 paddingLength=0 inside 576x288 (requested textColor=2) */
+      .lens-region-status {
+        left: 5.5556%;
+        top: 6.9444%;
+        width: 88.8889%;
+        height: 12.5%;
+        padding: 0;
+        color: var(--lens-fg-dim);
+      }
+      /* primary: x24 y68 w528 h88 paddingLength=8 inside 576x288 (requested textColor=4, effective text x=32) */
+      .lens-region-primary {
+        left: 4.1667%;
+        top: 23.6111%;
+        width: 91.6667%;
+        height: 30.5556%;
+        padding: 0 1.3889%;
+        color: var(--lens-fg);
+      }
+      .lens-region-primary.confirm-card {
+        border: 1px solid var(--lens-fg);
+        border-radius: 8px;
+        background: transparent;
+      }
+      /* footer: x32 y168 w512 h76 paddingLength=0 inside 576x288 (requested textColor=2) */
+      .lens-region-footer {
+        left: 5.5556%;
+        top: 58.3333%;
+        width: 88.8889%;
+        height: 26.3889%;
+        padding: 0;
+        color: var(--lens-fg-dim);
+      }
+      .lens-region.plain-fallback {
+        color: var(--lens-fg);
+        border: none;
+        border-radius: 0;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation: none !important;
+          transition: none !important;
+          scroll-behavior: auto !important;
+        }
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      button {
+        background: #2f3538;
+        color: var(--text);
+        border: 1px solid #4c555a;
+        border-radius: 6px;
+        padding: 8px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: #3b4347;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button.primary {
+        background: #1f5c35;
+        border-color: #39a864;
+      }
+      button.danger {
+        background: #5a2222;
+        border-color: #c94a4a;
+      }
+      input, select {
+        background: #141718;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font: inherit;
+      }
+      label.checkbox-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .feedback {
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 12px;
+        border: 1px solid var(--border);
+        background: #191d1f;
+        color: var(--muted);
+      }
+      .feedback.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+      .feedback.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+        color: var(--warn-text);
+      }
+      .feedback.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err-text);
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .list-item {
+        background: #191d1f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-size: 12px;
+      }
+      .pre-wrap {
+        white-space: pre-wrap;
+      }
+      .hidden {
+        display: none !important;
+      }
+      a {
+        color: #8ad6ff;
+      }
+    </style>
+    <style>
+      /* =====================================================================
+         M10 companion design system (docs/77 §3). Tokens first, then the
+         component styles. The legacy block above stays untouched (the lens
+         preview and the developer diagnostics keep their geometry/styles).
+         ===================================================================== */
+      :root {
+        --c-bg: #F5F6F8;
+        --c-surface: #FFFFFF;
+        --c-surface-2: #EEF0F3;
+        --c-border: #E2E5EA;
+        --c-text: #0E1420;
+        --c-text-2: #4A5466;
+        --c-text-3: #687385;
+        --c-accent: #2F4FD8;
+        --c-accent-ink: #FFFFFF;
+        --c-success: #11734F;
+        --c-warning: #9A5A00;
+        --c-danger: #B42318;
+        --c-neutral: #687385;
+        --c-accent-soft: rgba(47, 79, 216, 0.12);
+        --c-success-soft: rgba(17, 115, 79, 0.12);
+        --c-warning-soft: rgba(154, 90, 0, 0.12);
+        --c-danger-soft: rgba(180, 35, 24, 0.12);
+        --c-neutral-soft: rgba(104, 115, 133, 0.14);
+        --shadow-card: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+        --radius-ctl: 8px;
+        --radius-card: 14px;
+        --radius-hero: 20px;
+        --ease: cubic-bezier(.2, .8, .2, 1);
+        --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --c-bg: #0B0D10;
+          --c-surface: #14171C;
+          --c-surface-2: #1C2027;
+          --c-border: #272C34;
+          --c-text: #F2F4F7;
+          --c-text-2: #B3BCC9;
+          --c-text-3: #8B95A5;
+          --c-accent: #8EA6FF;
+          --c-accent-ink: #0B0D10;
+          --c-success: #45CF94;
+          --c-warning: #F2B75A;
+          --c-danger: #FF7A70;
+          --c-neutral: #8B95A5;
+          --c-accent-soft: rgba(142, 166, 255, 0.14);
+          --c-success-soft: rgba(69, 207, 148, 0.14);
+          --c-warning-soft: rgba(242, 183, 90, 0.14);
+          --c-danger-soft: rgba(255, 122, 112, 0.14);
+          --c-neutral-soft: rgba(139, 149, 165, 0.16);
+          --shadow-card: none;
+        }
+      }
+
+      html {
+        background: var(--c-bg);
+      }
+      html.companion-body,
+      html.companion-body body {
+        background: var(--c-bg);
+        color: var(--c-text);
+        font-family: var(--font-sans);
+        font-size: 15px;
+        line-height: 1.5;
+      }
+      html.companion-body body {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+      }
+      html.companion-body :focus-visible {
+        outline: 2px solid var(--c-accent);
+        outline-offset: 2px;
+      }
+      svg {
+        flex: 0 0 auto;
+      }
+
+      /* ---- App bar (§3.2) ---- */
+      .app-bar {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 20px;
+        background: var(--c-surface);
+        border-bottom: 1px solid var(--c-border);
+      }
+      .app-bar-left,
+      .app-bar-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      .app-bar-logo {
+        font-weight: 600;
+        font-size: 17px;
+        letter-spacing: -0.01em;
+      }
+      .app-bar-merchant {
+        font-size: 13px;
+        color: var(--c-text-2);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border-radius: var(--radius-ctl);
+        padding: 3px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        border: 1px solid transparent;
+        white-space: nowrap;
+      }
+      .pill-success { background: var(--c-success-soft); color: var(--c-success); }
+      .pill-accent { background: var(--c-accent-soft); color: var(--c-accent); }
+      .pill-warning { background: var(--c-warning-soft); color: var(--c-warning); }
+      .pill-danger { background: var(--c-danger-soft); color: var(--c-danger); }
+      .pill-neutral { background: var(--c-neutral-soft); color: var(--c-neutral); }
+      .conn-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        flex: 0 0 auto;
+      }
+      .conn-success { background: var(--c-success); }
+      .conn-accent { background: var(--c-accent); }
+      .conn-warning { background: var(--c-warning); }
+      .conn-danger { background: var(--c-danger); }
+      .conn-neutral { background: var(--c-neutral); }
+
+      /* ---- Shell + navigation (§3.2: sidebar / top tabs / bottom bar) ---- */
+      .app-shell {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+      }
+      .main-view {
+        flex: 1;
+        min-width: 0;
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 24px;
+        width: 100%;
+      }
+      .main-nav {
+        flex: 0 0 232px;
+        padding: 16px 12px;
+        border-right: 1px solid var(--c-border);
+        position: sticky;
+        top: 41px;
+        height: calc(100vh - 41px);
+        overflow-y: auto;
+      }
+      .nav-tabs {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .nav-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 40px;
+        padding: 8px 12px;
+        border: none;
+        border-radius: var(--radius-ctl);
+        background: transparent;
+        color: var(--c-text-2);
+        font: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        text-align: left;
+        transition: background-color 140ms var(--ease), color 140ms var(--ease);
+      }
+      button.nav-item:hover:not(:disabled) {
+        background: var(--c-surface-2);
+        color: var(--c-text);
+      }
+      .nav-item[aria-selected="true"] {
+        background: var(--c-accent-soft);
+        color: var(--c-accent);
+      }
+      @media (max-width: 1023px) {
+        .main-nav {
+          flex: 0 0 auto;
+          width: 100%;
+          position: sticky;
+          top: 41px;
+          height: auto;
+          border-right: none;
+          border-bottom: 1px solid var(--c-border);
+          background: var(--c-surface);
+          padding: 0 12px;
+          z-index: 20;
+          /* M12: the base sidebar rule's `overflow-y: auto` would make this sticky bar a
+             horizontal scroll container too (clipping the tabs). The tab row WRAPS. */
+          overflow: visible;
+        }
+        .nav-tabs {
+          flex-direction: row;
+          gap: 2px;
+          /* M12 (docs/88 §4.C): no clipped labels at intermediate widths. The row WRAPS
+             instead of horizontally scrolling, so every tab label stays fully visible
+             between 640 and 1023 px (the scroll row cut "Transactions"/"Developer" in
+             half at ~640-700 px). */
+          flex-wrap: wrap;
+          overflow-x: visible;
+        }
+        .nav-item {
+          width: auto;
+          white-space: nowrap;
+          border-radius: var(--radius-ctl) var(--radius-ctl) 0 0;
+          border-bottom: 2px solid transparent;
+          flex: 1 1 auto;
+          justify-content: center;
+          padding: 8px 10px;
+        }
+        .nav-item[aria-selected="true"] {
+          background: transparent;
+          border-bottom-color: var(--c-accent);
+        }
+        .main-view {
+          padding: 20px;
+        }
+      }
+      @media (max-width: 639px) {
+        .app-bar {
+          padding: 8px 14px;
+        }
+        .main-nav {
+          position: fixed;
+          top: auto;
+          bottom: 0;
+          left: 0;
+          right: 0;
+          height: auto;
+          border-bottom: none;
+          border-top: 1px solid var(--c-border);
+          padding: 0 4px calc(env(safe-area-inset-bottom, 0px));
+          z-index: 40;
+        }
+        .nav-tabs {
+          overflow-x: visible;
+        }
+        .nav-item {
+          flex: 1 1 0;
+          flex-direction: column;
+          gap: 2px;
+          min-height: 44px;
+          justify-content: center;
+          align-items: center;
+          border-radius: 0;
+          border-bottom: none;
+          font-size: 11px;
+          padding: 6px 2px;
+        }
+        .nav-item[aria-selected="true"] {
+          background: transparent;
+          color: var(--c-accent);
+          border-bottom: none;
+        }
+        .main-view {
+          padding: 16px 14px calc(84px + env(safe-area-inset-bottom, 0px));
+        }
+      }
+
+      /* ---- Cards, stats, hero (§3.2) ---- */
+      .view {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .m10-card {
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-card);
+        box-shadow: var(--shadow-card);
+        padding: 16px;
         display: flex;
         flex-direction: column;
         gap: 12px;
-        height: 100%;
+      }
+      .m10-card > h2,
+      .m10-card > h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--c-text);
+      }
+      .card-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-title-row h2,
+      .card-title-row h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .hero-card {
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-hero);
+        box-shadow: var(--shadow-card);
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .hero-label,
+      .stat-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--c-text-3);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .hero-amount {
+        font-size: 40px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+        color: var(--c-text);
+      }
+      .hero-caption,
+      .stat-caption {
+        font-size: 12px;
+        color: var(--c-text-3);
+      }
+      .stat-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 12px;
+      }
+      .stat {
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-card);
+        box-shadow: var(--shadow-card);
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .stat-value {
+        font-size: 20px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .identity-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        color: var(--c-text-2);
+        font-size: 13px;
+      }
+      .identity-strip .sep {
+        color: var(--c-text-3);
+      }
+
+      /* ---- List rows (§3.2) ---- */
+      .list-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .list-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        min-height: 56px;
+        padding: 10px 12px;
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-ctl);
+        box-shadow: var(--shadow-card);
+        font: inherit;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+      }
+      button.list-row:hover {
+        background: var(--c-surface-2);
+      }
+      .row-avatar {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        background: var(--c-surface-2);
+        color: var(--c-text-2);
+        display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
-        box-sizing: border-box;
-        text-align: center;
+        font-size: 13px;
+        font-weight: 600;
+        flex: 0 0 auto;
+        text-transform: uppercase;
       }
-      #probe-status {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      .row-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .row-primary {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--c-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row-secondary {
         font-size: 12px;
-        color: #A7A7A7;
-        white-space: pre-wrap;
-        max-width: 560px;
+        color: var(--c-text-3);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row-trailing {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 4px;
+        flex: 0 0 auto;
+      }
+      .row-amount {
+        font-size: 14px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+      }
+      .num {
+        font-variant-numeric: tabular-nums;
+      }
+      .code-mono {
+        font-family: var(--font-mono);
+        word-break: break-all;
+      }
+
+      /* ---- Buttons (§3.2) ---- */
+      button.btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 40px;
+        padding: 8px 16px;
+        border-radius: var(--radius-ctl);
+        border: 1px solid transparent;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
+      }
+      button.btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      button.btn-primary {
+        background: var(--c-accent);
+        color: var(--c-accent-ink);
+      }
+      button.btn-primary:hover:not(:disabled) {
+        filter: brightness(1.08);
+      }
+      button.btn-secondary {
+        background: var(--c-surface);
+        color: var(--c-text);
+        border-color: var(--c-border);
+      }
+      button.btn-secondary:hover:not(:disabled) {
+        background: var(--c-surface-2);
+      }
+      button.btn-quiet {
+        background: transparent;
+        color: var(--c-accent);
+      }
+      button.btn-quiet:hover:not(:disabled) {
+        background: var(--c-accent-soft);
+      }
+      button.btn-danger-quiet {
+        background: transparent;
+        color: var(--c-danger);
+      }
+      button.btn-danger-quiet:hover:not(:disabled) {
+        background: var(--c-danger-soft);
+      }
+      button.btn-danger-quiet[data-armed="true"] {
+        background: var(--c-danger);
+        color: #fff;
+      }
+
+      /* ---- Inputs (§3.2) ---- */
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .field-label {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--c-text-2);
+      }
+      .field-input,
+      .field-select {
+        background: var(--c-surface);
+        color: var(--c-text);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-ctl);
+        padding: 9px 12px;
+        font: inherit;
+        font-size: 14px;
+        min-height: 40px;
+      }
+      .field-input:focus-visible {
+        outline: 2px solid var(--c-accent);
+        outline-offset: 1px;
+      }
+      .field-help {
+        font-size: 12px;
+        color: var(--c-text-3);
+      }
+      .field-error {
+        font-size: 13px;
+        color: var(--c-danger);
+      }
+      .check-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--c-text-2);
+        cursor: pointer;
+      }
+      .check-row input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        margin: 2px 0 0 0;
+        accent-color: var(--c-accent);
+      }
+
+      /* ---- Notices + empty states (§3.2) ---- */
+      .notice {
+        border-radius: var(--radius-ctl);
+        padding: 10px 12px;
+        font-size: 13px;
+        border: 1px solid var(--c-border);
+      }
+      .notice-info {
+        background: var(--c-accent-soft);
+        border-color: transparent;
+        color: var(--c-text);
+      }
+      .notice-warning {
+        background: var(--c-warning-soft);
+        border-color: transparent;
+        color: var(--c-text);
+      }
+      .notice-danger {
+        background: var(--c-danger-soft);
+        border-color: transparent;
+        color: var(--c-text);
+      }
+      .empty {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 18px 16px;
+        border: 1px dashed var(--c-border);
+        border-radius: var(--radius-card);
+        color: var(--c-text-3);
+        font-size: 13px;
+      }
+
+      /* ---- Segmented filter control (§3.2) ---- */
+      .segmented {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        background: var(--c-surface-2);
+        border-radius: var(--radius-ctl);
+        padding: 4px;
+        width: fit-content;
+        max-width: 100%;
+      }
+      .segmented button {
+        border: none;
+        background: transparent;
+        color: var(--c-text-2);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        padding: 7px 12px;
+        min-height: 34px;
+        border-radius: var(--radius-ctl);
+        cursor: pointer;
+        transition: background-color 140ms var(--ease), color 140ms var(--ease);
+      }
+      .segmented button[aria-pressed="true"] {
+        background: var(--c-surface);
+        color: var(--c-text);
+        box-shadow: var(--shadow-card);
+      }
+
+      /* ---- Onboarding (§4.2) ---- */
+      .ob-screen {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        max-width: 520px;
+      }
+      .ob-title {
+        margin: 0;
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      .ob-lede {
+        margin: 0;
+        font-size: 15px;
+        color: var(--c-text-2);
+      }
+      .ob-screen h2 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      .ob-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+      }
+      .ob-steps {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        font-size: 12px;
+      }
+      .ob-steps li {
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--c-surface-2);
+        color: var(--c-text-3);
+  font-variant-numeric: tabular-nums;
+      }
+      .ob-steps li[data-state="current"] {
+        background: var(--c-accent-soft);
+        color: var(--c-accent);
+        font-weight: 600;
+      }
+      .ob-steps li[data-state="done"] {
+        color: var(--c-success);
+        background: var(--c-success-soft);
+      }
+      .key-reveal {
+        background: var(--c-surface-2);
+        border-radius: var(--radius-ctl);
+        padding: 14px;
+        font-family: var(--font-mono);
+        font-size: 13px;
+        word-break: break-all;
+      }
+
+      /* ---- Detail panel: right side >=1024, sheet below (§3.2) ---- */
+      .detail-overlay {
+        position: fixed;
+        inset: 0;
+        background: rgb(11 13 16 / 40%);
+        z-index: 45;
+      }
+      .detail-panel {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: min(440px, 100vw);
+        background: var(--c-surface);
+        border-left: 1px solid var(--c-border);
+        box-shadow: -8px 0 24px rgb(16 24 40 / 12%);
+        z-index: 46;
+        padding: 20px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .detail-panel h2 {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 600;
+      }
+      .detail-close-row {
+        display: flex;
+        justify-content: flex-end;
+      }
+      .detail-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .detail-line {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 13px;
+      }
+      .detail-line dt {
+        color: var(--c-text-3);
+        flex: 0 0 auto;
+      }
+      .detail-line dd {
+        margin: 0;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        word-break: break-word;
+      }
+      @media (max-width: 1023px) {
+        .detail-panel {
+          left: 0;
+          width: 100vw;
+          border-left: none;
+        }
+      }
+
+      /* ---- M12 transaction exceptions (docs/88 §2.1 + §4.B) ---- */
+      .detail-exceptions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 14px;
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-card);
+        background: var(--c-surface);
+      }
+      .ex-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .ex-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--c-text);
+      }
+      .ex-line {
+        margin: 0;
+        font-size: 13px;
+        color: var(--c-text-2);
+      }
+      .ex-refund-note {
+        margin: 0;
+        font-size: 13px;
+        color: var(--c-text-3);
+      }
+      .ex-amounts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .ex-amount {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      .ex-amount .ex-amt-label { color: var(--c-text-3); }
+      .ex-amount .amt-requested { color: var(--c-text); font-weight: 600; }
+      .ex-amount .amt-applied { color: var(--c-success); font-weight: 600; }
+      .ex-amount .amt-extra { color: var(--c-warning); font-weight: 600; }
+      .ex-pay-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .ex-pay-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+      }
+      .ex-pay-kind { flex: 0 0 auto; color: var(--c-text-3); }
+      .ex-pay-amount { flex: 0 0 auto; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-text); }
+      .ex-pay-row.needs-attention .ex-pay-amount { color: var(--c-danger); }
+      .ex-pay-time { flex: 1 1 auto; color: var(--c-text-3); text-align: right; }
+      .ex-pay-ref { flex: 0 0 auto; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--c-text-3); }
+      .ex-truncated {
+        margin: 0;
+        font-size: 12px;
+        color: var(--c-text-3);
+      }
+
+
+      /* ---- M10 integration fixes (manager, docs/80 §3) ---- */
+      [role="tabpanel"]:not([hidden]) { display: flex; flex-direction: column; gap: 16px; }
+      button.stat { color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
+      button.stat:hover { background: var(--c-surface-2); }
+      .stat .stat-value { color: var(--c-text); font-size: 24px; }
+      #ob-wallet-form, #ob-return-form, #ob-pair-code-form, #ob-business-form { display: flex; flex-direction: column; gap: 16px; }
+      #detail-pill { align-self: flex-start; }
+      .invite-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px;
+        background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: var(--radius-ctl); }
+      .invite-row code { font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace); font-size: 15px; flex: 1 1 auto; word-break: break-all; }
+      .pair-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 36px; font-weight: 600;
+        letter-spacing: 0.18em; color: var(--c-text); padding: 12px 18px; background: var(--c-surface-2);
+        border: 1px solid var(--c-border); border-radius: var(--radius-card); align-self: flex-start; font-variant-numeric: tabular-nums; }
+      #ob-pair-status { display: flex; flex-direction: column; gap: 10px; }
+      @media (max-width: 639px) {
+        .app-bar { flex-wrap: wrap; row-gap: 6px; }
+        .app-bar-left { flex: 1 1 0; }
+        .app-bar-right { flex-wrap: wrap; justify-content: flex-end; }
+      }
+      @media (min-width: 640px) and (max-width: 1023px) {
+        .app-shell { flex-direction: column; }
+        /* M12 regression fix (manager browser check on 4696157): with ?preview=1 the
+           developer pill ("Developer mode · simulated glasses", white-space: nowrap)
+           made the single-line app bar overflow horizontally at 640-660px (document
+           scrollWidth 661 at a 640 viewport; the overflowing element was #dev-pill).
+           The bar stays ONE row (so the 41px sticky offsets of the app bar and the
+           nav keep matching); the right group shrinks and its pills ellipsize instead
+           of overflowing. The pills become block flex items: an inline-flex pill is
+           itself a flex container, where text-overflow does not reach the text.
+           In prod (no developer pill) nothing shrinks: nothing overflows. */
+        .app-bar-right { min-width: 0; }
+        .app-bar-right .pill {
+          display: block;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
+      @media (min-width: 1280px) {
+        body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .app-shell { padding-right: 504px; }
+        body:has(#developer-dock:not(.hidden)[data-collapsed="false"]) .main-view { max-width: none; }
+      }
+      /* ---- Simulated glasses dock (§4.4, ?preview=1 only) ---- */
+      .developer-dock {
+        position: fixed;
+        top: 56px;
+        right: 16px;
+        width: 472px;
+        max-width: calc(100vw - 32px);
+        max-height: calc(100vh - 72px);
+        overflow-y: auto;
+        z-index: 25;
+        background: var(--c-surface);
+        border: 1px solid var(--c-border);
+        border-radius: var(--radius-card);
+        box-shadow: var(--shadow-card);
+        padding: 12px;
+      }
+      .dock-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .dock-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--c-text-2);
+      }
+      .developer-dock[data-collapsed="true"] .dock-body {
+        display: none;
+      }
+      @media (max-width: 1279px) {
+        .developer-dock {
+          display: none !important;
+        }
+      }
+
+      /* ---- Developer view legibility on the new shell (styling-only, §4.4) ---- */
+      #view-developer .card,
+      #developer-dock .card {
+        background: var(--c-surface);
+        border-color: var(--c-border);
+        color: var(--c-text);
+      }
+      #view-developer .card h2,
+      #developer-dock .card h2 {
+        color: var(--c-text-2);
+      }
+      #view-developer .provenance-item,
+      #view-developer .list-item,
+      #developer-dock .list-item {
+        background: var(--c-surface-2);
+        border-color: var(--c-border);
+      }
+      #view-developer .muted,
+      #view-developer .feedback,
+      #view-developer .provenance-label,
+      #developer-dock .muted {
+        color: var(--c-text-2);
+      }
+      #view-developer .feedback {
+        background: var(--c-surface-2);
+      }
+      #view-developer input,
+      #view-developer select {
+        background: var(--c-surface);
+        color: var(--c-text);
+        border-color: var(--c-border);
+      }
+      #view-developer .row .mono,
+      #developer-dock .mono {
+        color: var(--c-text-2);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html.companion-body *,
+        html.companion-body *::before,
+        html.companion-body *::after {
+          animation: none !important;
+          transition: none !important;
+        }
       }
     </style>
   </head>
   <body>
-    <div id="app">
-      <div>Till G2 SDK Probe — waiting for Even Hub bridge…</div>
-      <div id="probe-status"></div>
+    <!-- ================= M10 app bar (always visible; §3.2/§3.3) ================= -->
+    <header id="app-bar" class="app-bar">
+      <div class="app-bar-left">
+        <span class="app-bar-logo">Till</span>
+        <span id="app-bar-merchant" class="app-bar-merchant"></span>
+      </div>
+      <div class="app-bar-right">
+        <span id="env-pill" class="pill pill-neutral" role="status" aria-live="polite">Offline</span>
+        <span id="conn-dot" class="conn-dot conn-neutral" role="img" aria-label="Connection: unknown"></span>
+        <span id="dev-pill" class="pill pill-warning hidden">Developer mode · simulated glasses</span>
+      </div>
+    </header>
+
+    <div id="app-shell" class="app-shell">
+      <!-- ============ Navigation: sidebar >=1024 / top tabs 640-1023 / bottom bar <640 ============ -->
+      <nav id="main-nav" class="main-nav hidden" aria-label="Companion sections">
+        <div id="nav-tabs" class="nav-tabs" role="tablist" aria-label="Dashboard sections">
+          <button id="nav-glasses" class="nav-item" type="button" role="tab" data-nav="glasses" aria-selected="false" aria-controls="panel-glasses" tabindex="-1"><span class="nav-icon" data-icon="glasses" aria-hidden="true"></span><span>Glasses</span></button>
+          <button id="nav-customers" class="nav-item" type="button" role="tab" data-nav="customers" aria-selected="false" aria-controls="panel-customers" tabindex="-1"><span class="nav-icon" data-icon="customers" aria-hidden="true"></span><span>Customers</span></button>
+          <button id="nav-settings" class="nav-item" type="button" role="tab" data-nav="settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1"><span class="nav-icon" data-icon="settings" aria-hidden="true"></span><span>Settings</span></button>
+          <button id="nav-overview" class="nav-item" type="button" role="tab" data-nav="overview" aria-selected="false" aria-controls="panel-overview" tabindex="-1"><span class="nav-icon" data-icon="overview" aria-hidden="true"></span><span>Activity</span></button>
+          <button id="nav-transactions" class="nav-item" type="button" role="tab" data-nav="transactions" aria-selected="false" aria-controls="panel-transactions" tabindex="-1"><span class="nav-icon" data-icon="transactions" aria-hidden="true"></span><span>Transactions</span></button>
+          <button id="nav-developer" class="nav-item hidden" type="button" role="tab" data-nav="developer" aria-selected="false" aria-controls="view-developer" tabindex="-1"><span class="nav-icon" data-icon="developer" aria-hidden="true"></span><span>Developer</span></button>
+        </div>
+      </nav>
+
+      <main id="main-view" class="main-view">
+        <!-- ================= Onboarding (§4.1/§4.2) ================= -->
+        <section id="view-onboarding" class="view" aria-label="Welcome and onboarding">
+          <div id="ob-notice" class="notice notice-info hidden" role="status" aria-live="polite"></div>
+
+          <div id="ob-welcome" class="ob-screen">
+            <h1 class="ob-title">Welcome to Till</h1>
+            <p class="ob-lede">Take payments from your glasses. Customers pay from their own wallet; Till never holds funds.</p>
+            <div class="ob-actions">
+              <button id="btn-ob-create" class="btn btn-primary" type="button"><span class="nav-icon" data-icon="check" aria-hidden="true"></span><span id="ob-create-label">Create a merchant account</span></button>
+              <button id="btn-ob-key" class="btn btn-secondary" type="button"><span class="nav-icon" data-icon="wallet" aria-hidden="true"></span><span>I have a merchant key</span></button>
+              <button id="btn-ob-pair" class="btn btn-quiet" type="button"><span class="nav-icon" data-icon="link" aria-hidden="true"></span><span>I have a pairing code</span></button>
+            </div>
+            <p id="ob-env-note" class="stat-caption"></p>
+            <div id="ob-provisioning-note" class="notice notice-warning hidden" role="note" aria-label="Testnet operator provisioning instructions">
+              <strong>TESTNET &middot; operator provisioning.</strong>
+              Additional merchants are provisioned by the operator with the offline command pair against a
+              verified testnet database; this page never registers a testnet merchant. Sign in with your
+              merchant key, or pair with a pairing code issued for a provisioned merchant.
+            </div>
+          </div>
+
+          <ol id="ob-steps" class="ob-steps hidden" aria-label="Onboarding steps">
+            <li data-step="0">Business</li>
+            <li data-step="1">Wallet & time zone</li>
+            <li data-step="2">Customers</li>
+            <li data-step="3">Glasses</li>
+            <li data-step="4">Done</li>
+          </ol>
+
+          <div id="ob-business" class="ob-screen hidden">
+            <h2>Your business</h2>
+            <form id="ob-business-form" novalidate>
+              <div class="field">
+                <label class="field-label" for="ob-name">Display name</label>
+                <input id="ob-name" class="field-input" type="text" maxlength="64" autocomplete="organization" aria-describedby="ob-name-help ob-business-error" />
+                <span id="ob-name-help" class="field-help">1–64 characters. This is the name customers and staff will see.</span>
+              </div>
+              <div class="ob-actions" style="margin-top: 12px;">
+                <button id="btn-ob-business-back" class="btn btn-quiet" type="button">Back</button>
+                <button class="btn btn-primary" type="submit">Continue</button>
+              </div>
+            </form>
+            <div id="ob-business-error" class="field-error" role="alert"></div>
+          </div>
+
+          <div id="ob-wallet" class="ob-screen hidden">
+            <h2>Receiving wallet & time zone</h2>
+            <div class="notice notice-info">Till only needs the address where you receive payments. Never enter a seed phrase or private key.</div>
+            <form id="ob-wallet-form" novalidate>
+              <div class="field">
+                <label class="field-label" for="ob-wallet-input">Receiving wallet address (TON)</label>
+                <input id="ob-wallet-input" class="field-input" type="text" autocomplete="off" aria-describedby="ob-wallet-help ob-wallet-error" />
+                <span id="ob-wallet-help" class="field-help">The raw 0:<lt;64 hex> form or the 48-character friendly form. Payments go directly to this wallet.</span>
+              </div>
+              <div class="field">
+                <label class="field-label" for="ob-tz-input">Time zone</label>
+                <input id="ob-tz-input" class="field-input" type="text" maxlength="64" list="ob-tz-list" aria-describedby="ob-tz-help" />
+                <datalist id="ob-tz-list"></datalist>
+                <span id="ob-tz-help" class="field-help">An IANA name, e.g. Asia/Dubai. Your business day and today's figures follow it.</span>
+              </div>
+              <div class="ob-actions" style="margin-top: 12px;">
+                <button id="btn-ob-wallet-back" class="btn btn-quiet" type="button">Back</button>
+                <button class="btn btn-primary" type="submit">Continue</button>
+              </div>
+            </form>
+            <div id="ob-wallet-error" class="field-error" role="alert"></div>
+          </div>
+
+          <div id="ob-key" class="ob-screen hidden">
+            <h2>Your merchant key</h2>
+            <div class="notice notice-warning" role="alert">
+              Shown once. Copy it now and store it somewhere safe. After Continue it is removed from this page
+              and there is no way to see it again; a lost key must be replaced by the operator.
+            </div>
+            <code id="ob-key-text" class="key-reveal" aria-label="One-time merchant key"></code>
+            <div class="ob-actions">
+              <button id="btn-ob-copy-key" class="btn btn-secondary" type="button"><span class="nav-icon" data-icon="copy" aria-hidden="true"></span><span>Copy key</span></button>
+            </div>
+            <label class="check-row" for="ob-key-stored">
+              <input id="ob-key-stored" type="checkbox" />
+              <span>I stored this key somewhere safe</span>
+            </label>
+            <div class="ob-actions">
+              <button id="btn-ob-key-continue" class="btn btn-primary" type="button" disabled>Continue</button>
+            </div>
+          </div>
+
+          <div id="ob-telegram" class="ob-screen hidden">
+            <h2>Connect Telegram customers</h2>
+            <div id="ob-telegram-body"></div>
+            <div class="ob-actions">
+              <button id="btn-ob-tg-skip" class="btn btn-quiet" type="button">Skip for now</button>
+              <button id="btn-ob-tg-continue" class="btn btn-primary" type="button">Continue</button>
+            </div>
+          </div>
+
+          <div id="ob-pair" class="ob-screen hidden">
+            <h2>Pair glasses</h2>
+            <div id="ob-pair-status" role="status" aria-live="polite" class="stat-caption"></div>
+            <div class="ob-actions">
+              <button id="btn-ob-issue-code" class="btn btn-secondary" type="button"><span class="nav-icon" data-icon="glasses" aria-hidden="true"></span><span>Show pairing code</span></button>
+              <button id="btn-ob-pair-here" class="btn btn-primary" type="button">Pair this device</button>
+            </div>
+            <div id="ob-pair-error" class="field-error" role="alert"></div>
+          </div>
+
+          <div id="ob-done" class="ob-screen hidden">
+            <h2>Ready</h2>
+            <p class="ob-lede">Your merchant account is set up and your glasses are paired. Run your day on the glasses: say or pick a charge, review the card, then Send. Ask Till for today's sales any time. This page stays available for settings and customer invites.</p>
+            <div class="ob-actions">
+              <button id="btn-ob-finish" class="btn btn-primary" type="button">Done</button>
+            </div>
+          </div>
+
+          <div id="ob-return-key" class="ob-screen hidden">
+            <h2>Unlock with your merchant key</h2>
+            <form id="ob-return-form" novalidate>
+              <div class="field">
+                <label class="field-label" for="ob-return-key-input">Merchant key</label>
+                <input id="ob-return-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="ob-return-key-help ob-return-error" />
+                <span id="ob-return-key-help" class="field-help">Held in memory for this page only; never stored or displayed again.</span>
+              </div>
+              <div class="ob-actions" style="margin-top: 12px;">
+                <button id="btn-ob-return-back" class="btn btn-quiet" type="button">Back</button>
+                <button class="btn btn-primary" type="submit">Unlock</button>
+              </div>
+            </form>
+            <div id="ob-return-error" class="field-error" role="alert"></div>
+          </div>
+
+          <div id="ob-return-ready" class="ob-screen hidden">
+            <h2>Merchant unlocked</h2>
+            <div id="ob-return-profile" class="identity-strip"></div>
+            <div class="ob-actions">
+              <button id="btn-ob-return-pair" class="btn btn-primary" type="button">Pair this device</button>
+              <button id="btn-ob-return-dashboard" class="btn btn-secondary" type="button">Go to dashboard</button>
+            </div>
+            <div id="ob-return-ready-error" class="field-error" role="alert"></div>
+          </div>
+
+          <div id="ob-pair-code" class="ob-screen hidden">
+            <h2>Enter pairing code</h2>
+            <form id="ob-pair-code-form" novalidate>
+              <div class="field">
+                <label class="field-label" for="ob-pair-code-input">Pairing code</label>
+                <input id="ob-pair-code-input" class="field-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-describedby="ob-pair-code-help ob-pair-code-error" />
+                <span id="ob-pair-code-help" class="field-help">The masked 6-digit code issued for your merchant. Cleared immediately on submit.</span>
+              </div>
+              <div class="ob-actions" style="margin-top: 12px;">
+                <button id="btn-ob-pair-code-back" class="btn btn-quiet" type="button">Back</button>
+                <button class="btn btn-primary" type="submit">Pair</button>
+              </div>
+            </form>
+            <div id="ob-pair-code-error" class="field-error" role="alert"></div>
+          </div>
+        </section>
+
+        <!-- ================= Dashboard (§4.3) ================= -->
+        <section id="view-dashboard" class="view hidden" aria-label="Merchant dashboard">
+          <div id="panel-overview" role="tabpanel" aria-labelledby="nav-overview">
+            <div id="overview-identity" class="identity-strip"></div>
+            <div class="hero-card">
+              <div class="hero-label">Today's revenue</div>
+              <div id="overview-today" class="hero-amount">—</div>
+              <div id="overview-today-caption" class="hero-caption"></div>
+            </div>
+            <div class="stat-grid">
+              <button id="stat-paid" class="stat" type="button" aria-label="Paid today. Opens Transactions.">
+                <div class="stat-label">Paid today</div>
+                <div id="overview-paid-count" class="stat-value">—</div>
+              </button>
+              <button id="stat-awaiting" class="stat" type="button" aria-label="Awaiting payment. Opens Transactions.">
+                <div class="stat-label">Awaiting payment</div>
+                <div id="overview-awaiting" class="stat-value">—</div>
+                <div id="overview-awaiting-caption" class="stat-caption"></div>
+              </button>
+              <button id="stat-attention" class="stat hidden" type="button" aria-label="Needs attention. Opens Transactions.">
+                <div class="stat-label">Needs attention</div>
+                <div id="overview-attention" class="stat-value">—</div>
+              </button>
+            </div>
+            <section class="m10-card" aria-label="Recent activity">
+              <div class="card-title-row"><h3>Recent activity</h3></div>
+              <div id="overview-recent" class="list-rows"></div>
+              <div id="overview-empty" class="empty">No sales yet today.</div>
+            </section>
+            <section class="m10-card" aria-label="Health">
+              <h3>Health</h3>
+              <div id="overview-health" class="detail-grid"></div>
+            </section>
+          </div>
+
+          <div id="panel-transactions" role="tabpanel" aria-labelledby="nav-transactions" hidden>
+            <div id="tx-filters" class="segmented" role="group" aria-label="Transaction filters"></div>
+            <div id="tx-list" class="list-rows"></div>
+            <div id="tx-empty" class="empty hidden"></div>
+            <div class="ob-actions">
+              <button id="btn-load-earlier" class="btn btn-secondary hidden" type="button">Load earlier</button>
+            </div>
+            <div id="tx-status" class="stat-caption" role="status" aria-live="polite"></div>
+          </div>
+
+          <div id="panel-customers" role="tabpanel" aria-labelledby="nav-customers" hidden>
+            <div class="field">
+              <label class="field-label" for="customer-search">Search customers</label>
+              <input id="customer-search" class="field-input" type="search" autocomplete="off" placeholder="Name" aria-describedby="customer-search-help" />
+              <span id="customer-search-help" class="field-help">Searches your merchant's customer roster by name.</span>
+            </div>
+            <div id="customers-list" class="list-rows"></div>
+            <div id="customers-empty" class="empty hidden">No customers yet. Share your invite link; customers appear here after they open it in Telegram.</div>
+            <section class="m10-card" aria-label="Invite customers">
+              <h3>Invite customers</h3>
+              <div id="invite-body"></div>
+              <div class="ob-actions">
+                <button id="btn-invite-copy" class="btn btn-secondary hidden" type="button"><span class="nav-icon" data-icon="copy" aria-hidden="true"></span><span>Copy invite</span></button>
+              </div>
+            </section>
+          </div>
+
+          <div id="panel-glasses" role="tabpanel" aria-labelledby="nav-glasses" hidden>
+            <section class="m10-card" aria-label="Pairing">
+              <h3>Pairing</h3>
+              <div id="glasses-pairing" class="detail-grid"></div>
+            </section>
+            <section class="m10-card" aria-label="Display connection">
+              <h3>Display connection</h3>
+              <div id="glasses-connection" class="detail-grid"></div>
+            </section>
+            <section class="m10-card" aria-label="Voice readiness">
+              <h3>Voice readiness</h3>
+              <div id="glasses-voice" class="detail-grid"></div>
+            </section>
+            <section class="m10-card" aria-label="How Till works on glasses">
+              <h3>How Till works on glasses</h3>
+              <ul class="detail-grid" style="margin: 0; padding-left: 18px; color: var(--c-text-2); font-size: 13px;">
+                <li>Charges are confirmed on the glasses: Prepare, review, then Send.</li>
+                <li>Voice never sends or confirms a payment.</li>
+                <li>Double-tap exits Till.</li>
+                <li>Long press is not used.</li>
+                <li>The physical glasses microphone is not enabled in this build.</li>
+              </ul>
+            </section>
+          </div>
+
+          <div id="panel-settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
+            <section class="m10-card" aria-label="Business profile">
+              <h3>Business profile</h3>
+              <div id="settings-locked" class="hidden">
+                <div class="field">
+                  <label class="field-label" for="settings-key-input">Merchant key</label>
+                  <input id="settings-key-input" class="field-input" type="password" autocomplete="off" aria-describedby="settings-key-help settings-unlock-error" />
+                  <span id="settings-key-help" class="field-help">Unlock with your merchant key to edit your display name and time zone.</span>
+                </div>
+                <div class="ob-actions" style="margin-top: 10px;">
+                  <button id="btn-settings-unlock" class="btn btn-primary" type="button">Unlock</button>
+                </div>
+                <div id="settings-unlock-error" class="field-error" role="alert"></div>
+              </div>
+              <form id="settings-profile-form" class="hidden" novalidate>
+                <div class="field">
+                  <label class="field-label" for="settings-name">Display name</label>
+                  <input id="settings-name" class="field-input" type="text" maxlength="64" autocomplete="organization" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="settings-tz">Time zone</label>
+                  <input id="settings-tz" class="field-input" type="text" maxlength="64" list="ob-tz-list" />
+                </div>
+                <div class="ob-actions" style="margin-top: 10px;">
+                  <button class="btn btn-primary" type="submit">Save profile</button>
+                </div>
+                <div id="settings-save-status" class="field-error" role="status" aria-live="polite"></div>
+              </form>
+            </section>
+            <section class="m10-card" aria-label="Receiving wallet">
+              <h3>Receiving wallet</h3>
+              <div id="settings-wallet" class="code-mono"></div>
+              <p class="stat-caption" style="margin: 0;">Wallet changes are not supported; register a new merchant to use a different wallet.</p>
+            </section>
+            <section class="m10-card" aria-label="Session">
+              <h3>Session</h3>
+              <div class="ob-actions">
+                <button id="btn-settings-switch" class="btn btn-danger-quiet" type="button" data-armed="false">Switch merchant</button>
+                <button id="btn-settings-forget" class="btn btn-quiet" type="button">Forget merchant key</button>
+              </div>
+              <p class="stat-caption" style="margin: 0;">Switch merchant signs this session out, deletes the stored token, closes the socket and clears all session state back to unpaired.</p>
+            </section>
+            <p id="settings-version" class="stat-caption"></p>
+          </div>
+        </section>
+
+        <!-- ================= Developer view (?preview=1 only; §4.4) =================
+             Hidden + inert + aria-hidden by default. main.ts lifts the gates only with
+             ?preview=1. Every legacy diagnostic section lives here with its existing
+             element ids unchanged (main.ts binds them by id). -->
+        <section id="view-developer" class="view hidden" inert aria-hidden="true" aria-label="Developer diagnostics">
+          <div id="app">
+            <div id="mode-banner" class="banner warn">Initializing Till G2 frontend...</div>
+            <div id="connection-banner" class="banner warn">Session unpaired — enter a 6-digit pairing code below to connect.</div>
+            <div id="transport-warning" class="banner warn hidden"></div>
+            <div id="exit-dialog-banner" class="banner warn hidden"></div>
+
+            <section id="provenance-card" class="card" aria-label="Runtime mode and provenance">
+              <h2>Runtime Provenance (Transport vs. Payment Mode vs. Voice)</h2>
+              <div class="provenance-grid">
+                <div class="provenance-item">
+                  <div class="provenance-label">1. SDK / Display Transport</div>
+                  <div id="badge-sdk-mode" class="badge warn">Initializing...</div>
+                  <div id="detail-sdk-mode" class="muted">Checking Even Hub native bridge vs. ?preview=1 browser SDK simulation.</div>
+                </div>
+                <div class="provenance-item">
+                  <div class="provenance-label">2. Backend Payment Mode</div>
+                  <div id="badge-payment-mode" class="badge">Unconnected / Unknown</div>
+                  <div id="detail-payment-mode" class="muted">Awaiting authoritative WebSocket snapshot (mock vs. testnet-demo).</div>
+                </div>
+                <div class="provenance-item">
+                  <div class="provenance-label">3. Charge Input & Voice Mode</div>
+                  <div id="badge-voice-mode" class="badge info">M2 Hardcoded Fallback</div>
+                  <div id="detail-voice-mode" class="muted">Backend voice capability: unknown. Native G2 mic gated OFF.</div>
+                </div>
+                <div class="provenance-item">
+                  <div class="provenance-label">4. Verified Backend Mode (M11)</div>
+                  <div id="badge-verified-mode" class="badge err">Unverified (fail closed)</div>
+                  <div id="detail-verified-mode" class="muted">
+                    Awaiting verification from GET /health and the authenticated GET /seller/readiness.
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- The simulated lens + voice panels live in this slot below 1280px; at
+                 >=1280px in preview mode main.ts moves them into the fixed dock beside
+                 the dashboard (docs/77 §4.4). -->
+            <div id="dock-slot-narrow"></div>
+
+            <section class="card">
+              <h2>Pairing & Backend Session</h2>
+              <div id="endpoint-info" class="mono muted"></div>
+              <div id="session-status" class="mono"></div>
+              <form id="pair-form" class="row" autocomplete="off">
+                <input
+                  id="pair-code-input"
+                  type="password"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  maxlength="6"
+                  placeholder="6-digit pairing code"
+                  aria-label="6-digit pairing code (masked)"
+                />
+                <button id="btn-pair" class="primary" type="submit">Pair</button>
+                <button id="btn-reconnect-now" class="hidden" type="button">Reconnect Now</button>
+                <button id="btn-unpair" type="button">Unpair</button>
+                <button id="btn-refresh-snapshot" type="button">Request Snapshot</button>
+              </form>
+              <div class="muted">
+                Pairing codes are masked, cleared immediately on submit, and never logged or echoed in UI errors.
+                Session tokens are stored per API origin only and never displayed.
+              </div>
+              <div id="pair-feedback" class="feedback" role="status" aria-live="polite">
+                Enter a fresh 6-digit pairing code from the backend to start an authenticated session.
+              </div>
+            </section>
+
+            <section id="merchant-panel" class="card" aria-label="Merchant registration and merchant key console">
+              <h2>Merchant (M9 Multi-Merchant Console)</h2>
+              <div id="merchant-warning" class="banner warn" role="alert">
+                <!-- Set from the manager-owned KEY_MATERIAL_MESSAGE constant by main.ts; permanently visible. -->
+              </div>
+
+              <form id="merchant-register-form" class="row" autocomplete="off">
+                <input
+                  id="merchant-name-input"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Merchant display name (1-64 chars)"
+                  aria-label="Merchant display name"
+                  style="flex: 1; min-width: 180px;"
+                />
+                <input
+                  id="merchant-wallet-input"
+                  type="text"
+                  placeholder="TON receiving wallet address (raw or friendly)"
+                  aria-label="TON receiving wallet address"
+                  style="flex: 1.5; min-width: 220px;"
+                />
+                <input
+                  id="merchant-tz-input"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Timezone (IANA, e.g. Asia/Dubai)"
+                  aria-label="Merchant timezone"
+                  style="flex: 1; min-width: 160px;"
+                />
+                <button id="btn-merchant-register" class="primary" type="submit">Register Merchant</button>
+              </form>
+              <div class="muted">
+                Simulation mode only. Seed-phrase-like or bare private-key input is refused before anything is
+                sent. Registering a merchant creates a seller profile and prints the merchant key exactly once.
+              </div>
+              <div id="merchant-register-feedback" class="feedback" role="status" aria-live="polite">
+                Register a merchant, or paste a merchant key below to issue a glasses pairing code.
+              </div>
+
+              <div id="merchant-key-box" class="list-item hidden" aria-label="One-time merchant key">
+                <div id="merchant-key-warning" class="banner err">
+                  MERCHANT KEY — SHOWN ONCE. Copy it now and store it safely. After "I have saved it" it is
+                  gone forever; a lost key must be replaced by the operator (rotation).
+                </div>
+                <div class="row">
+                  <code id="merchant-key-text" class="mono" style="word-break: break-all;"></code>
+                </div>
+                <div class="row">
+                  <button id="btn-copy-merchant-key" type="button">Copy Key</button>
+                  <button id="btn-merchant-key-saved" class="primary" type="button">I have saved it</button>
+                </div>
+              </div>
+
+              <form id="merchant-use-key-form" class="row" autocomplete="off">
+                <input
+                  id="merchant-key-input"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="Merchant key (till_mk_...)"
+                  aria-label="Merchant key (masked)"
+                  style="flex: 1; min-width: 240px;"
+                />
+                <button id="btn-merchant-use-key" class="primary" type="submit">Use Merchant Key</button>
+                <button id="btn-merchant-lock" class="hidden" type="button">Forget Key</button>
+              </form>
+              <div class="muted">
+                The merchant key is masked and cleared immediately on submit, held in memory only for this page
+                (never in localStorage/sessionStorage, the URL, or logs), and used only for the
+                <code>/merchant/*</code> console routes — never for the glasses session socket.
+              </div>
+              <div id="merchant-console-feedback" class="feedback" role="status" aria-live="polite">
+                A merchant key unlocks: the profile and onboarding link, profile edits, and glasses pairing codes.
+              </div>
+
+              <div id="merchant-profile-box" class="list-item hidden">
+                <div id="merchant-profile-text" class="mono pre-wrap"></div>
+                <div class="row" style="margin-top: 6px;">
+                  <a id="merchant-onboarding-link" href="#" class="hidden" target="_blank" rel="noopener noreferrer">Open Telegram onboarding link</a>
+                </div>
+              </div>
+
+              <form id="merchant-edit-form" class="row hidden" autocomplete="off">
+                <input
+                  id="merchant-edit-name-input"
+                  type="text"
+                  maxlength="64"
+                  placeholder="New display name (optional)"
+                  aria-label="New display name"
+                  style="flex: 1; min-width: 180px;"
+                />
+                <input
+                  id="merchant-edit-tz-input"
+                  type="text"
+                  maxlength="64"
+                  placeholder="New timezone (optional)"
+                  aria-label="New timezone"
+                  style="flex: 1; min-width: 160px;"
+                />
+                <button id="btn-merchant-save-profile" type="submit">Save Profile</button>
+              </form>
+
+              <div id="merchant-code-box" class="list-item hidden">
+                <div class="row">
+                  <button id="btn-merchant-issue-code" type="button">Issue Glasses Pairing Code</button>
+                  <button id="btn-merchant-pair-here" type="button" disabled>Pair THIS Companion Now</button>
+                </div>
+                <div id="merchant-code-text" class="mono pre-wrap" style="margin-top: 6px;"></div>
+                <div class="muted">
+                  Enter the shown 6-digit code on the glasses companion pairing form of the OTHER device, or
+                  pair this companion immediately. One open code per merchant; expires in 5 minutes.
+                </div>
+              </div>
+
+              <div class="row" style="margin-top: 4px;">
+                <button id="btn-switch-merchant" class="danger" type="button">Switch Merchant (Logout & Reset)</button>
+              </div>
+              <div class="muted">
+                "Switch merchant" logs this session out (<code>POST /session/logout</code>), deletes the stored
+                token, closes the socket, and clears ALL session state (snapshot, drafts, Ask Till context,
+                history caches, voice state) back to Unpaired.
+              </div>
+            </section>
+
+            <section class="card">
+              <h2>Authoritative State & Snapshot</h2>
+              <div id="state-summary" class="mono pre-wrap"></div>
+              <div id="native-voice-status" class="mono muted"></div>
+              <div id="voice-metrics-box" class="list-item mono hidden"></div>
+              <div id="capture-stats-box" class="list-item mono hidden"></div>
+              <div class="list-item">
+                <div class="row">
+                  <label class="checkbox-row" for="chk-animations-enabled">
+                    <input id="chk-animations-enabled" type="checkbox" />
+                    <strong>Companion Lens Animations (On/Off)</strong> — default OFF pending Mac native validation (local-only preference; overridden by OS <code>prefers-reduced-motion: reduce</code>)
+                  </label>
+                </div>
+                <div id="animations-status-text" class="mono muted" style="margin-top: 4px;"></div>
+              </div>
+              <div id="companion-lens-mirror" class="lens-frame">
+                <div id="companion-lens-meta" class="lens-caption">
+                  Companion Lens Mirror (576x288 3-Region Shared Geometry/Padding/Style Model — Font/Brightness Metrics Uncalibrated Until Mac Native Simulator)
+                </div>
+                <div class="lens-canvas" role="img" aria-label="Companion illustrative 576 by 288 three-region lens mirror">
+                  <pre id="companion-lens-status" class="lens-region lens-region-status" data-container-id="1" data-region="status"></pre>
+                  <pre id="companion-lens-primary" class="lens-region lens-region-primary" data-container-id="2" data-region="primary"></pre>
+                  <pre id="companion-lens-footer" class="lens-region lens-region-footer" data-container-id="3" data-region="footer"></pre>
+                </div>
+              </div>
+              <div class="row">
+                <button id="btn-discard-draft" class="hidden" type="button">Discard Voice / Draft</button>
+                <button id="btn-retry-confirm" class="hidden" type="button">Retry Confirm (Same Draft ID)</button>
+                <button id="btn-restore-problems" class="hidden" type="button">Show Locally Dismissed Problems</button>
+              </div>
+              <div id="orders-container" class="list"></div>
+              <div id="terminal-container" class="list"></div>
+              <div id="problems-container" class="list"></div>
+            </section>
+
+            <section id="demo-panel" class="card hidden">
+              <h2>Mock Backend Demo Panel (Mock Payment Mode Only — No Real Transfers)</h2>
+              <div id="demo-mode-notice" class="muted">
+                Calls authenticated <code>POST /demo/transactions</code> and <code>GET /demo/messages</code>
+                only when explicitly clicked while connected to a mock-payment backend (<code>simulation:true</code>).
+                No automatic payment timers exist.
+              </div>
+              <form id="demo-tx-form" class="row" autocomplete="off">
+                <input
+                  id="demo-code-input"
+                  class="mono"
+                  type="text"
+                  placeholder="Full order code (TILL-...)"
+                  aria-label="Full order code"
+                />
+                <input
+                  id="demo-amount-input"
+                  class="mono"
+                  type="text"
+                  value="500000000"
+                  placeholder="Amount nano (decimal string)"
+                  aria-label="Amount in nano"
+                />
+                <button id="btn-demo-pay" class="primary" type="submit">Send Simulated Transfer</button>
+              </form>
+              <div class="row">
+                <button class="demo-preset" data-nano="500000000" type="button">0.5 GRAM (500000000)</button>
+                <button class="demo-preset" data-nano="300000000" type="button">0.3 GRAM Partial (300000000)</button>
+                <button class="demo-preset" data-nano="200000000" type="button">0.2 GRAM Remainder (200000000)</button>
+                <button class="demo-preset" data-nano="600000000" type="button">0.6 GRAM Overpay (600000000)</button>
+                <button id="btn-use-selected-code" type="button">Use Selected Order Code</button>
+              </div>
+              <div class="row" id="demo-scenario-row">
+                <button id="btn-demo-late" type="button" disabled>[SIMULATION] LATE payment (expired order)</button>
+                <button id="btn-demo-excess" type="button" disabled>[SIMULATION] EXCESS payment (+25% over due)</button>
+              </div>
+              <div id="demo-scenario-status" class="mono muted" role="status" aria-live="polite"></div>
+              <p class="muted" id="demo-scenario-note">
+                Developer-only payment scenarios (?preview=1, verified mock mode only), separate from the
+                default outstanding-order selection above: <strong>LATE</strong> enqueues a payment to the newest
+                expired order (the watcher classifies it late; nothing is reopened) and <strong>EXCESS</strong>
+                overpays the selected outstanding order by an exact +25% of what is due. Both are explicitly
+                labelled [SIMULATION], user-initiated single requests; no automatic timers exist.
+              </p>
+              <div id="demo-tx-result" class="mono muted"></div>
+              <div class="row">
+                <button id="btn-demo-messages" type="button">Refresh Mock Telegram Messages</button>
+              </div>
+              <div id="demo-messages-list" class="list"></div>
+            </section>
+
+            <!-- ================= Simulated lens + voice (?preview=1 only) =================
+                 main.ts moves these two sections into #dock-body at >=1280px (the
+                 "Simulated glasses" dock beside the dashboard) and back into
+                 #dock-slot-narrow below it. The DOM nodes keep their ids and listeners. -->
+            <section id="preview-lens-card" class="card hidden">
+              <h2>Simulated Lens & SDK Input Controls (?preview=1)</h2>
+              <div class="lens-frame">
+                <div class="lens-caption">
+                  Illustrative Browser 576x288 3-Region Preview (Mock Native Transport — NOT Desktop Simulator, NOT Physical G2, NOT LVGL Font/Brightness Parity)
+                </div>
+                <div class="lens-canvas" role="img" aria-label="Illustrative 576 by 288 three-region lens preview">
+                  <pre id="sim-lens-status" class="lens-region lens-region-status" data-container-id="1" data-region="status"></pre>
+                  <pre id="sim-lens-primary" class="lens-region lens-region-primary" data-container-id="2" data-region="primary"></pre>
+                  <pre id="sim-lens-footer" class="lens-region lens-region-footer" data-container-id="3" data-region="footer"></pre>
+                </div>
+              </div>
+              <div class="row">
+                <button id="btn-tap" class="primary" type="button">Tap (CLICK_EVENT)</button>
+                <button id="btn-scroll-up" type="button">Scroll Up</button>
+                <button id="btn-scroll-down" type="button">Scroll Down</button>
+                <button id="btn-double-tap" class="danger" type="button">Double-Tap (OS Exit)</button>
+              </div>
+              <div id="sim-meta" class="mono muted"></div>
+              <div class="list-item muted">
+                <strong>Verified Input Mappings:</strong>
+                Tap = prepare/listen/stop/confirm/dismiss &bull;
+                Scroll Up/Down = cycle orders or problems (wrap), or discard CONFIRM draft &bull;
+                Double-Tap = stop voice, discard unconfirmed draft, trigger OS Exit dialog (<code>shutDownPageContainer(1)</code>; persisted backend orders stay active) &bull;
+                Long-Press &amp; Contextual Menu = intentionally unbound (hardware input gate open).
+              </div>
+            </section>
+
+            <section id="voice-preview-panel" class="card hidden">
+              <h2>M8 Simulated Voice Run (?preview=1 companion only)</h2>
+              <div class="muted">
+                Runs the offline <code>listen_start {simulation:true, simulation_text}</code> path on the glasses
+                VOICE_CHARGE screen. It is NOT microphone capture or vendor STT; results are labelled <code>SIM</code>.
+                Voice only fills the New Charge form: an order still needs [Prepare Draft] on the glasses, the
+                confirm card (Discard focused), Down, and [Send Request].
+              </div>
+              <div id="voice-sim-controls" class="list">
+                <div class="row">
+                  <input
+                    id="sim-voice-text"
+                    type="text"
+                    maxlength="500"
+                    value="Twelve gram to at Alex"
+                    placeholder="Simulated speech text (max 500 chars)"
+                    aria-label="Simulated speech text"
+                    style="flex: 1; min-width: 220px;"
+                  />
+                  <button id="btn-run-sim-voice" type="button">Run Simulated Voice on Glasses</button>
+                  <button id="btn-send-sim-pcm" type="button" disabled>
+                    Send Labelled Simulated PCM (3200B)
+                  </button>
+                </div>
+                <div class="row">
+                  <button class="voice-preset" data-text="Twelve gram to at Alex" type="button">12 GRAM @alex</button>
+                  <button class="voice-preset" data-text="Twelve, no, fifteen gram to at Alex" type="button">Correction: 15 GRAM @alex</button>
+                  <button class="voice-preset" data-text="Three gram" type="button">Amount only (partial)</button>
+                  <button class="voice-preset" data-text="25 gram to at Alex" type="button">Over 20 GRAM (refused)</button>
+                  <button class="voice-preset" data-text="send it" type="button">"send it" (refused)</button>
+                </div>
+                <div class="row">
+                  <button class="voice-preset" data-text="go home" type="button">Nav: go home</button>
+                  <button class="voice-preset" data-text="show today's sales" type="button">Nav: today's sales</button>
+                  <button class="voice-preset" data-text="show pending payments" type="button">Nav: pending payments</button>
+                  <button class="voice-preset" data-text="show payment history" type="button">Nav: payment history</button>
+                  <button class="voice-preset" data-text="show my customers" type="button">Nav: my customers</button>
+                  <button class="voice-preset" data-text="show system status" type="button">Nav: system status</button>
+                </div>
+                <div class="row">
+                  <!-- M8C: the 8 Ask Till example sentences plus "charge carol two grams". These only
+                       fill the text box; results always come from the connected backend. -->
+                  <button class="voice-preset" data-text="How much did I make today?" type="button">How much did I make today?</button>
+                  <button class="voice-preset" data-text="How many payments are pending?" type="button">How many payments are pending?</button>
+                  <button class="voice-preset" data-text="Has Alex paid?" type="button">Has Alex paid?</button>
+                  <button class="voice-preset" data-text="Who are my customers?" type="button">Who are my customers?</button>
+                  <button class="voice-preset" data-text="Is everything connected?" type="button">Is everything connected?</button>
+                  <button class="voice-preset" data-text="Charge Alex three grams." type="button">Charge Alex three grams.</button>
+                  <button class="voice-preset" data-text="Actually, make that five." type="button">Actually, make that five.</button>
+                  <button class="voice-preset" data-text="Show me those payments." type="button">Show me those payments.</button>
+                  <button class="voice-preset" data-text="charge carol two grams" type="button">charge carol two grams</button>
+                </div>
+                <label class="checkbox-row">
+                  <input id="chk-auto-sim-pcm" type="checkbox" checked />
+                  Send one labelled 100ms / 3200-byte simulated s16le PCM frame after server listening ACK (NOT G2 hardware audio)
+                </label>
+              </div>
+              <div id="voice-status-box" class="list-item mono muted pre-wrap"></div>
+            </section>
+          </div>
+        </section>
+      </main>
     </div>
+
+    <!-- ============ Simulated glasses dock (?preview=1, >=1280px; §4.4) ============ -->
+    <aside id="developer-dock" class="developer-dock hidden" aria-label="Simulated glasses (developer mode)" data-collapsed="false">
+      <div class="dock-header">
+        <span class="dock-title">Simulated glasses</span>
+        <button id="dock-toggle" class="btn btn-quiet" type="button" aria-expanded="true" aria-controls="dock-body">Hide</button>
+      </div>
+      <div id="dock-body" class="dock-body"></div>
+    </aside>
+
+    <!-- ============ Transaction detail panel (§3.2 sheet / side panel) ============ -->
+    <div id="detail-overlay" class="detail-overlay hidden"></div>
+    <aside id="order-detail" class="detail-panel hidden" role="dialog" aria-modal="true" aria-label="Transaction detail">
+      <div class="detail-close-row">
+        <button id="btn-detail-close" class="btn btn-quiet" type="button"><span class="nav-icon" data-icon="close" aria-hidden="true"></span><span>Close</span></button>
+      </div>
+      <h2 id="detail-title"></h2>
+      <span id="detail-pill" class="pill pill-neutral"></span>
+      <dl id="detail-grid" class="detail-grid"></dl>
+      <div id="detail-reconciliation" class="stat-caption"></div>
+      <div id="detail-exceptions" class="detail-exceptions hidden"></div>
+      <div id="detail-problem" class="notice notice-danger hidden"></div>
+      <div class="ob-actions">
+        <button id="btn-detail-mock-pay" class="btn btn-secondary hidden" type="button">Simulate customer payment (mock chain)</button>
+      </div>
+      <div id="detail-mock-status" class="stat-caption" role="status" aria-live="polite"></div>
+    </aside>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

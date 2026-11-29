@@ -1,6 +1,8 @@
 # 2. Architecture contract
 
-Approved Milestone 0 design; application implementation is pending. One FastAPI process, standard-library SQLite and one locally provisioned demo seller. Multi-seller administration is outside the MVP, but every private operation remains seller-scoped.
+Approved Milestone 0 design. Milestone 2 now implements the hardcoded thin path described in [results](16-milestone-2-results.md): one FastAPI process, standard-library SQLite and one locally provisioned mock demo seller. Multi-seller administration is outside the MVP, and every private operation remains seller-scoped. The full-MVP diagram below includes future STT/parser nodes; Milestone 2 replaces them with a hardcoded draft. M3 adds explicit offline STT/parser orchestration and constructor-injected vendor adapters while preserving that fallback; live provider/device verification remains gated.
+
+M4 adds validated public configuration, safe readiness diagnostics and an explicit testnet-demo entrypoint with separate immutable receiver/database/checkpoint, real HTTP transports and authenticated private Telegram onboarding. These paths have mock/localhost validation; live acceptance remains an operator gate in the [setup checklist](21-live-demo-setup.md). Default payment/speech simulation is preserved.
 
 ## Components and sequence
 
@@ -27,7 +29,7 @@ flowchart LR
 
 ## SQLite schema contract
 
-This is the approved schema contract; no application migration has been implemented. Enable foreign keys. Store UTC timestamps in a single canonical format. Store nano as signed 64-bit integers; check bounds before insertion and use exact integer accumulation in application logic.
+This is the approved minimal schema contract. [Base schema](../backend/app/schema.sql) version1 implements it with additional integrity checks, indexes and immutability triggers. M6B layers the [schema-v2 history journal](../backend/app/schema_v2_journal.sql) onto that unchanged base, using an explicit additive migration for existing databases; see [M6B migration and results](36-milestone-6b-results.md). The SQL below remains the original financial schema contract. Foreign keys are enabled. UTC timestamps are stored to whole-second precision. Individual nano values use signed 64-bit integers; aggregate received/sales totals use exact Python integers and JSON decimal strings so overpayment does not overflow SQLite SUM.
 
 ```sql
 CREATE TABLE sellers (

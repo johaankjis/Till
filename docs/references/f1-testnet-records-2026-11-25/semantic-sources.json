@@ -1,0 +1,41 @@
+{
+  "reviewed_at": "2026-11-25T15:26:38.674294+00:00",
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/ton-blockchain/ton/63fd327887587545c0a8a8a61fb4a4d20ffd1684/crypto/block/block.tlb",
+      "sha256_of_retrieved_bytes": "90c1fbdc03cb27db1ba17025f3f5346418d94b7b73bc2ad965833392bf643143"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/toncenter/ton-indexer/574cedc0cf14d0034617ce9961793305aabba2f6/ton-index-worker/tondb-scanner/src/DataParser.cpp",
+      "sha256_of_retrieved_bytes": "26d992949e9657195fca72251011fa8f4c2296d688028bb302bfd32c48239067"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/toncenter/ton-indexer/574cedc0cf14d0034617ce9961793305aabba2f6/ton-index-go/index/models/blockchain.go",
+      "sha256_of_retrieved_bytes": "a818abf19cfc73055e9e3c89286b58d30f6e6bb850dab5a4682dcfd087ee66d2"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ton-blockchain/wallet-contract-v5/ff2a9cdb5abe3efdba1e773e4d03a53dea1550b1/types.tlb",
+      "sha256_of_retrieved_bytes": "5807d6eff863cc327bb8d958d5274b499ad3ce00e2355a5e2e8e8321985c7b7d"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ton-blockchain/wallet-contract-v5/ff2a9cdb5abe3efdba1e773e4d03a53dea1550b1/contracts/wallet_v5.fc",
+      "sha256_of_retrieved_bytes": "b2ac76071f1cef914ecff601cafa6ec6e015857c6bbde993d255851df62d6a8f"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ton-blockchain/wallet-contract-v5/ff2a9cdb5abe3efdba1e773e4d03a53dea1550b1/build/wallet_v5.compiled.json",
+      "sha256_of_retrieved_bytes": "92db1c41a27f5d9c80928f05b752cd3790cf9e554ed27729beb062981d42ea90"
+    },
+    {
+      "url": "https://docs.ton.org/llms/foundations/messages/external-in/content.md",
+      "sha256_of_retrieved_bytes": "b656ae92f5090d7499a35e1dc7beb7f17114d24e31727af861204493c9e0fceb"
+    },
+    {
+      "url": "https://docs.ton.org/llms/foundations/phases/content.md",
+      "sha256_of_retrieved_bytes": "502752f7ba1b5d9a81025e2975499a1a1711148019c405fb362e9bd20b95e1ea"
+    },
+    {
+      "url": "https://docs.ton.org/llms/contracts/standard/wallets/v5/content.md",
+      "sha256_of_retrieved_bytes": "237d98a9a0c6b0ea6ade18224b49460dcd718a5ab96e9967bfbdb1f7c69aa8e3"
+    }
+  ]
+}

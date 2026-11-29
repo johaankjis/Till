@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Till M7A Native 576×288 Monochrome Wireframe Gallery (Design Proposal)</title>
+  <style>
+    :root {
+      --bg-page: #070b08;
+      --bg-panel: #0e1610;
+      --border-panel: #1f3324;
+      --lens-bg: #020503;
+      --green-lvl-2: #66b878;
+      --green-lvl-4: #b8ffca;
+      --green-lvl-5: #438f56;
+      --accent-warn: #ffd166;
+      --accent-danger: #ff6b6b;
+      --text-main: #d8eadc;
+      --text-muted: #8aa691;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      line-height: 1.45;
+    }
+    .disclaimer-banner {
+      border: 2px solid var(--accent-warn);
+      background: #1c1808;
+      color: #ffe8a3;
+      padding: 14px 18px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      font-size: 13px;
+    }
+    .disclaimer-banner strong {
+      color: var(--accent-warn);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .summary-banner {
+      border: 1px solid var(--border-panel);
+      background: #0a140d;
+      color: var(--green-lvl-4);
+      padding: 10px 14px;
+      border-radius: 6px;
+      margin-bottom: 20px;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .summary-banner.fail {
+      border-color: var(--accent-danger);
+      color: var(--accent-danger);
+    }
+    header h1 {
+      margin: 0 0 6px 0;
+      font-size: 20px;
+      color: var(--green-lvl-4);
+    }
+    header p {
+      margin: 0 0 16px 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .filter-btn {
+      background: var(--bg-panel);
+      color: var(--text-main);
+      border: 1px solid var(--border-panel);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .filter-btn.active {
+      background: #17301e;
+      border-color: var(--green-lvl-4);
+      color: var(--green-lvl-4);
+      font-weight: 700;
+    }
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(610px, 1fr));
+      gap: 24px;
+    }
+    .screen-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-panel);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .screen-card.budget-violation {
+      border-color: var(--accent-danger);
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 1px solid var(--border-panel);
+      padding-bottom: 8px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--green-lvl-4);
+    }
+    .card-tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #142418;
+      color: var(--green-lvl-2);
+      border: 1px solid #25422c;
+    }
+    /* Exact 576x288 logical G2 canvas */
+    .g2-canvas {
+      position: relative;
+      width: 576px;
+      height: 288px;
+      background: var(--lens-bg);
+      border: 1px solid #2b4731;
+      border-radius: 6px;
+      margin: 0 auto;
+      overflow: hidden;
+      box-shadow: inset 0 0 24px rgba(102, 184, 120, 0.06);
+      user-select: none;
+    }
+    .g2-region {
+      position: absolute;
+      white-space: pre;
+      overflow: hidden;
+      font-size: 15px;
+      line-height: 22px;
+      letter-spacing: 0.01em;
+    }
+    /* status: x=32, y=20, w=512, h=36, brightness=2 */
+    .g2-status {
+      left: 32px;
+      top: 20px;
+      width: 512px;
+      height: 36px;
+      color: var(--green-lvl-2);
+      border-bottom: 1px dashed rgba(102, 184, 120, 0.18);
+      display: flex;
+      align-items: center;
+    }
+    /* primary: x=24, y=68, w=528, h=88, padding=8, brightness=4, capture=1 */
+    .g2-primary {
+      left: 24px;
+      top: 68px;
+      width: 528px;
+      height: 88px;
+      padding: 8px;
+      color: var(--green-lvl-4);
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .g2-primary.confirm-card {
+      border: 1px solid var(--green-lvl-5);
+      border-radius: 8px;
+      background: rgba(67, 143, 86, 0.07);
+    }
+    /* footer: x=32, y=168, w=512, h=76, brightness=2 */
+    .g2-footer {
+      left: 32px;
+      top: 168px;
+      width: 512px;
+      height: 76px;
+      color: var(--green-lvl-2);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .g2-ruler {
+      position: absolute;
+      right: 8px;
+      bottom: 4px;
+      font-size: 10px;
+      color: #3a5c42;
+    }
+    .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .meta-table th,
+    .meta-table td {
+      text-align: left;
+      padding: 4px 8px;
+      border-bottom: 1px solid #18271c;
+      vertical-align: top;
+    }
+    .meta-table th {
+      width: 135px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .budget-bar {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      background: #09100b;
+      padding: 6px 10px;
+      border-radius: 4px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .budget-bar .flag-fail {
+      color: var(--accent-danger);
+      font-weight: 700;
+    }
+    .budget-bar .flag-ok {
+      color: var(--green-lvl-2);
+    }
+  </style>
+</head>
+<body>
+  <div class="disclaimer-banner">
+    <strong>Design Proposal Only — Pending Mac Simulator Glyph Calibration (docs/50):</strong>
+    This self-contained HTML artifact renders Till's M7A proposed <code>576×288</code> 3-region container geometry
+    (<code>status</code> <code>32,20,512,36</code> max 1 line; <code>primary</code> <code>24,68,528,88</code> max 2 lines; <code>footer</code> <code>32,168,512,76</code> max 2 lines).
+    The firmware uses a fixed proportional LVGL font whose glyph widths are NOT calibrated. All text budgets enforce
+    <code>LENS_SINGLE_LINE_BUDGET = 28</code> characters per normal line and <code>LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS = 34</code>
+    for dedicated handle-only lines (<code>g2-app/src/lens-view-model.ts:56-62</code>), <strong>pending Mac simulator glyph calibration (<code>docs/50-m7a-simulator-acceptance-checklist.md</code>)</strong>.
+  </div>
+
+  <header>
+    <h1>Till M7A — Native 576×288 Monochrome Merchant Wireframes (24 States)</h1>
+    <p>3-Region TextContainerProperty Architecture • Normal Lines &le; 28 Chars • Handle-Only Lines &le; 34 Chars • Exact Amounts on Own Line</p>
+  </header>
+
+  <div class="summary-banner" id="summaryBanner"></div>
+
+  <div class="filter-bar" id="filterBar">
+    <button class="filter-btn active" data-filter="all">All Screens (24)</button>
+    <button class="filter-btn" data-filter="core">1–5: Core Charge Flow</button>
+    <button class="filter-btn" data-filter="queue">6: Active Queue &amp; Cancel</button>
+    <button class="filter-btn" data-filter="history">7–9: History, Audit &amp; Summary</button>
+    <button class="filter-btn" data-filter="system">10–11 &amp; 0: System, Voice &amp; Guards</button>
+    <button class="filter-btn" data-filter="edge">Long Handles &amp; Edge Cases</button>
+  </div>
+
+  <div class="gallery-grid" id="galleryGrid"></div>
+
+  <script>
+    const LENS_SINGLE_LINE_BUDGET = 28;
+    const LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS = 34;
+
+    // A handle-only line holds only an optional prefix ('> ' or '  ') + '@' + a Telegram username (1..32 chars)
+    // and never shares that line with amounts, order codes, or other text.
+    const HANDLE_ONLY_LINE_RE = /^(?:> |  )?@[a-z0-9_]{1,32}$/i;
+
+    function isHandleOnlyLine(line) {
+      return HANDLE_ONLY_LINE_RE.test(line);
+    }
+
+    function lineBudgetFor(line) {
+      return isHandleOnlyLine(line) ? LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS : LENS_SINGLE_LINE_BUDGET;
+    }
+
+    const SCREENS = [
+      {
+        id: "1A",
+        category: ["core"],
+        title: "1A. Home Dashboard — Idle / Ready Counter",
+        tag: "HOME_DASHBOARD",
+        confirmCard: false,
+        status: "[TILL] LIVE | TODAY: 4 OK",
+        primary: [
+          "READY | LAST ...V8M3K2 PAID",
+          "1 GRAM"
+        ],
+        footer: [
+          "1/6 > [+ New Charge]",
+          "Next: [History] | Tap:Open"
+        ],
+        focusDefault: "[+ New Charge] (Row 0 of 6)",
+        upDown: "Cycles 6 top-level destinations: [+ New Charge], [Active Queue], [History], [Today Summary], [System Status], [Voice Shortcut]",
+        click: "Opens focused screen (NEW_CHARGE_HUB)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Root screen (Double-tap exits to OS)"
+      },
+      {
+        id: "1B",
+        category: ["core", "queue"],
+        title: "1B. Home Dashboard — Active Counter with UNDERPAID Alert",
+        tag: "HOME_DASHBOARD (ALERT)",
+        confirmCard: false,
+        status: "[TILL] !1 ALERT | 2 OPEN",
+        primary: [
+          "! ...Q7N4P9 UNDERPAID",
+          "0.6 / 1 GRAM"
+        ],
+        footer: [
+          "2/6 > [Active Queue (2)]",
+          "Next: [+ New Charge]"
+        ],
+        focusDefault: "[Active Queue (2)] (Row 1 of 6 auto-focused on alert)",
+        upDown: "Cycles 6 top-level destinations",
+        click: "Opens ACTIVE_ORDER_QUEUE focused on ...Q7N4P9",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Root screen"
+      },
+      {
+        id: "2",
+        category: ["core"],
+        title: "2. New Charge Hub — Customer & Amount Draft Builder",
+        tag: "NEW_CHARGE_HUB",
+        confirmCard: false,
+        status: "NEW CHARGE      STEP 1 OF 2",
+        primary: [
+          "@alex_dubai",
+          "1 GRAM"
+        ],
+        footer: [
+          "1/4 > [Prepare Draft ->]",
+          "Next: [Customer] | [< Back]"
+        ],
+        focusDefault: "[Prepare Draft ->] when customer & amount valid",
+        upDown: "Cycles [Prepare Draft ->], [Customer], [Amount], [< Back Home]",
+        click: "Sends PROPOSED (M7C) {type:'prepare_charge', customer_id, amount_nano} (or no-param prepare_charge today)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 3: [< Back Home] (or gated LongPress)"
+      },
+      {
+        id: "3A",
+        category: ["core"],
+        title: "3A. Customer Selection — Registered Seller Roster",
+        tag: "CUSTOMER_SELECT",
+        confirmCard: false,
+        status: "SELECT CUSTOMER       (1/4)",
+        primary: [
+          "> @alex_dubai",
+          "  @maria_coffee_roasters"
+        ],
+        footer: [
+          "> [Select Customer]",
+          "Down: Next | [< Back]"
+        ],
+        focusDefault: "Current draftCustomer or first customer in PROPOSED (M7C) snapshot.customers",
+        upDown: "Scrolls registered customers anchored by customer_id + [< Back]",
+        click: "Sets draftCustomer = @alex_dubai and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back]"
+      },
+      {
+        id: "3B",
+        category: ["core", "edge"],
+        title: "3B. Customer Selection — Max 32-Char Telegram Handle (Dedicated Line)",
+        tag: "CUSTOMER_SELECT (32-CHAR)",
+        confirmCard: false,
+        status: "SELECT CUSTOMER       (3/4)",
+        primary: [
+          "@merchant_vip_customer_dubai_2026",
+          "Down: [< Back]"
+        ],
+        footer: [
+          "> [Select Customer]",
+          "Down: [< Back] | Tap:Use"
+        ],
+        focusDefault: "Focused handle-only line ('@' + 32 chars = 33 chars <= 34 LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS)",
+        upDown: "Scrolls customer list + [< Back]",
+        click: "Selects customer handle and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back]"
+      },
+      {
+        id: "3C",
+        category: ["core", "edge"],
+        title: "3C. Customer Selection — Empty Roster State",
+        tag: "CUSTOMER_SELECT (EMPTY)",
+        confirmCard: false,
+        status: "SELECT CUSTOMER     0 FOUND",
+        primary: [
+          "NO CUSTOMERS JOINED YET",
+          "Join via Till Telegram bot"
+        ],
+        footer: [
+          "1/2 > [Refresh Snapshot]",
+          "Down: [< Back Home]"
+        ],
+        focusDefault: "[Refresh Snapshot] (Row 0)",
+        upDown: "Toggles [Refresh Snapshot] / [< Back Home]",
+        click: "Sends {type:'request_snapshot'} to refresh customer roster",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "4A",
+        category: ["core"],
+        title: "4A. Amount Presets — Quick Counter Denominations",
+        tag: "AMOUNT_PRESET",
+        confirmCard: false,
+        status: "SELECT AMOUNT         (2/7)",
+        primary: [
+          "> 1 GRAM",
+          "  2 GRAM"
+        ],
+        footer: [
+          "> [Select 1 GRAM]",
+          "Up: 0.5G | Down: 2G/Custom"
+        ],
+        focusDefault: "[1 GRAM] (or active draftAmountNano preset)",
+        upDown: "Cycles [0.5 GRAM], [1 GRAM], [2 GRAM], [5 GRAM], [10 GRAM], [Custom Stepper...], [< Back]",
+        click: "Sets draftAmountNano = 1000000000 and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 6: [< Back]"
+      },
+      {
+        id: "4B",
+        category: ["core"],
+        title: "4B. Custom Amount Editor — Editing (coarse-to-fine, M7D)",
+        tag: "AMOUNT_CUSTOM",
+        confirmCard: false,
+        status: "CUSTOM | STEP 5 GRAM",
+        primary: [
+          "7.3 GRAM",
+          "Range: 0.1 to 20 GRAM"
+        ],
+        footer: [
+          "Up: 10 | Down: 5 GRAM",
+          "Click: finer (1 GRAM)"
+        ],
+        focusDefault: "Editing, always COARSE stage at the selection (or 1.0 GRAM); no Step row",
+        upDown: "Snap to the next / previous multiple of 5 / 1 / 0.1 GRAM (stage); clamped 0.1..20, never wraps; at a limit primary L2 = Max 20 GRAM / Min 0.1 GRAM",
+        click: "COARSE -> WHOLE -> TENTHS -> done; done locks and focuses [Use X GRAM]. Locked rows: [Use X GRAM], [Edit Again], [< Back to Presets]",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Locked row 2: [< Back to Presets] (no save)"
+      },
+      {
+        id: "5A",
+        category: ["core"],
+        title: "5A. Explicit Charge Confirmation — Bordered Confirm Card",
+        tag: "CONFIRM_CHARGE [BORDERED]",
+        confirmCard: true,
+        status: "CONFIRM CHARGE   DFT:c91a",
+        primary: [
+          "1 GRAM",
+          "@alex_dubai"
+        ],
+        footer: [
+          "1/2 > [Discard Draft (Safe)]",
+          "Down: [Send Request]"
+        ],
+        focusDefault: "[Discard Draft (Safe)] (safe choice; requires Down + Click to send confirm)",
+        upDown: "Toggles [Discard Draft (Safe)] <-> [Send Request]",
+        click: "Row 0: sends {type:'discard_draft'}. Row 1: verifies committedConfirmDeliveryIdentity, sends {type:'confirm', draft_id}",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit (sends discard_draft, does NOT confirm)",
+        backPath: "Row 0: [Discard Draft (Safe)] -> sends discard_draft"
+      },
+      {
+        id: "5B",
+        category: ["core", "edge"],
+        title: "5B. Explicit Confirm — Max 32-Char Handle & 9-Decimal GRAM (Separate Lines)",
+        tag: "CONFIRM_CHARGE (EXTREME)",
+        confirmCard: true,
+        status: "CONFIRM CHARGE   DFT:f402",
+        primary: [
+          "19.999999999 GRAM",
+          "@merchant_vip_customer_dubai_2026"
+        ],
+        footer: [
+          "1/2 > [Discard Draft (Safe)]",
+          "Down: [Send Request]"
+        ],
+        focusDefault: "[Discard Draft (Safe)] (safe choice; exact amount 17 chars <= 28; handle-only line 33 chars <= 34)",
+        upDown: "Toggles [Discard Draft (Safe)] <-> [Send Request]",
+        click: "Dispatches {type:'confirm', draft_id} only when [Send Request] is focused and delivery identity matches",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [Discard Draft (Safe)]"
+      },
+      {
+        id: "5C",
+        category: ["core", "edge"],
+        title: "5C. Stale / Blocked Draft — Confirm Disarmed on Disconnect or Unsafe Identity",
+        tag: "CONFIRM_BLOCKED [SAFE]",
+        confirmCard: true,
+        status: "! CONFIRM BLOCKED  DFT:c91a",
+        primary: [
+          "CANNOT CONFIRM DRAFT",
+          "1 GRAM"
+        ],
+        footer: [
+          "1/2 > [Re-Prepare Draft]",
+          "Down: [< Back Home]"
+        ],
+        focusDefault: "[Re-Prepare Draft] ([Send Request] completely removed)",
+        upDown: "Toggles [Re-Prepare Draft] <-> [< Back Home]",
+        click: "Sends {type:'discard_draft'} and returns to NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "6A",
+        category: ["queue"],
+        title: "6A. Waiting / Progress — Active Order Awaiting On-Chain Payment (600s TTL)",
+        tag: "ACTIVE_ORDER_QUEUE",
+        confirmCard: false,
+        status: "WAITING 1/1 | ...K4M8P2 580s",
+        primary: [
+          "0 / 1 GRAM",
+          "@alex_dubai"
+        ],
+        footer: [
+          "1/4 > [+ New Charge]",
+          "Down: [Cancel ...K4M8P2]"
+        ],
+        focusDefault: "[+ New Charge] (allows concurrent counter sales while order waits up to 600s TTL)",
+        upDown: "Cycles [+ New Charge], [Inspect ...K4M8P2], [Cancel ...K4M8P2], [< Back Home]",
+        click: "Executes focused queue action",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 3: [< Back Home]"
+      },
+      {
+        id: "6B",
+        category: ["queue"],
+        title: "6B. Partial Payment Received (UNDERPAID) — Deficit on Own Line",
+        tag: "ACTIVE_ORDER_QUEUE (UNDERPAID)",
+        confirmCard: false,
+        status: "! UNDERPAID 1/2 | ...Q7N4P9",
+        primary: [
+          "0.6 / 1 GRAM",
+          "@cust_b"
+        ],
+        footer: [
+          "1/5 > [Inspect ...Q7N4P9]",
+          "Down: [Next (2/2)] | [Home]"
+        ],
+        focusDefault: "[Inspect ...Q7N4P9] (Row 0)",
+        upDown: "Cycles [Inspect ...Q7N4P9], [Next (2/2)], [+ New Charge], [Cancel ...Q7N4P9], [< Back Home]",
+        click: "Opens HISTORY_DETAIL or advances queue item",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 4: [< Back Home]"
+      },
+      {
+        id: "6C",
+        category: ["queue"],
+        title: "6C. Cancel Open Order Confirmation — Safe Default Focus",
+        tag: "CANCEL_CONFIRM [BORDERED]",
+        confirmCard: true,
+        status: "CANCEL ...K4M8P2?     560s",
+        primary: [
+          "1 GRAM",
+          "@alex_dubai"
+        ],
+        footer: [
+          "1/2 > [Keep Order (Safe)]",
+          "Down: [Cancel ...K4M8P2]"
+        ],
+        focusDefault: "[Keep Order (Safe)] (Row 0 — requires explicit Down + Click to send cancel)",
+        upDown: "Toggles [Keep Order (Safe)] <-> [Cancel ...K4M8P2]",
+        click: "Row 0 returns to queue; Row 1 sends {type:'cancel', code:'TILL-XXXXXXK4M8P2'}",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit (does NOT cancel order)",
+        backPath: "Row 0: [Keep Order (Safe)]"
+      },
+      {
+        id: "6D",
+        category: ["queue"],
+        title: "6D. Payment Confirmed Celebration (PAID)",
+        tag: "PAID_CELEBRATION",
+        confirmCard: false,
+        status: "[OK] PAID | ...K4M8P2",
+        primary: [
+          "1 GRAM",
+          "@alex_dubai"
+        ],
+        footer: [
+          "1/2 > [Done -> Home]",
+          "Down: [+ New Charge]"
+        ],
+        focusDefault: "[Done -> Home] (or [Next Open Order] if queue non-empty)",
+        upDown: "Toggles [Done -> Home] <-> [+ New Charge]",
+        click: "Returns to HOME_DASHBOARD or starts next charge",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [Done -> Home]"
+      },
+      {
+        id: "7",
+        category: ["history"],
+        title: "7. Transaction History — Today Snapshot & PROPOSED (M7C) list_orders",
+        tag: "HISTORY_LIST",
+        confirmCard: false,
+        status: "HISTORY (ALL: 12)    (2/14)",
+        primary: [
+          "...K4M8P2 PAID 14:22",
+          "1 GRAM"
+        ],
+        footer: [
+          "> [Inspect ...K4M8P2]",
+          "Down: ...W8R2T5 | [< Home]"
+        ],
+        focusDefault: "Most recent order row (index 1, below [Filter: ALL | PAID | ALERTS])",
+        upDown: "Scrolls Filter -> Order rows (anchored by order.code) -> [Load Older] (PROPOSED M7C list_orders) -> [< Back Home]",
+        click: "Opens HISTORY_DETAIL via PROPOSED (M7C) get_order {code}",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Last row: [< Back Home]"
+      },
+      {
+        id: "8A",
+        category: ["history"],
+        title: "8A. Transaction Detail (Page 1/2) — Standard Paid Settlement",
+        tag: "HISTORY_DETAIL (P1)",
+        confirmCard: false,
+        status: "ORDER ...K4M8P2   PAID P1/2",
+        primary: [
+          "1 / 1 GRAM",
+          "@alex_dubai"
+        ],
+        footer: [
+          "1/3 > [Page 2: Audit Info]",
+          "Down: [Repeat] | [< List]"
+        ],
+        focusDefault: "[Page 2: Audit Info]",
+        upDown: "Cycles [Page 2: Audit Info], [Repeat Charge], [< Back to List]",
+        click: "Switches to Page 2 (PROPOSED M7C order_detail.reconciliation) or pre-fills NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back to List]"
+      },
+      {
+        id: "8B",
+        category: ["history"],
+        title: "8B. Transaction Detail (Page 2/2) — Schema v5 Offline Allocation Correction (Display-Only)",
+        tag: "HISTORY_DETAIL (CORR-V5)",
+        confirmCard: false,
+        status: "ORDER ...W8R2T5   CORR P2/2",
+        primary: [
+          "1 GRAM",
+          "allocation_correction (v5)"
+        ],
+        footer: [
+          "1/3 > [< Back to List]",
+          "Down: [Page 1] | [< Home]"
+        ],
+        focusDefault: "[< Back to List]",
+        upDown: "Cycles [< Back to List], [Page 1: Customer], [< Back Home]",
+        click: "Read-only display of offline operator v5 correction (no on-glasses approve/apply)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [< Back to List]"
+      },
+      {
+        id: "8C",
+        category: ["history", "edge"],
+        title: "8C. Transaction Detail (Page 2/2) — Schema v4 24h Delayed Confirmation & Full Code",
+        tag: "HISTORY_DETAIL (GRACE-V4)",
+        confirmCard: false,
+        status: "TILL-7F3K9Q2M6R8X      P2/2",
+        primary: [
+          "2.5 GRAM",
+          "delayed_confirmation (24h)"
+        ],
+        footer: [
+          "1/3 > [< Back to List]",
+          "Down: [Page 1] | [< Home]"
+        ],
+        focusDefault: "[< Back to List] (shows full TILL- + 12-char code and 24h = 86400s R2 grace provenance)",
+        upDown: "Cycles [< Back to List], [Page 1], [< Back Home]",
+        click: "Returns to HISTORY_LIST or toggles Page 1",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 0: [< Back to List]"
+      },
+      {
+        id: "9",
+        category: ["history"],
+        title: "9. Daily Summary — Asia/Dubai Business Day Shift Totals",
+        tag: "DAILY_SUMMARY",
+        confirmCard: false,
+        status: "TODAY ASIA/DUBAI 2026-03-31",
+        primary: [
+          "6.5 GRAM",
+          "7 PAID | 0 PROBLEMS"
+        ],
+        footer: [
+          "1/3 > [View Today Orders]",
+          "Down: [+ New] | [< Home]"
+        ],
+        focusDefault: "[View Today Orders] (Row 0)",
+        upDown: "Cycles [View Today Orders], [+ New Charge], [< Back Home]",
+        click: "Opens HISTORY_LIST for current Asia/Dubai business_date (today.count, today.total_nano)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "10A",
+        category: ["system"],
+        title: "10A. Settings & System Status — Pairing Status & Watcher Health",
+        tag: "SETTINGS_STATUS (P1)",
+        confirmCard: false,
+        status: "SYSTEM STATUS          P1/2",
+        primary: [
+          "PAIRED | WATCHER: HEALTHY",
+          "Session active"
+        ],
+        footer: [
+          "1/3 > [Page 2: Gates]",
+          "Down: [Sync] | [< Home]"
+        ],
+        focusDefault: "[Page 2: Gates]",
+        upDown: "Cycles [Page 2: Gates], [Request Snapshot], [< Back Home]",
+        click: "Toggles Page 2 or sends {type:'request_snapshot'} (never displays tokens)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "10B",
+        category: ["system"],
+        title: "10B. Settings & System Status — Degraded TON Watcher Lag",
+        tag: "SETTINGS_STATUS (DEGRADED)",
+        confirmCard: false,
+        status: "! WATCHER CATCHING UP  P1/2",
+        primary: [
+          "PAIRED | WATCHER: LAGGING",
+          "Charges paused until ready"
+        ],
+        footer: [
+          "1/3 > [Request Snapshot]",
+          "Down: [Page 2] | [< Home]"
+        ],
+        focusDefault: "[Request Snapshot]",
+        upDown: "Cycles [Request Snapshot], [Page 2: Gates], [< Back Home]",
+        click: "Sends {type:'request_snapshot'} to check snapshot.watcher.status",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 2: [< Back Home]"
+      },
+      {
+        id: "11",
+        category: ["system"],
+        title: "11. Future Voice Shortcut — Hardware Mic Gate (M5C Safe Default)",
+        tag: "VOICE_SHORTCUT (GATED)",
+        confirmCard: false,
+        status: "VOICE SHORTCUT   MIC: GATED",
+        primary: [
+          "LIVE MIC GATED OFF (M5C)",
+          "Use [+ New Charge] preset"
+        ],
+        footer: [
+          "1/2 > [Go to + New Charge]",
+          "Down: [< Back Home]"
+        ],
+        focusDefault: "[Go to + New Charge] (Row 0)",
+        upDown: "Toggles [Go to + New Charge] <-> [< Back Home]",
+        click: "Opens NEW_CHARGE_HUB",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Row 1: [< Back Home]"
+      },
+      {
+        id: "0D",
+        category: ["system"],
+        title: "0D. Offline / Unpaired Guard — Re-Pair in Companion Instruction",
+        tag: "GUARD_UNPAIRED / OFFLINE",
+        confirmCard: false,
+        status: "! UNPAIRED OR OFFLINE",
+        primary: [
+          "NOT PAIRED / DISCONNECTED",
+          "Re-pair in companion app"
+        ],
+        footer: [
+          "1/2 > [Retry Connection]",
+          "Down: [Cached Queue]"
+        ],
+        focusDefault: "[Retry Connection] (Row 0)",
+        upDown: "Toggles [Retry Connection] <-> [Cached Queue]",
+        click: "Retries WebSocket authenticate handshake (after 6-digit pairing in companion)",
+        doubleClick: "shutDownPageContainer(1) -> Even OS exit",
+        backPath: "Auto-restores HOME_DASHBOARD on snapshot"
+      }
+    ];
+
+    const byteLen = (str) => new TextEncoder().encode(str).length;
+
+    function auditScreenBudgets(screen) {
+      const violations = [];
+      const checkLine = (regionName, line, idx) => {
+        const limit = lineBudgetFor(line);
+        const isHandle = isHandleOnlyLine(line);
+        if (line.length > limit) {
+          violations.push(`${regionName}[${idx}] (${line.length}/${limit}${isHandle ? " handle-only" : ""})`);
+        }
+      };
+      checkLine("status", screen.status, 0);
+      if (screen.primary.length > 2) violations.push(`primary lines (${screen.primary.length}/2)`);
+      if (screen.footer.length > 2) violations.push(`footer lines (${screen.footer.length}/2)`);
+      screen.primary.forEach((l, i) => checkLine("primary", l, i));
+      screen.footer.forEach((l, i) => checkLine("footer", l, i));
+      return violations;
+    }
+
+    function computeGlobalStats() {
+      let maxStatusNormal = 0;
+      let maxPrimaryNormal = 0;
+      let maxPrimaryHandle = 0;
+      let maxFooterNormal = 0;
+      let totalViolations = 0;
+
+      for (const s of SCREENS) {
+        const v = auditScreenBudgets(s);
+        totalViolations += v.length;
+        maxStatusNormal = Math.max(maxStatusNormal, s.status.length);
+        for (const l of s.primary) {
+          if (isHandleOnlyLine(l)) {
+            maxPrimaryHandle = Math.max(maxPrimaryHandle, l.length);
+          } else {
+            maxPrimaryNormal = Math.max(maxPrimaryNormal, l.length);
+          }
+        }
+        for (const l of s.footer) {
+          maxFooterNormal = Math.max(maxFooterNormal, l.length);
+        }
+      }
+      return { maxStatusNormal, maxPrimaryNormal, maxPrimaryHandle, maxFooterNormal, totalViolations };
+    }
+
+    function renderSummary() {
+      const stats = computeGlobalStats();
+      const banner = document.getElementById("summaryBanner");
+      banner.className = "summary-banner" + (stats.totalViolations > 0 ? " fail" : "");
+      banner.innerHTML = `
+        <span><strong>Budget Audit (${SCREENS.length} screens):</strong> ${stats.totalViolations === 0 ? "PASS (0 violations)" : `FAIL (${stats.totalViolations} violations)`}</span>
+        <span>Max status line: <strong>${stats.maxStatusNormal}/${LENS_SINGLE_LINE_BUDGET}</strong></span>
+        <span>Max primary normal line: <strong>${stats.maxPrimaryNormal}/${LENS_SINGLE_LINE_BUDGET}</strong></span>
+        <span>Max primary handle-only line: <strong>${stats.maxPrimaryHandle}/${LENS_MAX_UNAMBIGUOUS_HANDLE_CHARS}</strong></span>
+        <span>Max footer line: <strong>${stats.maxFooterNormal}/${LENS_SINGLE_LINE_BUDGET}</strong></span>
+      `;
+    }
+
+    function formatRegionBudgetLabel(regionName, lines) {
+      const parts = lines.map((l) => {
+        const limit = lineBudgetFor(l);
+        const tag = isHandleOnlyLine(l) ? "h" : "n";
+        const over = l.length > limit;
+        return `<span class="${over ? "flag-fail" : "flag-ok"}">${l.length}/${limit}${tag}</span>`;
+      });
+      const bytes = byteLen(lines.join("\n"));
+      return `<span>${regionName}: [${parts.join(", ")}] (${bytes} B)</span>`;
+    }
+
+    function renderGallery(filter) {
+      const grid = document.getElementById("galleryGrid");
+      grid.innerHTML = "";
+      const visible = SCREENS.filter(s => filter === "all" || s.category.includes(filter));
+      for (const s of visible) {
+        const pText = s.primary.join("\n");
+        const fText = s.footer.join("\n");
+        const violations = auditScreenBudgets(s);
+
+        const card = document.createElement("div");
+        card.className = "screen-card" + (violations.length > 0 ? " budget-violation" : "");
+        card.innerHTML = `
+          <div class="card-header">
+            <span class="card-title">${s.title}</span>
+            <span class="card-tag">${s.tag}</span>
+          </div>
+          <div class="g2-canvas" role="img" aria-label="${s.title}">
+            <div class="g2-region g2-status">${s.status}</div>
+            <div class="g2-region g2-primary ${s.confirmCard ? "confirm-card" : ""}">${pText}</div>
+            <div class="g2-region g2-footer">${fText}</div>
+            <div class="g2-ruler">576×288 • ID 1/2/3</div>
+          </div>
+          <div class="budget-bar">
+            ${formatRegionBudgetLabel("status", [s.status])}
+            ${formatRegionBudgetLabel("primary", s.primary)}
+            ${formatRegionBudgetLabel("footer", s.footer)}
+          </div>
+          <table class="meta-table">
+            <tr><th>Default Focus</th><td>${s.focusDefault}</td></tr>
+            <tr><th>Up / Down</th><td>${s.upDown}</td></tr>
+            <tr><th>Click (Tap)</th><td>${s.click}</td></tr>
+            <tr><th>DoubleClick</th><td>${s.doubleClick}</td></tr>
+            <tr><th>Back / Home</th><td>${s.backPath}</td></tr>
+          </table>
+        `;
+        grid.appendChild(card);
+      }
+    }
+
+    document.getElementById("filterBar").addEventListener("click", (e) => {
+      const btn = e.target.closest(".filter-btn");
+      if (!btn) return;
+      document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderGallery(btn.dataset.filter);
+    });
+
+    renderSummary();
+    renderGallery("all");
+  </script>
+</body>
+</html>

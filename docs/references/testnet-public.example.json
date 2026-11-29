@@ -1,0 +1,10 @@
+{
+  "TILL_MODE": "testnet-demo",
+  "TON_NETWORK": "testnet",
+  "DATABASE_PATH": "/absolute/persistent/path/till-testnet.db",
+  "PUBLIC_BASE_URL": "https://REPLACE_WITH_PUBLIC_BACKEND_HOST",
+  "ALLOWED_ORIGINS": "https://REPLACE_WITH_COMPANION_HOST",
+  "TILL_RECEIVER_ADDRESS": "REPLACE_WITH_TILL_OWNED_TESTNET_FRIENDLY_ADDRESS",
+  "TILL_RECEIVER_OWNED": "true",
+  "TILL_POLL_INTERVAL": "2"
+}

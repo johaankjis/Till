@@ -1,6 +1,6 @@
 # 4. Setup readiness and future procedure
 
-Commands below describe future production setup and require manifests not supplied by Milestone 0. Milestone 1 probe directories have their own run instructions and [evidence report](14-integration-validation.md); they do not implement this backend setup. Do not infer that accounts, credentials or production dependencies have been verified from a probe build.
+Use the implemented [Milestone 2 runbook](../README.md) for the local mock application. Milestone 1 probes retain their independent instructions and [evidence report](14-integration-validation.md). Real accounts, credentials and device behavior are not verified by a local build.
 
 ## Baseline and event gate
 
@@ -8,22 +8,23 @@ Original pre-hackathon baseline: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`. Pre
 
 ## Local prerequisites
 
-Preflight found Python 3.11.2 as `python3` (no `python` alias or pip), Node 24.22.2, npm 11.19.1 and Git 2.39.5. Milestone 1 worker and manager checks confirmed `python3 -m venv` fails because `ensurepip` is unavailable; the Python backend remains blocked on a working environment. No system package was installed. Docker, tunnel commands, Even Hub CLI/simulator commands and gitleaks were not found on PATH during preflight; later probe-specific tooling evidence is recorded separately. Docker is optional and unnecessary for the MVP.
+System Python 3.11.2 has no pip/ensurepip. Milestone 2 resolved this with existing `uv 0.13.7`: a project-local `uv venv --seed --python python3 --no-python-downloads backend/.venv` provides isolated pip, followed by hash-checked lock installation. Backend dependency imports/tests now work without system/global package changes. Node 24.22.2/npm 11.19.1 are tested. Native Even simulator libraries and actual hardware remain unavailable; Docker is unnecessary.
 
-Future setup must first supply working Python venv/pip, locally pinned Even Hub tools and one HTTPS/WSS tunnel. Verify exact runtime/SDK compatibility and record versions. Use committed locks, not ad hoc global installs.
+Local mock setup needs no account, tunnel, service key or wallet. Remote/companion verification still needs a reachable HTTPS/WSS backend, configured CORS/origin allowlist and the nonempty Even manifest network whitelist. The current local preview does not prove that device configuration.
 
-Once manifests exist, the intended flow is:
+From repository root, the implemented setup is:
 
 ```bash
-python3 -m venv backend/.venv
-backend/.venv/bin/python -m pip install -r backend/requirements.lock
+uv venv --seed --python python3 --no-python-downloads backend/.venv
+backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements.lock
 npm --prefix g2-app ci
-cp docs/references/env.example backend/.env
 ```
 
-Then follow documented local schema/provisioning commands and npm scripts once implemented. Run one backend process against persistent SQLite; never commit the populated `.env` or database. Server launch must validate testnet configuration before accepting charges.
+M3 adds no backend dependency or lock changes. Its default offline voice mode needs no key, audio file or device. Follow the root runbook for the preview mode selector, both integration-test flags and the labelled offline latency script. Live voice must be explicitly injected/configured after capture/provider verification; no automatic credential discovery.
 
-## Verification tasks before the thin path
+Then follow the root runbook's explicit provisioning command and server/preview commands. Run one backend process against persistent SQLite. The application reads documented public environment settings, not `.env` files automatically; no secret file is needed for mock mode. The default ASGI entrypoint rejects non-mock configuration without explicit live transports/authorization; every composition rejects non-testnet networks. M4 adds a separate [operator procedure](21-live-demo-setup.md) for testnet-demo, with a separate receiver/database and independent paid-speech gates.
+
+## Remaining verification tasks before live operation
 
 1. Even Hub: obtain official minimal/ASR template URLs; verify registration, manifest origin whitelist, SDK events, raw audio format, simulator tap/audio and supported runtime versions.
 2. Wallets: prepare separate seller/customer testnet accounts; verify the current wallet testnet procedure, faucet availability and limits. Fund small 0.5-GRAM demo transfers, allowing for fees. Never enter seeds/private keys into Till.

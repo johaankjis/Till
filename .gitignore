@@ -1,0 +1,37 @@
+# Local runtime, credentials and generated state
+.env
+.env.*
+!.env.example
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.mock-chain.json
+*.mock-telegram.json
+.till-mock-*.tmp
+.DS_Store
+
+# M14 publication hygiene: never commit credentials, keys, runtime state, backups or logs
+secrets/
+keys*/
+*.console-key
+*.token
+*.secret
+*.pem
+*.key
+*.p12
+*.mnemonic
+backups/
+state/
+*.log
+*.bak
+*.ehpk
+node_modules/
+dist/
+.vite/
+.till/
+till-voice-keys/

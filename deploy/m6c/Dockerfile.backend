@@ -1,0 +1,11 @@
+# Build from the exported, exact M6B source tree. Supply an inspected image digest.
+ARG PYTHON_BASE=python:3.11-slim-bookworm
+FROM ${PYTHON_BASE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app/backend
+COPY backend/requirements.lock /tmp/till-requirements.lock
+RUN python -m pip install --no-cache-dir --require-hashes -r /tmp/till-requirements.lock
+COPY backend/app ./app
+USER 10001:10001
+ENTRYPOINT ["python", "-m", "app.live"]
+CMD []
