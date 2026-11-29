@@ -14,3 +14,24 @@ __pycache__/
 *.mock-telegram.json
 .till-mock-*.tmp
 .DS_Store
+
+# M14 publication hygiene: never commit credentials, keys, runtime state, backups or logs
+secrets/
+keys*/
+*.console-key
+*.token
+*.secret
+*.pem
+*.key
+*.p12
+*.mnemonic
+backups/
+state/
+*.log
+*.bak
+*.ehpk
+node_modules/
+dist/
+.vite/
+.till/
+till-voice-keys/

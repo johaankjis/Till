@@ -1,109 +1,184 @@
-# Till
+<p align="center">
+  <img src="docs/assets/till-logo.png" alt="Till logo" width="200">
+</p>
 
-Even G2 seller terminal with an **explicit offline voice-to-charge simulation** and the preserved M2 hardcoded fallback. Tap → scripted transcript → deterministic charge proposal → seller confirmation → durable order → mock Telegram request → fabricated testnet transaction → WebSocket payment state. Native microphone, Deepgram and Claude API integration have source/mock evidence and remain behind live-verification gates. No signing, custody, mainnet or production menu bindings. Milestone 4 adds an explicitly gated testnet payment entrypoint, separate receiver/database validation and readiness diagnostics; live acceptance remains pending operator checks.
+# Till — Get paid without looking down.
 
-Milestone 5C adds native-first parity cleanup and finite text feedback, especially immediate `[OK] PAID` with optional150/300ms accents. See [M5C results and Mac validation instructions](docs/29-milestone-5c-results.md) and [design v1.2](docs/23-glasses-design-system.md). The companion **Animations** checkbox defaults OFF, persists locally, and respects OS reduced-motion. Prior M5A native results were operator-reported; new typography/brightness/borders/motion require Mac calibration. No continuous animation or native image encoding is assumed.
+**A hands-free payment terminal for Even Realities G2 smart glasses.** A merchant prepares a charge on the glasses, Till sends the customer a payment request in Telegram, the customer pays from Tonkeeper on the TON **testnet**, and the glasses show **PAID** as soon as the transfer is verified on-chain. The merchant never looks down at a phone or a till.
 
+> 🎬 **Demo video:** [youtu.be/Dt0KvejPJ_I](https://youtu.be/Dt0KvejPJ_I)
+> 🏁 Built for the Even Realities × TVM Ventures × Daos Hub **Heads Up** hackathon. **Testnet only. Not production software. No real money.**
 
-Milestone 6 currently records [review reconciliation and the gated live execution checklist](docs/30-milestone-6-execution-plan.md). Mac native simulator validation is operator-reported complete; animation timing and physical microphone remain unverified. M6A reliability corrections and M6B audited-history infrastructure have offline regression evidence; receiver, phone/wallet, public route and direct API prerequisites remain pending. No live calls have been made. [M6B results and migration procedure](docs/36-milestone-6b-results.md) cover schema v2 and the empty production non-credit allowlist.
+[![Till demo video](https://img.youtube.com/vi/Dt0KvejPJ_I/hqdefault.jpg)](https://youtu.be/Dt0KvejPJ_I)
 
-## Local setup
+---
 
-Tested host: Linux x64, Python 3.11.2, Node 24.22.2, npm 11.19.1. Python dependencies are hash-locked in `backend/requirements.lock`; frontend dependencies use npm's lockfile.
+## What was actually demonstrated
+
+| Claim | Status | How |
+|---|---|---|
+| Real TON **testnet** payments | ✅ Demonstrated | Even Hub **simulator** on a Mac, connected to the deployed Till backend. The customer paid 0.1 testnet GRAM from Tonkeeper; Till verified it on-chain and marked the order PAID (order `TILL-P7QG9EAAD465`). |
+| Real AI voice interaction (Ask Till) | ✅ Demonstrated, **in isolation** | Mac microphone → live speech-to-text and an LLM intent parser, running against a **simulated payment environment** (mock chain and mock Telegram). Voice was never connected to the testnet deployment. |
+| Physical G2 glasses | ❌ Not validated | All glasses UI ran in the official Even Hub simulator. The G2 microphone permission is not requested. |
+| Mainnet / real money | ❌ Not supported | Till refuses mainnet addresses and only builds testnet payment links. |
+
+## The problem
+
+Counter staff, market stall holders, delivery riders and hospitality workers take payments while their hands and eyes are busy. Card terminals and phone wallets make them stop, look down and hand over a device. Crypto payments are worse: copying addresses, checking amounts and refreshing explorers.
+
+**Till lets the merchant stay heads-up.** Charges are prepared and confirmed on the glasses, the customer pays on their own phone, and confirmation arrives on the lens.
+
+**Target audience:** small merchants and mobile sellers who want to accept TON payments from customers they already talk to on Telegram, starting with café counters, pop-up stalls and service businesses.
+
+## How it works
+
+1. **Prepare on the glasses.** On the G2 lens: *New Charge → customer → amount → Prepare*. A confirmation card appears with **Discard focused by default**; the merchant scrolls down and taps **Send** deliberately.
+2. **Telegram payment request.** Till's bot (`@TillPaymentsDemoBot`) messages the customer: who is charging, how much, and a unique order code, with a payment link.
+3. **Pay with Tonkeeper.** The link opens Tonkeeper with the merchant's own receiving address, the exact amount and the order code as the transfer comment. The customer approves the transfer in their own wallet.
+4. **Automatic settlement.** Till's watcher reads the merchant wallet's **public** testnet history, verifies the transaction chain, matches the order code and amount, and settles the order. Partial, top-up, excess, late and after-paid transfers are recorded and explained, never silently dropped.
+5. **Receipt and dashboard.** The lens shows **[OK] PAID**, the Telegram message is updated to a receipt, and the merchant's companion dashboard updates the day's totals, customers and transaction history.
+
+### Ask Till (voice assistant)
+
+**Ask Till** is the first row on the lens home screen. The merchant can say *"Charge Alex three gram"*, *"Actually make that five"*, or *"How much did I take today?"*.
+- A spoken charge only **pre-fills** the New Charge form. Every order still needs **Prepare → confirm card → Send**. Voice can never create, confirm or pay an order.
+- Customer names are resolved locally against the merchant's own customer list; an unknown or ambiguous name produces a clarification, never a guess.
+- Questions are answered from **read-only** database queries with templated text, never with free model output.
+
+In the deployed testnet build, voice is **off**: the microphone is not requested and Ask Till is unavailable. Live voice runs only in the local Mac kit against mock payments.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Merchant
+    G2["Even G2 lens UI<br/>(Even Hub simulator)"]
+    C["Companion web app<br/>dashboard · pairing · settings"]
+  end
+  subgraph Server["Till backend (FastAPI, one process)"]
+    API["HTTP + WebSocket API<br/>sessions · orders · snapshots"]
+    DB[("SQLite ledger<br/>append-only payments,<br/>audited checkpoints")]
+    W["Watcher<br/>read-only chain verification"]
+    BOT["Telegram bot<br/>requests · receipts"]
+    V["Voice (local kit only)<br/>STT → intent → form proposal"]
+  end
+  subgraph Customer
+    TG["Telegram"]
+    TK["Tonkeeper wallet"]
+  end
+  TON[("TON testnet")]
+  TC["Toncenter v3 API<br/>(public data)"]
+
+  G2 <-->|WebSocket| API
+  C <-->|HTTPS| API
+  API --- DB
+  W --- DB
+  BOT -->|Bot API| TG
+  TG -->|payment link| TK
+  TK -->|"signs & sends transfer<br/>directly to merchant wallet"| TON
+  TON --> TC
+  W -->|"GET (read-only)"| TC
+  V -.->|"pre-fills New Charge only"| API
+```
+
+**Funds never pass through Till.** The customer's wallet sends GRAM straight to the merchant's own receiving address. Till only reads public chain data to confirm that it happened. See [SECURITY.md](SECURITY.md).
+
+### Deployment used for the demo
+
+A single ZimaOS home server runs the backend (Docker, host network, loopback only) and an Nginx gateway that serves the compiled companion app. A Cloudflare Quick Tunnel provides the HTTPS origin for the simulator, Telegram's webhook and the payment pages. Deployment scripts and rehearsals are in [`deploy/m13/`](deploy/m13/).
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Glasses app | TypeScript, Vite, [Even Hub SDK](https://www.npmjs.com/package/@evenrealities/even_hub_sdk) `0.0.16`, Even Hub CLI `0.2.0`, Even Hub simulator `0.9.5` |
+| Companion dashboard | TypeScript, the same Vite build, served by Nginx |
+| Backend | Python 3.11, FastAPI, Uvicorn, WebSockets, SQLite (WAL, append-only ledger triggers, schema v7) |
+| Blockchain | TON **testnet**; Toncenter API v3 (read-only); Tonkeeper `ton://transfer` / `app.tonkeeper.com` links |
+| Messaging | Telegram Bot API (webhook with secret token) |
+| Voice (local kit) | Deepgram streaming speech-to-text; LLM intent parsing with Anthropic Claude or OpenRouter-hosted models; deterministic local validation |
+| Testing | pytest (~2,000 backend tests), Vitest (~700 frontend tests, including real-backend integration) |
+| Operations | Docker, Nginx, Cloudflare Quick Tunnel, staged deployment scripts with verified backups |
+
+## Run it locally (offline, free, no keys)
+
+This runs the full merchant flow with a **mock** chain and **mock** Telegram. No wallet, token or paid API is used, and the seeded receiver is a synthetic, unowned testnet address. **Do not send funds to it.**
+
+**Requirements:** Python 3.11, Node.js 22.12+ or 24 (tested with Node 24.22), npm.
 
 ```sh
-uv venv --seed --python python3 --no-python-downloads backend/.venv
+git clone https://github.com/johaankjis/Till.git && cd Till
+python3.11 -m venv backend/.venv
 backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements.lock
 npm --prefix g2-app ci
 ```
 
-uv 0.13.7 was available in the development environment. Its isolated seeding bypasses this host's missing `ensurepip`; no system packages were installed. On a host with working ensurepip, `python3 -m venv backend/.venv` is an alternative first command. No globally installed Python packages are required.
-
-## Run (two terminals)
-
-Backend, from `backend/`:
-
-```sh
-.venv/bin/python -m app.cli provision
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-**Existing schema-v1 database:** stop Till and take/verify a consistent whole-database backup before running the explicit offline migration from `backend/`: `.venv/bin/python -m app.cli migrate --database /absolute/path/till.db --backup-verified`. New databases start at v2. Migration preserves the ledger, orders and checkpoint; it does not fabricate historical evidence or reset recovery. See [migration details](docs/36-milestone-6b-results.md#migration-and-startup).
-
-The explicit provisioning command displays a one-use five-minute pairing code. Keep it private and enter it in the preview; only its hash is stored. To issue another, run `.venv/bin/python -m app.cli pair`. To revoke seller sessions, run `.venv/bin/python -m app.cli revoke`. All commands and the server must use the same `DATABASE_PATH` (default `./till.db` relative to the backend working directory). Preserve this database/code registry and its ignored `.mock-chain.json` / `.mock-telegram.json` sidecars across restarts. These sidecars contain fabricated demo service state, not real chain evidence; missing history with an existing checkpoint blocks new charges instead of resetting it.
-
-Frontend, from repository root:
-
-```sh
-npm --prefix g2-app run dev
-```
-
-Open `http://127.0.0.1:5173/?preview=1`. This is explicitly **SDK simulation**, not real glasses or a running native simulator. Backend origin defaults to `http://127.0.0.1:8000`; configure public `VITE_API_BASE_URL` only if needed. Never put service credentials in Vite variables. Companion/device use requires a reachable allowed backend origin and manual verification; a phone's loopback is not your development host.
-
-1. Pair using the locally displayed code.
-2. Tap from IDLE to prepare the hardcoded **0.5 GRAM → @alex** draft. This creates no order yet.
-3. Tap CONFIRM to create one order and its mock Telegram request.
-4. Use the preview's explicitly simulated payment controls to enqueue a matching transaction. The backend watcher verifies and allocates that fabricated chain record before broadcasting the updated snapshot.
-5. Observe partial/top-up or PAID state and the mock request/receipt log. Reconnect restores the authoritative order state.
-
-All payment links in default mock mode use a synthetic, unowned testnet receiver. **Do not send funds to it.** No real Telegram token, chain key or wallet is needed. Live application mode requires the separate approved M4 startup procedure and service/device verification; it never activates from a payment-mode environment setting alone. Root double-tap follows native OS exit mode 1; exiting does not cancel persisted orders. Context-menu/long-press bindings remain deferred until hardware validation.
-
-## Prepare a live testnet demonstration (Milestone 4)
-
-Follow the [consolidated operator checklist](docs/21-live-demo-setup.md) and [M4 evidence report](docs/22-milestone-4-results.md). It covers receiver ownership, a separate immutable database/checkpoint, HTTPS/WSS and origins, private credential files, Telegram webhook onboarding, explicit live/paid-call authorizations and manual wallet/device gates. Start with `python -m app.live diagnose --config /absolute/path/testnet-public.json` from `backend/`; diagnosis reads only that public configuration and makes no external check. The [public JSON template](docs/references/testnet-public.example.json) must be filled deliberately and contains no credential values.
-
-The default run instructions above remain offline. Testnet-demo disables simulated transaction/message endpoints and never uses the synthetic receiver or mock sidecars. SDK simulation, speech simulation and payment provenance are independent: confirming simulated speech against a live-payment backend creates a real testnet request. Real integration acceptance is recorded separately from tests. No live check, tunnel, wallet action or installation was performed by the setup entrypoint merely being added.
-
-## Voice simulation (Milestone 3)
-
-In the `?preview=1` page, pair as above, choose **M3 Simulated Voice Preview (Explicit Text Simulation)** in the input-mode selector and supply `Twelve gram to at Alex`. Tap to enter LISTENING, optionally send explicitly simulated PCM with the preview control, then tap to stop. The scripted transcript produces `12 GRAM -> @alex`; a separate confirmation tap creates the order. Use the existing demo-payment panel to simulate `12000000000` nano and observe PAID. No continuous microphone capture or live recognizer is involved.
-
-Try `Twelve, no, fifteen gram to at Alex` for 15 GRAM. Without the username, the corrected amount cannot produce a charge. Invalid currency, ambiguous amount, unknown username or >20-GRAM voice amount shows an error; dismiss and repeat. Use the explicit Discard draft control before recording a replacement proposal. Disconnect discards unfinished drafts. Select **M2 Hardcoded 0.5 GRAM Fallback (Default)** to restore the original 0.5-GRAM flow.
-
-The current entry point keeps native format/live-backend gates false. `g2-microphone` is declared in the manifest, but default and preview modes never open it. Native hooks use the pinned SDK and are mock-tested, not hardware-validated. Before enabling native mode, measure the real capture format/cadence, explicitly configure frontend gates and backend provider injection, and verify reachable HTTPS/WSS plus manifest origins. `snapshot.voice.live_configured` describes voice availability independently of the payment `simulation` flag. No service credentials are read by default; optional live providers accept explicit constructor arguments and require separate authorized verification.
-
-## Checks
+**Terminal 1: backend** (mock mode, local database):
 
 ```sh
 cd backend
-.venv/bin/python -m pytest -q
+export TILL_MODE=mock TON_NETWORK=testnet DATABASE_PATH="$PWD/till-demo.db" \
+       PUBLIC_BASE_URL=http://127.0.0.1:8000 ALLOWED_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
+.venv/bin/python -m app.cli provision --database "$DATABASE_PATH"   # once; prints a one-use pairing code
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-From repository root:
+**Terminal 2: glasses app and companion**:
 
 ```sh
+VITE_API_BASE_URL=http://127.0.0.1:8000 npm --prefix g2-app run dev -- --host 127.0.0.1 --port 5173
+```
+
+Then either:
+- open `http://127.0.0.1:5173/?preview=1` in a browser for a simulated lens with developer payment controls; or
+- run the official simulator: `(cd g2-app && npx evenhub-simulator http://127.0.0.1:5173/)`.
+
+Pair with the code printed by `provision` (or issue a new one with `.venv/bin/python -m app.cli pair --database "$DATABASE_PATH"` from `backend/`, using the same exported variables). Then: *New Charge → @alex → amount → Prepare → Down → Send*, and use the preview's **simulated payment** control to settle it.
+
+The configuration keys are documented in [`.env.example`](.env.example). The application does not load `.env` files automatically, and no credential is ever read from the environment.
+
+### Tests
+
+```sh
+(cd backend && .venv/bin/python -m pytest -q)
 npm --prefix g2-app run typecheck
 npm --prefix g2-app test
+TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test   # starts a real local backend
 npm --prefix g2-app run build
-npm --prefix g2-app run pack
 ```
 
-Run the combined client/server acceptance test (requires the Python venv):
+### Live testnet and live voice (operators only)
 
-```sh
-TILL_RUN_INTEGRATION=1 TILL_RUN_M3_INTEGRATION=1 npm --prefix g2-app test
-```
+- **Testnet deployment:** [`deploy/m13/README.md`](deploy/m13/README.md) and the public config template [`docs/references/testnet-public.example.json`](docs/references/testnet-public.example.json). Credentials (Telegram bot token, webhook secret) are separate `0600` files mounted read-only and never placed in configuration or environment variables.
+- **Live voice:** `python -m app.voice_kit serve` on a **mock** database. It requires explicit flags (`--enable-live-voice --authorize-paid-api --verified-audio-format`) and `0600` key files, and enforces a persistent US$5 spend cap. It refuses testnet databases.
 
-These flags enable both otherwise-skipped M2 and M3 tests. Each provisions an isolated temporary database, starts a localhost Uvicorn subprocess, drives the actual G2 client state machine through HTTP/WebSocket, checks the hardcoded or voice-confirm-payment path, and stops the subprocess. M2 additionally checks partial/top-up PAID and offline settlement hydration. Telegram/chain/SDK hardware remain simulated. Default frontend tests need no running backend.
+## Repository layout
 
-Tests of fabricated transactions, mock Telegram and SDK transport are offline evidence, not live wallet/device acceptance. Native simulator execution remains blocked on this container's GTK/WebKit/ALSA dependencies. See [Milestone 3 results](docs/18-milestone-3-results.md), [Milestone 2 implementation evidence](docs/16-milestone-2-results.md), [earlier integration evidence](docs/14-integration-validation.md) and [shared contracts](docs/15-milestone-2-contracts.md).
+| Path | Contents |
+|---|---|
+| `g2-app/` | Glasses lens UI, companion dashboard, Even Hub manifest (`app.json`), frontend tests |
+| `backend/app/` | API, order engine, ledger, watcher, Telegram bot, voice and Ask Till |
+| `backend/tests/` | Backend test suite and recorded testnet fixtures |
+| `deploy/` | Docker/Nginx configuration and the staged ZimaOS deployment package |
+| `release/evenhub/` | Even Hub store listing, privacy text, onboarding and screenshot plan |
+| `docs/` | Design contracts, milestone reviews and operational runbooks |
+| `probes/` | Early SDK, speech-to-text and TON API probes |
 
-## Architecture and payment rules
+## Limitations and hackathon disclosures
 
-One FastAPI process owns authenticated WebSockets, a SQLite order/immutable payment ledger, polling and notification synchronization. Money is exact integer nano internally and decimal-string nano in JSON. Permanent full order codes are retained in storage and payment links; glasses display collision-safe shortened references. Backend processing after expiry is conservatively classified late even if chain time was earlier. Dubai daily sales count completed requested amounts, excluding extras and unmatched funds.
+- **Testnet only.** No mainnet support; mainnet-flagged addresses are refused.
+- **Simulator only.** Physical Even G2 glasses and the G2 microphone are not validated.
+- **Voice is local-only.** Real AI voice was demonstrated with the Mac microphone against mock payments. It is disabled in the deployed testnet build, so Ask Till is unavailable there.
+- **Operator-provisioned merchants.** There is no self-service sign-up on testnet; up to five merchants per backend process.
+- **Receiving wallets must already be active.** A brand-new, never-used wallet cannot yet be onboarded (docs/94 §10).
+- **Two-merchant live acceptance is incomplete.** Merchant A passed end to end on testnet. Merchant B was blocked by the never-used-wallet limitation above.
+- **Ephemeral public URL.** The demo uses a Cloudflare Quick Tunnel; a stable domain is required before an Even Hub package (`.ehpk`) can be published.
+- **Data retention.** The payment ledger is append-only by design; individual records cannot be deleted (see [`release/evenhub/privacy.md`](release/evenhub/privacy.md)).
+- **Build window.** Pre-hackathon baseline: commit `ce3fb97` (planning documents only). All later work is in the public Git history with its real timestamps. AI coding agents were used extensively during development; every change went through tests and independent review recorded in `docs/`.
+- **License:** not yet chosen. The G2 scaffold's MIT notice is kept in [`g2-app/THIRD_PARTY_NOTICES.md`](g2-app/THIRD_PARTY_NOTICES.md).
 
-Reproduce labelled offline stage timings (temporary in-process test state, no orders or service calls):
+## More
 
-```sh
-backend/.venv/bin/python backend/scripts/measure_offline_voice.py
-```
-
-The default application never reads existing external service credentials. The mock demo endpoints require the paired seller's bearer token. Orders, partial funds, deduplication and checkpoints survive in SQLite; no wallet private keys are accepted or stored.
-
-## What existed before Nov 23
-
-Original pre-hackathon documentation baseline: `ce3fb97b6d49b9c3968e78e90963ba16160e6a0d`.
-Approved architecture documentation: `c8268b2460356904c1e17ceeb36ca3b7a29e5c59`.
-Milestone 2 input baseline, containing prior integration probes/docs: `6202ede12a48e6452f7b3b81b810e9b85e4a8ab4`.
-
-All subsequent implementation/probe/documentation commits remain in Git history and must be disclosed with their actual timestamps. Event build-window eligibility is not established by these notes. The G2 scaffold adapts the official Even starter; its MIT notice is retained in [third-party notices](g2-app/THIRD_PARTY_NOTICES.md). The repository has not yet selected a license for original Till code.
+- [SUBMISSION.md](SUBMISSION.md): hackathon submission text
+- [SECURITY.md](SECURITY.md): security boundaries and the non-custodial design
+- [docs/](docs/README.md): design and review history
